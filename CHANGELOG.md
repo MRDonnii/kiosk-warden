@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.29.0 — 2026-12-01
+
+- **New style: Glass.** A third style next to Command and Aurora, in the same look as Dantherm Control: a floating blue glass side menu with a dark grey, raised marker that flows into a grey rail and glides to the next page, translucent cards on a calm backdrop, round buttons and a glass tab bar on the phone. Light and dark, on every page including the sign-in. Choose it under **Appearance** (the sun/moon button, System → Appearance or "More" on the phone); it changes at once, is remembered in the browser, follows in other open tabs and is applied before the page is drawn.
+- **Menu groups are closed until you open them** in Glass, and it remembers which are open. The menu also has search (Ctrl K), a button that loads the page again (unsaved changes are kept and a remote session is only refreshed), a status card with the CPU load and the kiosk's health, the account and the appearance menu. Collapsed, it is a slim rail with round icons, names and a little magnification under the mouse.
+- Command stays the default, and Command and Aurora look exactly as before.
+- Change by Claude AI.
+
 ## v1.28.0 — 2026-11-24
 
 - **Codex CLI as a Home Assistant update.** When Codex is installed on the kiosk (`~/.local/bin/codex`), `update.<kiosk>_codex_cli` shows the installed and the latest version (npm dist-tag `latest` of `@openai/codex`) and gets an **Install** button that runs `codex update` as the kiosk user – no root needed. Checked hourly with the system updates; a failed update is shown in the summary. Without Codex the entity is removed again.

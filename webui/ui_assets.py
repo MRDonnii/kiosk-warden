@@ -740,7 +740,7 @@ APP_JS = r"""// Kiosk Warden UI: appearance (Fleetdeck Command/Aurora), menus, "
   function applyLook() {
     root.dataset.skin = get('skin');
     root.dataset.theme = computedTheme();
-    root.dataset.nav = get('nav');
+    root.dataset.nav = get('skin') === 'glass' ? 'side' : get('nav');  // Glass has its own side menu
     var preset = '';
     Object.keys(PRESETS).forEach(function (name) {
       var p = PRESETS[name];
@@ -796,8 +796,14 @@ APP_JS = r"""// Kiosk Warden UI: appearance (Fleetdeck Command/Aurora), menus, "
     }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
       var input = document.getElementById('fdSearch');
+      var glass = input && window.kwGlass && window.kwGlass.on() && root.dataset.skin === 'glass';
+      if (glass && !input.offsetParent) { event.preventDefault(); window.kwGlass.gl.querySelector('[data-search-open]').click(); return; }
       if (input && input.offsetParent) { event.preventDefault(); input.focus(); input.select(); }
     }
+  });
+  // The same choice in every open tab of this browser.
+  window.addEventListener('storage', function (event) {
+    if (!event.key || Object.keys(KEYS).some(function (k) { return KEYS[k] === event.key; })) applyLook();
   });
   if (media && media.addEventListener) media.addEventListener('change', function () { if (get('theme') === 'auto') applyLook(); });
 
@@ -902,7 +908,9 @@ APP_JS = r"""// Kiosk Warden UI: appearance (Fleetdeck Command/Aurora), menus, "
     root.classList.toggle('nav-collapsed', collapsed);
     try { localStorage.setItem(NAV_COLLAPSED_KEY, collapsed ? '1' : '0'); } catch (_) {}
     syncNav();
+    if (window.kwGlass) window.kwGlass.sync(false);
   }
+  window.kwSetNavCollapsed = setNavCollapsed;
   function sideNavShown() { return !!sideNav && get('nav') === 'side' && getComputedStyle(sideNav).display !== 'none'; }
   document.addEventListener('click', function (event) {
     if (event.target.closest('[data-nav-collapse]')) setNavCollapsed(!navCollapsed());
@@ -911,6 +919,7 @@ APP_JS = r"""// Kiosk Warden UI: appearance (Fleetdeck Command/Aurora), menus, "
     if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'b') return;
     var t = event.target;
     if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+    if (window.kwGlass && window.kwGlass.on()) { event.preventDefault(); window.kwGlass.toggle(); return; }
     if (!sideNavShown()) return;
     event.preventDefault();
     setNavCollapsed(!navCollapsed());

@@ -30,6 +30,7 @@ import charts
 import ha_client
 import history
 import ui_assets
+import ui_glass
 from ui_assets import icon
 
 # Sign-in from Kontrolrum is an extra: if the module cannot be loaded, the web UI
@@ -275,6 +276,9 @@ ENGLISH_TEXT = {
     "Gemmes i denne browser. Standard er forslag A.": "Saved in this browser. Proposal A is the default.",
     "A · Command, mørk, sidemenu": "A · Command, dark, side menu", "B · Aurora, lys, topmenu": "B · Aurora, light, top menu",
     ">Forslag A<": ">Proposal A<", ">Forslag B<": ">Proposal B<", ">Forslag<": ">Proposal<",
+    "– blåt glas, grå skinne": "– blue glass, grey rail", "<span>Glas <span": "<span>Glass <span", ">Glas</button>": ">Glass</button>",
+    ">Søg…<": ">Search…<", 'data-tip="Søg (Ctrl K)"': 'data-tip="Search (Ctrl K)"', "Hent nye data": "Fetch new data", "Opdatering klar": "Update ready",
+    "Ugemte ændringer er bevaret": "Unsaved changes are kept", 'aria-label="Sider"': 'aria-label="Pages"',
     "Klap menuen sammen": "Collapse menu", "Fold menuen ud": "Expand menu", "1 ny opdatering": "1 new update",
     "Søg efter sider og indstillinger…": "Search pages and settings…", 'aria-label="Søg"': 'aria-label="Search"',
     ">Konto<": ">Account<", 'aria-label="Konto"': 'aria-label="Account"', ">Mere</button>": ">More</button>",
@@ -1094,10 +1098,13 @@ def esc(value):
     return html.escape(str(value), quote=True)
 
 
-ASSET_VERSION = hashlib.sha256((ui_assets.APP_CSS + ui_assets.APP_JS).encode("utf-8")).hexdigest()[:12]
+# The Glass style comes after the shared design system, which stays as it is.
+APP_CSS = ui_assets.APP_CSS + ui_glass.GLASS_CSS
+APP_JS = ui_assets.APP_JS + ui_glass.GLASS_JS
+ASSET_VERSION = hashlib.sha256((APP_CSS + APP_JS).encode("utf-8")).hexdigest()[:12]
 STATIC_ASSETS = {
-    "/static/app.css": ("text/css; charset=utf-8", ui_assets.APP_CSS.encode("utf-8")),
-    "/static/app.js": ("text/javascript; charset=utf-8", ui_assets.APP_JS.encode("utf-8")),
+    "/static/app.css": ("text/css; charset=utf-8", APP_CSS.encode("utf-8")),
+    "/static/app.js": ("text/javascript; charset=utf-8", APP_JS.encode("utf-8")),
     "/static/inter.woff2": ("font/woff2", ui_assets.INTER_WOFF2),
 }
 # Kiosk Warden's mark: a screen with a check, white on the Fleetdeck logo gradient.
@@ -1112,10 +1119,11 @@ def render_logo(size=30, cls=""):
 
 # Appearance (Fleetdeck's "Udseende") is stored in this browser's localStorage. Standard is
 # forslag A: Command, dark, side menu. The tiny head script applies it before the first paint.
+# Glass has its own side menu, so the menu placement is only used by Command and Aurora.
 PAGE_HEAD = """<!doctype html>
 <html lang="en">
 <head>
-<script>(function(){{var d=document.documentElement,g=function(k,v){{try{{return localStorage.getItem(k)||v}}catch(e){{return v}}}},t=g('kw-theme','dark');if(t==='auto')t=window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';d.setAttribute('data-skin',g('kw-skin','command'));d.setAttribute('data-theme',t);d.setAttribute('data-nav',g('kw-nav','side'));if(g('kioskwarden.nav.collapsed','')==='1')d.classList.add('nav-collapsed');}})();</script>
+<script>(function(){{var d=document.documentElement,g=function(k,v){{try{{return localStorage.getItem(k)||v}}catch(e){{return v}}}},t=g('kw-theme','dark');if(t==='auto')t=window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';var s=g('kw-skin','command');d.setAttribute('data-skin',s);d.setAttribute('data-theme',t);d.setAttribute('data-nav',s==='glass'?'side':g('kw-nav','side'));if(g('kioskwarden.nav.collapsed','')==='1')d.classList.add('nav-collapsed');}})();</script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0b0b0d">
@@ -1207,11 +1215,20 @@ NAV_GROUPS = [
         ("/settings", "System", "settings", "System", "navn port sprog login password lysstyrke backend udseende"),
     ]),
 ]
+GROUP_ICONS = {"Opsætning": "settings"}
 TABBAR = ("/", "/control", "/vnc", "/updates")
 
 
 def _nav_items():
     return NAV_MAIN + [item for _, items in NAV_GROUPS for item in items]
+
+
+def _account_menu_items(username):
+    return (
+        f'<div class="who"><b>{esc(username)}</b><span class="dim">Administrator</span></div><hr>'
+        f'<a href="/settings#udseende">{icon("palette")}<span>Udseende</span></a><a href="/settings">{icon("user")}<span>Skift administrator-login</span></a><hr>'
+        f'<a class="danger" href="/logout">{icon("logout")}<span>Log ud</span></a>'
+    )
 
 
 def _look_menu_items():
@@ -1225,13 +1242,15 @@ def _look_menu_items():
         '<div class="lbl">Stil</div>'
         + item("skin", "command", "Command", "– skarp og rolig")
         + item("skin", "aurora", "Aurora", "– farver og glas")
+        + item("skin", "glass", "Glas", "– blåt glas, grå skinne")
         + '<hr><div class="lbl">Tema</div>'
         + item("theme", "light", "Lyst", left="sun")
         + item("theme", "dark", "Mørkt", left="moon")
         + item("theme", "auto", "Som systemet", left="sun-moon")
-        + '<hr><div class="lbl">Menu</div>'
+        + '<div class="look-nav"><hr><div class="lbl">Menu</div>'
         + item("nav", "side", "I siden", left="layout-sidebar")
         + item("nav", "top", "I toppen", left="layout-navbar")
+        + "</div>"
     )
 
 
@@ -1245,8 +1264,8 @@ def render_look_panel():
   <legend>Udseende</legend>
   <p class="status">Gemmes i denne browser. Standard er forslag A.</p>
   <div class="look-row"><span>Forslag</span>{seg("preset", [("a", "A · Command, mørk, sidemenu"), ("b", "B · Aurora, lys, topmenu")])}</div>
-  <div class="look-row"><span>Menu</span>{seg("nav", [("side", "I siden"), ("top", "I toppen")])}</div>
-  <div class="look-row"><span>Stil</span>{seg("skin", [("command", "Command"), ("aurora", "Aurora")])}</div>
+  <div class="look-row look-nav"><span>Menu</span>{seg("nav", [("side", "I siden"), ("top", "I toppen")])}</div>
+  <div class="look-row"><span>Stil</span>{seg("skin", [("command", "Command"), ("aurora", "Aurora"), ("glass", "Glas")])}</div>
   <div class="look-row"><span>Tema</span>{seg("theme", [("light", "Lyst"), ("dark", "Mørkt"), ("auto", "Som systemet")])}</div>
 </fieldset>
 """
@@ -1268,7 +1287,7 @@ def _update_available():
 
 # Pages without their own menu entry that the search also finds.
 SEARCH_EXTRAS = [
-    ("/settings#udseende", "Udseende", "palette", "System", "tema mørkt lyst command aurora menu i toppen i siden"),
+    ("/settings#udseende", "Udseende", "palette", "System", "tema mørkt lyst command aurora glas menu i toppen i siden"),
     ("/settings", "Skift administrator-login", "user", "System", "konto login adgangskode password administrator bruger"),
 ]
 
@@ -1369,9 +1388,7 @@ def render_nav(active, conf=None):
         f'<span data-theme-icon="dark">{icon("moon")}</span><span data-theme-icon="light" hidden>{icon("sun")}</span></button>'
         f'<div class="fd-drop" style="width:240px">{_look_menu_items()}</div></span>'
         f'<span class="fd-menu end"><button class="fd-avatar" type="button" data-menu-toggle aria-label="Konto" aria-expanded="false">{initials}</button>'
-        f'<div class="fd-drop"><div class="who"><b>{esc(username)}</b><span class="dim">Administrator</span></div><hr>'
-        f'<a href="/settings#udseende">{icon("palette")}<span>Udseende</span></a><a href="/settings">{icon("user")}<span>Skift administrator-login</span></a><hr>'
-        f'<a class="danger" href="/logout">{icon("logout")}<span>Log ud</span></a></div></span>'
+        f'<div class="fd-drop">{_account_menu_items(username)}</div></span>'
         '</header>'
     )
 
@@ -1396,14 +1413,83 @@ def render_nav(active, conf=None):
         f'<a class="fd-nav" href="/logout" style="color:var(--fd-bad)">{icon("logout")}<span>Log ud</span></a>'
         f'<div class="fd-foot">Kiosk Warden {esc(current_version())}</div></div>'
     )
-    return header + side + sheet + "".join(tabbar)
+    return header + side + render_glass_nav(active, conf, updates) + sheet + "".join(tabbar)
+
+
+def render_glass_nav(active, conf, updates):
+    """The side menu of the Glass style (desktop). Same entries, counts and menus as the other
+    menus; hidden unless the style is chosen. Groups are closed until they are opened."""
+    username = conf.get("WEBUI_USERNAME", "admin") or "admin"
+    version = current_version()
+    current = next((item for item in _nav_items() if item[0] == active), NAV_MAIN[0])
+
+    def badge(shown):
+        return f'<span class="gl-badge">{updates}</span>' if shown and updates else ""
+
+    def link(item, plain=False):
+        path, label, ico, _, _ = item
+        attrs = " data-plain" if plain else ""
+        if path == active:
+            attrs += ' data-active aria-current="page"'
+        if path == "/updates" and updates:
+            attrs += f' aria-label="{esc(label)}, 1 ny opdatering"'
+        return (f'<a class="gl-item" href="{path}"{attrs} data-tip="{esc(label)}"><span class="gl-ico">{icon(ico)}</span>'
+                f'<span class="gl-label">{esc(label)}</span>{badge(path == "/updates")}</a>')
+
+    groups = ""
+    for number, (group, group_items) in enumerate(NAV_GROUPS):
+        here = " data-active" if any(i[0] == active for i in group_items) else ""
+        groups += (
+            f'<div class="gl-group" data-group="{esc(group)}" data-closed>'
+            f'<button type="button" class="gl-head" aria-expanded="false" aria-controls="glassGroup{number}"{here}>'
+            f'<i class="gl-ico" aria-hidden="true">{icon(GROUP_ICONS.get(group, "settings"))}</i><span>{esc(group)}</span>'
+            f'{badge(any(i[0] == "/updates" for i in group_items))}{icon("chevron-down")}</button>'
+            f'<div class="gl-fold" id="glassGroup{number}"><div>{"".join(link(i, True) for i in group_items)}</div></div></div>'
+        )
+
+    tone, health = _header_status()
+    rows = telemetry_data()
+    cpu = rows[-1].get("cpu") if rows else None
+    cpu = min(100, max(0, round(cpu))) if isinstance(cpu, (int, float)) else None
+    target = "/"
+    if tone == "ok" and updates:
+        tone, health, target = "info", "Opdatering klar", "/updates"
+    length = 119.38  # 2 * pi * 19
+    ring = (f'<circle class="value" cx="22" cy="22" r="19" stroke-dasharray="{length * cpu / 100:.1f} {length}" transform="rotate(-90 22 22)"/>' if cpu else "")
+    title = f"CPU {cpu} %" if cpu is not None else "CPU –"
+    tip = f"{title} · {health}"
+    return (
+        '<aside class="gl only-desktop" id="glassNav" aria-label="Menu"><div class="gl-glass" aria-hidden="true"></div>'
+        f'<div class="gl-strip"><button type="button" class="gl-quick" aria-label="Hent nye data" title="Hent nye data" data-kept="Ugemte ændringer er bevaret">{icon("refresh")}</button>'
+        f'<span class="gl-section" aria-hidden="true">{esc(current[1])}</span><span class="gl-sr" role="status"></span></div>'
+        '<div class="gl-col"><div class="gl-brand">'
+        f'<a class="gl-brand-link" href="/" aria-label="Kiosk Warden" data-tip="Kiosk Warden">{render_logo(44)}<span class="gl-label"><strong>Kiosk Warden</strong><small>{esc(version)}</small></span></a>'
+        '<button type="button" class="gl-round gl-toggle" aria-expanded="true" aria-controls="glassNav" aria-keyshortcuts="Control+B Meta+B" aria-label="Klap menuen sammen"'
+        f' data-tip="Klap menuen sammen" data-tip-open="Klap menuen sammen" data-tip-closed="Fold menuen ud">{icon("chevron-left")}</button></div>'
+        '<div class="gl-search"><button type="button" data-search-open aria-label="Søg" aria-controls="fdSearch" aria-expanded="false" data-tip="Søg (Ctrl K)">'
+        f'<span class="gl-ico">{icon("search")}</span><span class="gl-label">Søg…</span><kbd>Ctrl K</kbd></button></div>'
+        '<div class="gl-scroll"><nav class="gl-list" aria-label="Sider"><div class="gl-anchor" aria-hidden="true"><span class="gl-shape" data-move="none" hidden><b></b><i></i></span></div>'
+        + "".join(link(item) for item in NAV_MAIN) + groups
+        + '</nav></div><div class="gl-bottom">'
+        f'<a class="gl-status" href="{target}" data-tone="{tone}" data-tip="{esc(tip)}"><span class="gl-ring" aria-hidden="true"><svg viewBox="0 0 44 44"><circle class="track" cx="22" cy="22" r="19"/>{ring}</svg><b>{cpu if cpu is not None else "–"}</b></span>'
+        f'<span class="gl-label"><strong>{esc(title)}</strong><small><i></i>{esc(health)}</small></span><span class="gl-go" aria-hidden="true">{icon("chevron-down")}</span></a>'
+        '<div class="gl-user"><span class="fd-menu gl-menu">'
+        f'<button type="button" class="gl-account" data-menu-toggle aria-label="Konto" aria-expanded="false" data-tip="{esc(username)}"><span class="gl-avatar">{esc(username[:2].upper())}<i data-online></i></span>'
+        f'<span class="gl-label"><strong>{esc(username)}</strong><small>Administrator</small></span></button>'
+        f'<div class="fd-drop gl-drop">{_account_menu_items(username)}</div></span>'
+        '<span class="fd-menu gl-menu gl-menu-look"><button type="button" class="gl-round" data-menu-toggle aria-label="Udseende" aria-expanded="false" data-tip="Udseende">'
+        f'<span data-theme-icon="dark">{icon("moon")}</span><span data-theme-icon="light" hidden>{icon("sun")}</span></button>'
+        f'<div class="fd-drop gl-drop">{_look_menu_items()}</div></span></div></div></div>'
+        '<span class="gl-tip" aria-hidden="true" hidden></span></aside>'
+        f'<script>{ui_glass.GLASS_BOOT}</script>'
+    )
 
 
 def render_look_panel_compact():
     def seg(key, options):
         return '<div class="seg">' + "".join(f'<button type="button" data-look="{key}" data-value="{v}">{l}</button>' for v, l in options) + "</div>"
     return (seg("preset", [("a", "Forslag A"), ("b", "Forslag B")])
-            + seg("skin", [("command", "Command"), ("aurora", "Aurora")])
+            + seg("skin", [("command", "Command"), ("aurora", "Aurora"), ("glass", "Glas")])
             + seg("theme", [("light", "Lyst"), ("dark", "Mørkt"), ("auto", "Som systemet")]))
 
 
