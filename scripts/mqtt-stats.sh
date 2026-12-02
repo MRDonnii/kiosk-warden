@@ -76,6 +76,7 @@ check_system_updates() {
 }
 
 prev="$(read_cpu_total_idle)"
+mqtt_persistent_start stats
 mqtt_pub "$BASE_TOPIC/online/status" "online" -r || true
 
 while true; do

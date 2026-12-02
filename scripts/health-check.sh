@@ -76,6 +76,7 @@ confirm_recover() {
   if [[ "$SEEN_PROBLEM" == "$kind" ]]; then SEEN_PROBLEM=""; recover "$reason"; else SEEN_PROBLEM="$kind"; fi
 }
 
+mqtt_persistent_start health
 while true; do
   source "$HOME/kiosk/kiosk.conf"
   title="$(page_field title)"

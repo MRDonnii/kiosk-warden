@@ -389,6 +389,7 @@ listen_topic() {
 }
 
 source "$HOME/kiosk/kiosk.conf"
+mqtt_persistent_start control
 publish_state url "$KIOSK_URL"
 publish_state window_mode "$(cat "$MODE_FILE" 2>/dev/null || echo Kiosk)"
 publish_state screen "$(cat "$SCREEN_FILE" 2>/dev/null || echo ON)"

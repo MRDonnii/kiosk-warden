@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.29.1 — 2026-12-02
+
+- **One MQTT connection per service instead of one per message.** The stats, health and control services started a new `mosquitto_pub` – and so a new broker connection – for every message, about 3,000 connections an hour that filled the broker's log and the system journal. They now each keep one connection open (`scripts/mqtt-publisher.py`, started by `mqtt_persistent_start` in `mqtt-lib.sh`) with keepalive and automatic reconnect. The same topics, values and retain flags are sent as before. If the broker cannot be reached, or a message is very large, it is sent with `mosquitto_pub` like before. One-shot scripts are unchanged.
+- Change by Claude AI.
+
 ## v1.29.0 — 2026-12-01
 
 - **New style: Glass.** A third style next to Command and Aurora, in the same look as Dantherm Control: a floating blue glass side menu with a dark grey, raised marker that flows into a grey rail and glides to the next page, translucent cards on a calm backdrop, round buttons and a glass tab bar on the phone. Light and dark, on every page including the sign-in. Choose it under **Appearance** (the sun/moon button, System → Appearance or "More" on the phone); it changes at once, is remembered in the browser, follows in other open tabs and is applied before the page is drawn.
