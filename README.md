@@ -255,13 +255,19 @@ When Claude Code's native install (`~/.local/bin/claude`) is on the kiosk,
 dist-tag of the channel in `~/.claude/settings.json`, `latest` by default). Its
 **Install** button runs `claude update` as the kiosk user; running Claude
 sessions keep their version until they are started again
+The hourly `claude-code-keep-latest.timer` (`keep-latest`) installs a newer version, removes old
+versions (the current one and any a running process uses are kept) and restarts
+`claude-rc@*` services on an older version only between 03:00 and 05:00.
 (`scripts/claude-code-update.sh check` prints the versions as JSON).
 
 Codex CLI works the same way: when `~/.local/bin/codex` is there,
 `update.kiosk_..._codex_cli` shows the installed and the latest version (npm
 dist-tag `latest` of `@openai/codex`) and its **Install** button runs
-`codex update` as the kiosk user. After a good update only the current and the
-previous standalone release in `~/.codex/packages/standalone/releases` are kept
+`codex update` as the kiosk user. After a good update only the current standalone release in
+`~/.codex/packages/standalone/releases` is kept (a release a running process still
+executes from is removed on a later run). The hourly `codex-keep-latest.timer`
+runs `scripts/codex-update.sh keep-latest`: installs a newer Codex, restarts the
+managed app-server onto it and prunes old releases
 (`scripts/codex-update.sh check` prints the versions as JSON).
 
 ### Self-healing screen (LightDM kiosks)

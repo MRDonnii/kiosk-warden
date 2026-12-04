@@ -5,6 +5,9 @@
 #   check    JSON: installed and latest version (npm dist-tag of the channel in ~/.claude/settings.json, default latest)
 #   publish  MQTT discovery + state (mqtt-stats.sh runs it hourly)
 #   install  "claude update" as the kiosk user, with progress; no root needed
+#   keep-latest  (hourly via claude-code-keep-latest.timer) install a newer release, remove old versions (only the
+#            current one and versions a running process executes from are kept) and, 03:00-05:00 local time only,
+#            restart claude-rc@* services whose process tree still runs an older version
 #
 # Running Claude sessions keep the version they started with until they are started again.
 set -uo pipefail
@@ -15,6 +18,8 @@ DIST_TAGS_URL="https://registry.npmjs.org/-/package/@anthropic-ai/claude-code/di
 RUN_DIR="${KIOSK_WARDEN_RUN_DIR:-${XDG_RUNTIME_DIR:-/tmp}/kiosk-warden}"
 LOCK="$RUN_DIR/claude-code-update.lock"
 LAST_RUN="$KIOSK_DIR/claude-code-update.last"
+VERSIONS_DIR="${CLAUDE_VERSIONS_DIR:-$HOME/.local/share/claude/versions}"
+SYSTEMCTL="${CLAUDE_SYSTEMCTL:-systemctl}"
 RELEASE_URL="https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md"
 
 installed_version() { "$CLAUDE_BIN" --version 2>/dev/null | awk 'NR == 1 { print $1 }'; }
@@ -71,6 +76,66 @@ publish() {
     '{installed_version:.installed, latest_version:.latest, title:"Claude Code", release_url:$url, release_summary:$text, in_progress:false}' <<<"$state")"
 }
 
+# True when a running process executes this version file.
+version_in_use() {
+  local f="$1" exe
+  for exe in /proc/[0-9]*/exe; do
+    [[ "$(readlink "$exe" 2>/dev/null)" == "$f" ]] && return 0
+  done
+  return 1
+}
+
+# Keep only the version the launcher points at and versions still used by a running process.
+prune_versions() {
+  local cur f
+  [[ -d "$VERSIONS_DIR" ]] || return 0
+  cur="$(readlink -f "$CLAUDE_BIN" 2>/dev/null)"
+  [[ -n "$cur" && "$(dirname "$cur")" == "$(readlink -f "$VERSIONS_DIR")" && -e "$cur" ]] || return 0
+  while IFS= read -r f; do
+    [[ "$f" == "$cur" ]] && continue
+    version_in_use "$f" && continue
+    rm -rf -- "$f"
+  done < <(find "$(readlink -f "$VERSIONS_DIR")" -mindepth 1 -maxdepth 1)
+}
+
+night_window() {
+  local h="${CLAUDE_HOUR:-$(date +%H)}"
+  h=$((10#$h))
+  (( h >= 3 && h < 5 ))
+}
+
+# Restart claude-rc@* services (Remote Control servers carrying sessions) that run an older version - night only.
+restart_old_rc_services() {
+  night_window || return 0
+  local cur unit cg procs pid exe
+  cur="$(readlink -f "$CLAUDE_BIN" 2>/dev/null)"
+  [[ -n "$cur" ]] || return 0
+  while read -r unit _; do
+    [[ "$unit" == claude-rc@*.service ]] || continue
+    cg="$("$SYSTEMCTL" --user show -p ControlGroup --value "$unit" 2>/dev/null)"
+    procs="${CLAUDE_CGROUP_ROOT:-/sys/fs/cgroup}$cg/cgroup.procs"
+    [[ -r "$procs" ]] || continue
+    while read -r pid; do
+      exe="$(readlink "/proc/$pid/exe" 2>/dev/null)"
+      if [[ "$exe" == "$(readlink -f "$VERSIONS_DIR")"/* && "$exe" != "$cur" ]]; then
+        "$SYSTEMCTL" --user restart "$unit" || true
+        break
+      fi
+    done <"$procs"
+  done < <("$SYSTEMCTL" --user list-units 'claude-rc@*' --plain --no-legend 2>/dev/null)
+}
+
+keep_latest() {
+  running && return 0
+  local state
+  state="$(check)"
+  if [[ "$(jq -r '.latest_known' <<<"$state")" == true && "$(jq -r '.latest != .installed' <<<"$state")" == true ]]; then
+    install_update || return $?
+  fi
+  prune_versions
+  restart_old_rc_services
+}
+
 install_update() {
   # shellcheck source=/dev/null
   source "$KIOSK_DIR/mqtt-lib.sh"
@@ -90,6 +155,7 @@ install_update() {
     jq -cn --arg msg "$(tail -n 3 <<<"$out" | tr '\n' ' ' | cut -c1-160)" '{state:"failed", message:$msg, at:(now | floor)}' >"$LAST_RUN"
   fi
   rm -f "$LOCK"
+  (( rc == 0 )) && prune_versions
   publish
   return "$rc"
 }
@@ -98,5 +164,6 @@ case "${1:-}" in
   check) check ;;
   publish) publish ;;
   install) install_update ;;
-  *) echo "Brug: $0 check|publish|install" >&2; exit 2 ;;
+  keep-latest) keep_latest ;;
+  *) echo "Brug: $0 check|publish|install|keep-latest" >&2; exit 2 ;;
 esac

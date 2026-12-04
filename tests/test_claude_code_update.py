@@ -1,6 +1,7 @@
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -75,6 +76,86 @@ class ClaudeCodeUpdateTest(unittest.TestCase):
         self.assertNotEqual(self.run_script("install", check=False).returncode, 0)
         state = json.loads(self.topics()["home/kiosk/test_kiosk/claude_code/state"])
         self.assertTrue(state["release_summary"].startswith("Sidste opdatering fejlede: network down"))
+
+    def versions_setup(self, current="2.1.322"):
+        """Layout like the native install: bin/claude -> versions/<version>."""
+        vdir = self.dir / "versions"
+        vdir.mkdir()
+        for v in ("2.1.300", "2.1.310", "2.1.322"):
+            shutil.copy(self.claude, vdir / v)
+        link = self.dir / "bin" / "claude"
+        link.parent.mkdir()
+        link.symlink_to(vdir / current)
+        self.env.update(CLAUDE_BIN=str(link), CLAUDE_VERSIONS_DIR=str(vdir))
+        self.version.write_text(current)
+        return vdir
+
+    def left(self, vdir):
+        return sorted(p.name for p in vdir.iterdir())
+
+    def test_keep_latest_when_current_prunes_to_current_only(self):
+        vdir = self.versions_setup()
+        self.run_script("keep-latest")
+        self.assertEqual(self.left(vdir), ["2.1.322"])
+
+    def test_keep_latest_keeps_a_version_a_process_runs(self):
+        vdir = self.versions_setup()
+        busy = vdir / "2.1.310"
+        shutil.copy(shutil.which("bash"), busy)
+        proc = subprocess.Popen([str(busy), "-c", "sleep 60; :"])
+        try:
+            self.run_script("keep-latest")
+        finally:
+            proc.kill()
+            proc.wait()
+        self.assertEqual(self.left(vdir), ["2.1.310", "2.1.322"])
+
+    def test_keep_latest_installs_a_newer_version_first(self):
+        vdir = self.versions_setup(current="2.1.310")
+        self.tags.write_text(json.dumps({"latest": "2.1.322"}))
+        # the stub "update" only bumps the version file, so move the launcher like the real one does
+        self.claude.write_text(self.claude.read_text().replace(
+            "echo updated;", f"ln -sfn {vdir}/2.1.322 {self.dir}/bin/claude; echo updated;"))
+        shutil.copy(self.claude, vdir / "2.1.310")
+        self.run_script("keep-latest")
+        self.assertEqual(self.left(vdir), ["2.1.322"])
+
+    def rc_setup(self, hour):
+        vdir = self.versions_setup()
+        old = vdir / "2.1.310"
+        shutil.copy(shutil.which("bash"), old)
+        cg = self.dir / "cg" / "unit"
+        cg.mkdir(parents=True)
+        proc = subprocess.Popen([str(old), "-c", "sleep 60; :"])
+        (cg / "cgroup.procs").write_text(f"{proc.pid}\n")
+        calls = self.dir / "systemctl.log"
+        stub = self.dir / "systemctl"
+        stub.write_text(
+            "#!/usr/bin/env bash\n"
+            f'echo "$*" >> {calls}\n'
+            'case "$2" in list-units) echo "claude-rc@x-jtnet.service loaded active running";; '
+            'show) echo /unit;; esac\n')
+        stub.chmod(0o755)
+        self.env.update(CLAUDE_SYSTEMCTL=str(stub), CLAUDE_CGROUP_ROOT=str(self.dir / "cg"), CLAUDE_HOUR=hour)
+        return proc, calls
+
+    def test_old_rc_service_is_restarted_only_at_night(self):
+        proc, calls = self.rc_setup("04")
+        try:
+            self.run_script("keep-latest")
+        finally:
+            proc.kill()
+            proc.wait()
+        self.assertIn("--user restart claude-rc@x-jtnet.service", calls.read_text())
+
+    def test_old_rc_service_is_left_alone_in_the_daytime(self):
+        proc, calls = self.rc_setup("14")
+        try:
+            self.run_script("keep-latest")
+        finally:
+            proc.kill()
+            proc.wait()
+        self.assertFalse(calls.exists())
 
     def test_without_claude_the_entity_is_removed(self):
         self.env["CLAUDE_BIN"] = str(self.dir / "missing")

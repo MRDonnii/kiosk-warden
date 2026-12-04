@@ -1,6 +1,7 @@
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -67,13 +68,13 @@ class CodexUpdateTest(unittest.TestCase):
         self.assertEqual((state["installed_version"], state["latest_version"], state["in_progress"]), ("0.159.3", "0.172.0", False))
         self.assertLessEqual(len(state["release_summary"]), 255)
 
-    def test_install_updates_and_keeps_only_current_and_previous(self):
+    def test_install_updates_and_keeps_only_current(self):
         self.run_script("install")
         state = json.loads(self.topics()["home/kiosk/test_kiosk/codex_cli/state"])
         self.assertEqual(state["installed_version"], "0.172.0")
         self.assertEqual(json.loads((self.dir / "codex-update.last").read_text())["state"], "done")
         left = sorted(p.name.split("-")[0] for p in self.releases.iterdir())
-        self.assertEqual(left, ["0.159.3", "0.172.0"])
+        self.assertEqual(left, ["0.172.0"])
 
     def test_a_failed_install_is_shown_and_nothing_is_removed(self):
         (self.dir / "fail").write_text("")
@@ -81,6 +82,30 @@ class CodexUpdateTest(unittest.TestCase):
         state = json.loads(self.topics()["home/kiosk/test_kiosk/codex_cli/state"])
         self.assertTrue(state["release_summary"].startswith("Sidste opdatering fejlede: network down"))
         self.assertEqual(len(list(self.releases.iterdir())), 3)
+
+    def test_keep_latest_installs_newer_and_prunes_to_current(self):
+        self.run_script("keep-latest")
+        self.assertEqual(self.version.read_text().strip(), "0.172.0")
+        self.assertEqual(sorted(p.name.split("-")[0] for p in self.releases.iterdir()), ["0.172.0"])
+
+    def test_keep_latest_when_current_prunes_all_older(self):
+        self.tags.write_text(json.dumps({"latest": "0.159.3"}))
+        self.run_script("keep-latest")
+        self.assertEqual(sorted(p.name.split("-")[0] for p in self.releases.iterdir()), ["0.159.3"])
+
+    def test_release_used_by_a_running_process_is_kept(self):
+        self.tags.write_text(json.dumps({"latest": "0.159.3"}))
+        busy = self.releases / "0.153.4-x86_64-unknown-linux-musl" / "bin" / "sleeper"
+        shutil.copy(shutil.which("bash"), busy)
+        proc = subprocess.Popen([str(busy), "-c", "sleep 60; :"])
+        try:
+            self.run_script("keep-latest")
+        finally:
+            proc.kill()
+            proc.wait()
+        self.assertEqual(sorted(p.name.split("-")[0] for p in self.releases.iterdir()), ["0.153.4", "0.159.3"])
+        self.run_script("keep-latest")
+        self.assertEqual(sorted(p.name.split("-")[0] for p in self.releases.iterdir()), ["0.159.3"])
 
     def test_without_codex_the_entity_is_removed(self):
         self.env["CODEX_BIN"] = str(self.dir / "missing")

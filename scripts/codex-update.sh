@@ -6,9 +6,9 @@
 #   publish  MQTT discovery + state (mqtt-stats.sh runs it hourly)
 #   install  "codex update" as the kiosk user, with progress; no root needed
 #
-# After a good update only the current and the previous standalone release are kept
-# (~/.codex/packages/standalone/releases grows by ~300 MB per version otherwise).
-# Running Codex sessions keep the version they started with until they are started again.
+# Always the newest (user 2026-12-04): keep-latest (hourly via systemd user timer codex-keep-latest.timer) installs a newer release, restarts
+# the app-server/remote control onto it and keeps only the current release. A release a running process still
+# uses is removed on a later run once that process has ended (its helpers are started from that folder later).
 set -uo pipefail
 
 KIOSK_DIR="${KIOSK_DIR:-$HOME/kiosk}"
@@ -67,15 +67,50 @@ publish() {
     '{installed_version:.installed, latest_version:.latest, title:"Codex CLI", release_url:$url, release_summary:$text, in_progress:false}' <<<"$state")"
 }
 
-# Keep the release "current" points at plus the newest other one; remove the rest.
+# True when a running process executes a binary from this release folder.
+release_in_use() {
+  local rel_dir="$1" exe
+  for exe in /proc/[0-9]*/exe; do
+    [[ "$(readlink "$exe" 2>/dev/null)" == "$rel_dir"/* ]] && return 0
+  done
+  return 1
+}
+
+# Move the managed app-server (remote control) onto the installed version when it still runs an older one.
+restart_daemon_if_old() {
+  local v app cur
+  v="$(timeout 30 "$CODEX_BIN" app-server daemon version 2>/dev/null)" || return 0
+  app="$(jq -r '.appServerVersion // empty' <<<"$v" 2>/dev/null)"
+  cur="$(jq -r '.managedCodexVersion // empty' <<<"$v" 2>/dev/null)"
+  [[ -n "$app" && -n "$cur" && "$app" != "$cur" ]] || return 0
+  (cd "$HOME/Codex" 2>/dev/null; timeout 120 "$CODEX_BIN" app-server daemon restart </dev/null >/dev/null 2>&1) || true
+}
+
+# Always run the newest: install a newer release, move the app-server onto it and remove all older releases.
+keep_latest() {
+  running && return 0
+  local state
+  state="$(check)"
+  if [[ "$(jq -r '.latest_known' <<<"$state")" == true && "$(jq -r '.latest != .installed' <<<"$state")" == true ]]; then
+    install_update
+    return
+  fi
+  restart_daemon_if_old
+  prune_releases
+}
+
+# Keep only the release "current" points at; an older one still used by a running process (e.g. an open Codex
+# window) is removed on a later run, once that process has ended.
 prune_releases() {
-  local dir="$CODEX_STANDALONE/releases" cur keep_prev rel
+  local dir="$CODEX_STANDALONE/releases" cur rel
   [[ -d "$dir" && -L "$CODEX_STANDALONE/current" ]] || return 0
   cur="$(basename "$(readlink -f "$CODEX_STANDALONE/current")")"
   [[ -n "$cur" && -d "$dir/$cur" ]] || return 0
-  keep_prev="$(find "$dir" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | grep -vxF "$cur" | sort -V | tail -n 1)"
   while IFS= read -r rel; do
-    [[ -z "$rel" || "$rel" == "$cur" || "$rel" == "$keep_prev" ]] && continue
+    [[ -z "$rel" || "$rel" == "$cur" ]] && continue
+    # A running Codex (app-server/remote control) starts helpers such as codex-code-mode-host from its own
+    # release folder later on, so a release still in use by any process is kept until that process ends.
+    release_in_use "$dir/$rel" && continue
     rm -rf -- "${dir:?}/$rel"
   done < <(find "$dir" -mindepth 1 -maxdepth 1 -type d -printf '%f\n')
 }
@@ -94,6 +129,7 @@ install_update() {
   out="$(timeout 900 "$CODEX_BIN" update </dev/null 2>&1)"; rc=$?
   after="$(installed_version)"
   if (( rc == 0 )) && [[ -n "$after" ]]; then
+    restart_daemon_if_old
     prune_releases
     jq -cn --arg from "$before" --arg to "$after" '{state:"done", from:$from, to:$to, at:(now | floor)}' >"$LAST_RUN"
   else
@@ -109,5 +145,6 @@ case "${1:-}" in
   check) check ;;
   publish) publish ;;
   install) install_update ;;
-  *) echo "Brug: $0 check|publish|install" >&2; exit 2 ;;
+  keep-latest) keep_latest ;;
+  *) echo "Brug: $0 check|publish|install|keep-latest" >&2; exit 2 ;;
 esac

@@ -1,0 +1,8 @@
+[Unit]
+Description=Keep Codex on the newest release (install, restart app-server, remove old releases)
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/kiosk/codex-update.sh keep-latest
+TimeoutStartSec=1200

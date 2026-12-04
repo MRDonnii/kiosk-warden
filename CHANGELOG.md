@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.29.2 — 2026-12-04
+
+- **Codex always runs the newest version.** New hourly timer `codex-keep-latest.timer` runs `codex-update.sh keep-latest`: it installs a newer Codex when npm `latest` is newer, restarts the managed app-server (`codex app-server daemon restart`) when it still runs an older version, and removes old releases. Only the current release is kept now (was current and previous).
+- **Fix: a release that is still in use is never deleted.** Pruning used to remove a release a running app-server later started a helper (`codex-code-mode-host`) from. Releases any running process executes from (`/proc/*/exe`) are now skipped and removed on a later run.
+- **Claude Code does the same.** New hourly timer `claude-code-keep-latest.timer` runs `claude-code-update.sh keep-latest`: installs a newer Claude Code when the channel has one and removes old files in `~/.local/share/claude/versions`, keeping only the current version and versions a running process executes from. `claude-rc@*` Remote Control services that still run an older version are restarted only between 03:00 and 05:00 local time (they carry running sessions); no other service is touched.
+- Change by Claude AI på Kiosk.
+
 ## v1.29.1 — 2026-12-02
 
 - **One MQTT connection per service instead of one per message.** The stats, health and control services started a new `mosquitto_pub` – and so a new broker connection – for every message, about 3,000 connections an hour that filled the broker's log and the system journal. They now each keep one connection open (`scripts/mqtt-publisher.py`, started by `mqtt_persistent_start` in `mqtt-lib.sh`) with keepalive and automatic reconnect. The same topics, values and retain flags are sent as before. If the broker cannot be reached, or a message is very large, it is sent with `mosquitto_pub` like before. One-shot scripts are unchanged.
