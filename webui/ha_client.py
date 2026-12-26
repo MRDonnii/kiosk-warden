@@ -9,6 +9,7 @@ read-only, on purpose. Also runnable as a one-shot CLI so mqtt-stats.sh
 
 from __future__ import annotations
 
+import http.client
 import json
 import sys
 import urllib.error
@@ -24,18 +25,18 @@ class HAClientError(Exception):
 
 def _request(ha_url: str, token: str, path: str):
     url = ha_url.rstrip("/") + path
-    req = urllib.request.Request(
-        url,
-        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-    )
     try:
+        req = urllib.request.Request(
+            url,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        )
         with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS) as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as err:
         raise HAClientError(f"HTTP {err.code}: {err.reason}") from err
     except urllib.error.URLError as err:
         raise HAClientError(str(err.reason)) from err
-    except (TimeoutError, OSError, json.JSONDecodeError) as err:
+    except (TimeoutError, OSError, ValueError, http.client.HTTPException) as err:  # also a bad URL, token or reply
         raise HAClientError(str(err)) from err
 
 

@@ -125,7 +125,7 @@ def x_ticks(t0, t1, range_key):
             d += dt.timedelta(days=1)  # naive local time: midnight stays midnight across DST
         return out
     every = {"1t": 600, "6t": 3600, "24t": 4 * 3600}[range_key]
-    off = local(t0).utcoffset() or dt.timedelta(0)
+    off = local(t0).astimezone().utcoffset()
     t = (int(t0 + off.total_seconds()) // every + 1) * every - int(off.total_seconds())
     while t < t1:
         out.append((t, local(t).strftime("%H:%M")))
@@ -374,7 +374,7 @@ def table_view(buckets, series, range_key):
     row = TABLE_ROW[range_key]
     groups = {}
     for b in buckets:
-        off = (local(b["t"]).utcoffset() or dt.timedelta(0)).total_seconds()
+        off = local(b["t"]).astimezone().utcoffset().total_seconds()
         start = int((b["t"] + off) // row * row - off)
         groups.setdefault(start, []).append(b)
     head = "".join(f'<th scope="col">{esc(l)}</th>' for _, l, _, _ in series)
