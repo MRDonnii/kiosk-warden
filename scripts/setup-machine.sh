@@ -10,6 +10,7 @@
 # overwritten. Folders in "host_paths" there can be used by apps (exactly those folders, not folders inside them, and no
 # two listed folders inside each other). Only root may be able to change the folders on the way to them, and an app may only
 # write in one on a filesystem mounted nosuid,nodev, so it cannot leave a setuid file or a device file for the kiosk user.
+# A service with a web page can have "web_port" (a number) there; the Docker page then shows it with a button that opens it.
 # "standby_services" ([{unit, name, order}]) start and stop with the standby apps; the boot unit disables and stops them, so
 # they never start by themselves. With "main_down_file" set, standby only starts when that file is fresh and says "down": true.
 set -euo pipefail

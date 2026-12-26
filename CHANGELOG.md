@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.32.0 — 2026-12-26
+
+- **Every web page in one place.** The Docker page and the overview also show programs that run straight on the machine and have a web page, such as a DNS filter, marked "Without Docker". Give the service a `web_port` in `/etc/kiosk-warden/machine.json` to show it.
+- **The button that opens a web page is now called "WebUI"** and is also on the Services page. Tapping the icon of a container that was already on the machine opens its menu, as for apps.
+- Change by Claude AI.
+
 ## v1.31.0 — 2026-12-26
 
 - **Containers that were already on the machine are full rows on the Docker page.** They have the same status, CPU and memory use, open, start, stop, restart and log as the apps installed here, and they count in the overview and the filters. New for them: choose whether they start with the machine, and see their ports and folders.

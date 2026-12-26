@@ -65,6 +65,15 @@ class FakeMachine(unittest.TestCase):
 
 
 class HelperAndOverviewTest(FakeMachine):
+    def test_services_get_the_web_port_root_gave_them(self):
+        pathlib.Path(MACHINE.CONFIG).write_text(json.dumps({
+            "services": [{"unit": "tailscaled.service", "web_port": 81}, {"unit": "cups.service", "web_port": "80/evil"}, "x"],
+            "user_services": [{"unit": "kiosk-chrome.service", "web_port": True}, {"unit": "kiosk-webui.service", "web_port": 8080}]}))
+        reply = MACHINE.overview()
+        found = {s["unit"]: s["web_port"] for s in reply["services"] + reply["user_services"]}
+        self.assertEqual({u: p for u, p in found.items() if p}, {"tailscaled.service": 81, "kiosk-webui.service": 8080})
+        self.assertIn("cups.service", found)
+
     def test_missing_helper_shows_the_setup_command(self):
         MACHINE.HELPER = str(pathlib.Path(self.tmp.name) / "nope")
         reply = MACHINE.overview()

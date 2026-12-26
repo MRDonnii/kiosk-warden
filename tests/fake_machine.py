@@ -46,6 +46,7 @@ def demo_state():
                 {"unit": "docker.service", "name": "Docker", "stop": False, "active": "active", "sub": "running"},
                 {"unit": "aihub-reserve.service", "name": "Reserve til hovedserveren", "stop": False, "active": "active", "sub": "running"},
                 {"unit": "tailscaled.service", "name": "Tailscale", "stop": False, "active": "active", "sub": "running"},
+                {"unit": "adfilter.service", "name": "DNS-filter", "stop": False, "active": "active", "sub": "running"},
                 {"unit": "cups.service", "name": "Printer (CUPS)", "stop": True, "active": "inactive", "sub": "dead"},
             ],
             "standby": {"ok": True, "mode": "standby", "step": "Holder øje med hovedserveren", "ready": True, "online": True, "last_ok": now - 40, "error": None},
@@ -156,7 +157,8 @@ def serve():
     with open(os.path.join(home, "machine.json"), "w", encoding="utf-8") as fh:
         json.dump({"user_services": [{"unit": "kiosk-chrome.service", "name": "Browseren på skærmen"},
                                      {"unit": "kiosk-webui.service", "name": "Kiosk Warden (denne side)", "stop": True},
-                                     {"unit": "kiosk-health.service", "name": "Sundhedstjek", "stop": True}]}, fh)
+                                     {"unit": "kiosk-health.service", "name": "Sundhedstjek", "stop": True}],
+                   "services": [{"unit": "adfilter.service", "web_port": 80}]}, fh)
     sys.path.insert(0, os.path.join(os.path.dirname(HERE), "webui"))
     import machine
     import server

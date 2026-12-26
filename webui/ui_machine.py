@@ -207,7 +207,7 @@ EN = {
     "Programmer, der kører hver for sig i en lukket boks på maskinen (Docker).": "Programs that each run in their own closed box on the machine (Docker).",
     "Tilføj app": "Add app", "Ingen apps endnu": "No apps yet",
     "Tryk på Tilføj app for at vælge en fra listen.": "Tap Add app to pick one from the list.",
-    "Åbn": "Open", "Start": "Start", "Stop": "Stop", "Genstart": "Restart", "Mere": "More", "Flere handlinger": "More actions",
+    "Start": "Start", "Stop": "Stop", "Genstart": "Restart", "Mere": "More", "Flere handlinger": "More actions",
     "Opdatér": "Update", "Backup og gendan": "Backup and restore", "Redigér": "Edit", "Fjern": "Remove", "Log for {0}": "Log for {0}",
     "Bruger {0} af processoren og {1} hukommelse": "Uses {0} of the processor and {1} memory",
     "Kører ikke": "Not running", "Starter selv, hvis hovedserveren går ned": "Starts by itself if the main server goes down",
@@ -264,7 +264,7 @@ EN = {
     "Kunne ikke hente listen over enheder.": "Could not fetch the list of devices.",
     "Avanceret": "Advanced", "Netværk": "Network", "Eget netværk (anbefalet)": "Own network (recommended)", "Samme netværk som maskinen": "Same network as the machine",
     "Største hukommelse (MB)": "Maximum memory (MB)", "Tomt = ingen grænse.": "Empty = no limit.",
-    "Port til appens webside": "Port of the app's web page", "Bruges af knappen Åbn.": "Used by the Open button.",
+    "Port til appens webside": "Port of the app's web page", "Bruges af knappen WebUI.": "Used by the WebUI button.",
     "Sti på websiden": "Path on the web page", "Kør som bruger": "Run as user", "Fx 1000:1000. Tomt = appens eget valg.": "E.g. 1000:1000. Empty = the app's own choice.",
     "Rækkefølge": "Order", "Lavest starter først.": "Lowest starts first.",
     "Installér": "Install", "Gem ændringer": "Save changes", "Gemmer…": "Saving…", "Redigér {0}": "Edit {0}",
@@ -281,6 +281,7 @@ EN = {
     "{0} starter nu selv med maskinen.": "{0} now starts with the machine.", "{0} starter ikke længere selv.": "{0} no longer starts by itself.",
     "Den var på maskinen i forvejen. Du kan styre den her, men dens opsætning ændres og opdateres dér, hvor den blev lavet.":
         "It was already on the machine. You can manage it here, but its setup is changed and updated where it was made.",
+    "Uden Docker": "Without Docker", "Kører direkte på maskinen": "Runs straight on the machine",
     "Programpakke": "Program package", "Siden": "Since", "Porte": "Ports", "Mapper": "Folders", "Ingen mapper.": "No folders.",
     "Låst": "Locked", "Styres af en anden tjeneste": "Managed by another service",
     "Gemte data": "Saved data", "Når en app fjernes, gemmes dens data her, indtil du sletter dem.": "When an app is removed, its data is kept here until you delete it.",
@@ -561,6 +562,14 @@ JS = r"""
     if (!/^\/[^\s]*$/.test(path)) path = '/';
     return (a.web_https ? 'https:' : location.protocol) + '//' + location.hostname + ':' + port + path;
   }
+  function webBtn(url) {
+    return url ? h('a', {class: 'btn light', href: url, target: '_blank', rel: 'noopener'}, ico('external-link'), 'WebUI') : null;
+  }
+  // The icon opens the row's menu.
+  function iconMenu(a, acts, name) {
+    return h('button', {type: 'button', class: 'srv-ico-btn', 'aria-label': t('Flere handlinger') + ' · ' + name,
+      onclick: function (e) { e.stopPropagation(); acts.querySelector('[data-menu-toggle]').click(); }}, appIcon(a));
+  }
   function appIcon(a) {
     var s = String(a.name || a.id || '?'), hue = 0;
     for (var i = 0; i < s.length; i++) hue = (hue * 31 + s.charCodeAt(i)) % 360;
@@ -690,7 +699,7 @@ JS = r"""
     var on = a.state === 'running' || a.state === 'restarting', name = a.name || a.id, url = webUrl(a);
     var blocked = a.mode === 'standby' && S.d.main_down !== true;
     var acts = h('div', {class: 'srv-acts'},
-      url && on ? h('a', {class: 'btn light', href: url, target: '_blank', rel: 'noopener'}, ico('external-link'), t('Åbn')) : null,
+      on ? webBtn(url) : null,
       on ? btn(t('Stop'), 'player-stop', function () { appVerb(a, 'stop'); }, null, {disabled: busy})
          : btn(t('Start'), 'player-play', function () { appVerb(a, 'start'); }, 'primary', {disabled: busy || blocked}),
       on ? btn(t('Genstart'), 'rotate-clockwise', function () { appVerb(a, 'restart'); }, null, {disabled: busy || blocked}) : null,
@@ -703,7 +712,7 @@ JS = r"""
         ['Fjern', 'trash', function () { appVerb(a, 'remove'); }, 'srv-red']
       ], busy));
     return h('article', {class: 'paper srv-app', 'aria-label': name, 'data-app-filter':(on?'running':'off')+(a.mode==='standby'?' standby':'')},
-      h('div', {class: 'srv-app-head'}, h('button',{type:'button',style:'border:none;padding:0;background:none;cursor:pointer','aria-label':t('Flere handlinger')+' · '+name,onclick:function(e){e.stopPropagation();acts.querySelector('[data-menu-toggle]').click();}},appIcon(a)), h('div', {class: 'srv-app-name'}, h('b', null, name), h('span', {class: 'xs dim'}, t(MODE[a.mode] || 'Startes af dig'))), badge(st)),
+      h('div', {class: 'srv-app-head'}, iconMenu(a, acts, name), h('div', {class: 'srv-app-name'}, h('b', null, name), h('span', {class: 'xs dim'}, t(MODE[a.mode] || 'Startes af dig'))), badge(st)),
       h('div',{class:'srv-details'},h('div', {class: 'srv-use dim', 'data-stat': a.id}, useText(a)),
         h('small',{class:'dim'},[a.image,list(a.ports).map(function(port){return port.host;}).filter(Boolean).join(', ')].filter(Boolean).join(' · '))),
       job ? jobBox(job, name) : null,
@@ -757,6 +766,7 @@ JS = r"""
     jobs().filter(function (j) { return j.what === 'install' && !ids[j.app] && (j.state === 'running' || (j.state === 'failed' && !seen[j.id])); })
       .forEach(function (j) { items.push({key: 'j:' + j.id, sig: sig(j), build: function () { return pendingCard(j); }}); });
     others().forEach(function (c) { items.push({key: 'c:' + c.name, sig: sig([c, dockOk, EN]), build: function () { return containerCard(c, dockOk); }}); });
+    webServices().forEach(function (x) { items.push({key: 's:' + x.s.unit, sig: sig([x, EN]), build: function () { return serviceCard(x.s, x.kind); }}); });
     if (!items.length) items.push({key: 'empty', sig: '1', build: function () {
       return h('div', {class: 'paper srv-empty'}, h('span', {class: 'srv-ico plain'}, ico('apps')), h('b', null, t('Ingen apps endnu')), h('p', null, t('Tryk på Tilføj app for at vælge en fra listen.')));
     }});
@@ -783,7 +793,7 @@ JS = r"""
   function containerCard(c, dockOk) {
     var on = c.state === 'running' || c.state === 'restarting', name = c.name, url = webUrl(c);
     var acts = h('div', {class: 'srv-acts'},
-      url && on ? h('a', {class: 'btn light', href: url, target: '_blank', rel: 'noopener'}, ico('external-link'), t('Åbn')) : null,
+      on ? webBtn(url) : null,
       c.locked ? h('span', {class: 'badge b-gray', title: t('Styres af en anden tjeneste')}, ico('lock'), t('Låst')) : [
         on ? btn(t('Stop'), 'player-stop', function () { containerVerb(c, 'stop'); }, null, {disabled: !dockOk})
            : btn(t('Start'), 'player-play', function () { containerVerb(c, 'start'); }, 'primary', {disabled: !dockOk}),
@@ -794,11 +804,24 @@ JS = r"""
           ['Opsætning', 'info-circle', function () { openContainer(c); }, null, true]
         ], !dockOk)]);
     return h('article', {class: 'paper srv-app', 'aria-label': name, 'data-app-filter': on ? 'running' : 'off'},
-      h('div', {class: 'srv-app-head'}, appIcon(c), h('div', {class: 'srv-app-name'}, h('b', null, name),
+      h('div', {class: 'srv-app-head'}, c.locked ? appIcon(c) : iconMenu(c, acts, name), h('div', {class: 'srv-app-name'}, h('b', null, name),
         h('span', {class: 'xs dim'}, t(c.locked ? 'Styres af en anden tjeneste' : c.autostart ? 'Starter selv' : 'Startes af dig'))), badge(containerState(c))),
       h('div', {class: 'srv-details'}, h('div', {class: 'srv-use dim', 'data-stat-box': name}, useText(c)),
         h('small', {class: 'dim'}, [c.image, list(c.ports).join(', ')].filter(Boolean).join(' · '))),
       acts);
+  }
+  // Programs with a web page that run straight on the machine stand beside the containers, so every web page is in one place.
+  function webServices() {
+    var d = S.d || {}, pick = function (kind) { return function (s) { return {s: s, kind: kind}; }; };
+    return list(d.services).map(pick('service')).concat(list(d.user_services).map(pick('user_service'))).filter(function (x) { return x.s.web_port; });
+  }
+  function serviceCard(s, kind) {
+    var on = s.active === 'active', name = s.name || s.unit;
+    return h('article', {class: 'paper srv-app', 'aria-label': name, 'data-app-filter': on ? 'running' : 'off'},
+      h('div', {class: 'srv-app-head'}, appIcon(s), h('div', {class: 'srv-app-name'}, h('b', null, name),
+        h('span', {class: 'xs dim'}, t('Uden Docker'))), badge(svcState(s))),
+      h('div', {class: 'srv-details'}, h('div', {class: 'dim'}, t('Kører direkte på maskinen')), h('small', {class: 'dim'}, s.unit + ' · ' + s.web_port)),
+      h('div', {class: 'srv-acts'}, on ? webBtn(webUrl(s)) : null, svcButtons(s, kind)));
   }
   function containerVerb(c, verb) {
     var name = c.name, q = null;
@@ -1072,7 +1095,7 @@ JS = r"""
       h('details', {class: 'srv-adv'}, h('summary', null, t('Avanceret')),
         h('div', {class: 'srv-two'},
           field(t('Netværk'), fNet), field(t('Største hukommelse (MB)'), fMem, t('Tomt = ingen grænse.')),
-          field(t('Port til appens webside'), fWebPort, t('Bruges af knappen Åbn.')), field(t('Sti på websiden'), fWebPath),
+          field(t('Port til appens webside'), fWebPort, t('Bruges af knappen WebUI.')), field(t('Sti på websiden'), fWebPath),
           field(t('Kør som bruger'), fUser, t('Fx 1000:1000. Tomt = appens eget valg.')), field(t('Rækkefølge'), fOrder, t('Lavest starter først.')))));
     syncNet();
 
@@ -1143,15 +1166,20 @@ JS = r"""
       if (ok) run({do: kind, verb: verb, name: s.unit}, t({start: '{0} er startet.', stop: '{0} er stoppet.', restart: '{0} er genstartet.'}[verb], name));
     });
   }
+  function svcButtons(s, kind) {
+    var on = s.active === 'active', name = s.name || s.unit;
+    return [
+      on ? btn(t('Genstart'), 'rotate-clockwise', function () { svcVerb(s, kind, 'restart'); })
+         : btn(t('Start'), 'player-play', function () { svcVerb(s, kind, 'start'); }, 'primary'),
+      on && s.stop ? btn(t('Stop'), 'player-stop', function () { svcVerb(s, kind, 'stop'); }) : null,
+      iconBtn(t('Vis log'), 'file-text', function () { openLog(t('Log for {0}', name), kind, s.unit); })];
+  }
   function svcRow(s, kind) {
     var st = svcState(s), on = s.active === 'active', name = s.name || s.unit;
     return h('div', {class: 'list-row'}, h('span', {class: 'fd-dot c-' + st[1]}),
       h('div', {class: 'grow'}, h('b', null, name), h('div', {class: 'xs dim'}, t(st[0]) + ' · ' + s.unit)),
       h('div', {class: 'srv-acts'},
-        on ? btn(t('Genstart'), 'rotate-clockwise', function () { svcVerb(s, kind, 'restart'); }, 'light')
-           : btn(t('Start'), 'player-play', function () { svcVerb(s, kind, 'start'); }, 'primary'),
-        on && s.stop ? btn(t('Stop'), 'player-stop', function () { svcVerb(s, kind, 'stop'); }) : null,
-        iconBtn(t('Vis log'), 'file-text', function () { openLog(t('Log for {0}', name), kind, s.unit); })));
+        on ? webBtn(webUrl(s)) : null, svcButtons(s, kind)));
   }
   function renderServices() {
     var d = S.d;
@@ -1302,6 +1330,7 @@ JS = JS.replace("@@DICT@@", json.dumps(EN, ensure_ascii=False)).replace(
     "@@ICONS@@", json.dumps({name: ui_assets.ICONS[name] for name in JS_ICONS}))
 
 CSS += """
+[data-skin] .srv-ico-btn{border:none;padding:0;background:none;cursor:pointer;height:auto}
 #srv-filters{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
 #srv-filters button[aria-pressed=true]{color:var(--primary-lc);background:var(--primary-light)}
 #srv-app-grid article[hidden]{display:none!important}
@@ -1310,5 +1339,6 @@ CSS += """
 @media(min-width:1000px){
 [data-skin=ember] .srv-app{grid-template-columns:minmax(290px,1fr) minmax(165px,1fr) minmax(350px,1fr)}
 [data-skin=ember] .srv-app .srv-acts{width:100%}
+[data-skin=ember] .srv-app .srv-acts>.icon-only{margin-left:auto}
 }
 """

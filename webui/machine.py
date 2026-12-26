@@ -79,6 +79,18 @@ def _run(args, timeout=20):
     return done.returncode, (done.stdout + done.stderr).decode("utf-8", "replace")
 
 
+def web_ports():
+    """{unit: port} for the services root gave a "web_port" in machine.json, so the page can open their web page."""
+    try:
+        with open(CONFIG, encoding="utf-8") as fh:
+            data = json.load(fh)
+        rows = [r for key in ("services", "user_services") if isinstance(data.get(key), list) for r in data[key]]
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return {r["unit"]: r["web_port"] for r in rows if isinstance(r, dict) and isinstance(r.get("unit"), str)
+            and type(r.get("web_port")) is int and 0 < r["web_port"] < 65536}
+
+
 def user_units():
     """The kiosk user's own services the page may show, from the root-owned machine.json."""
     try:
@@ -130,6 +142,9 @@ def overview():
     reply["disk"] = {key: _gb(disk.get(key)) for key in ("total", "free")}
     reply["disk"]["min_free"] = _gb(disk.get("min_free", 5))
     reply["user_services"] = user_services()
+    web = web_ports()
+    for row in [*(reply.get("services") or []), *reply["user_services"]]:
+        row["web_port"] = web.get(row.get("unit"))
     reply["setup"] = SETUP_COMMAND
     return reply
 

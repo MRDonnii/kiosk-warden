@@ -1843,7 +1843,8 @@ APP_JS += r"""
  if(!d.ok)issues.push(d.setup?(en?'Server setup required':'Serverdelen mangler opsætning'):(en?'Server status unavailable':'Serverstatus er utilgængelig'));
  if(d.main_down===true)issues.push((en?'The main server is offline':'Hovedserveren svarer ikke'));
  if(d.ok&&!d.docker?.ok)issues.push((en?'Docker unavailable':'Docker er ikke klar'));
- const apps=d.apps||[], all=apps.concat((d.docker?.items||[]).filter(c=>!c.app)); // with the containers that were already here
+ const apps=d.apps||[], all=apps.concat((d.docker?.items||[]).filter(c=>!c.app),
+   [...(d.services||[]),...(d.user_services||[])].filter(s=>s.web_port).map(s=>({name:s.name,running:s.active==='active'}))); // with what already ran here
  function dismissed(id){try{return !!JSON.parse(sessionStorage.getItem('kw-srv-seen')||'{}')[id]}catch{return false}}
  const checked=new Set();
  for(const j of (d.jobs||[])){
