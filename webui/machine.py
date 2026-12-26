@@ -18,7 +18,7 @@ SUDO = ["sudo", "-n"]
 CONFIG = "/etc/kiosk-warden/machine.json"
 SYSTEMCTL_USER = ["systemctl", "--user"]
 JOURNALCTL_USER = ["journalctl", "--user"]
-HELPER_VERSION = 4
+HELPER_VERSION = 5
 SETUP_COMMAND = "sudo ~/kiosk/setup-machine.sh"
 NEVER_STOP = {"kiosk-webui.service"}
 

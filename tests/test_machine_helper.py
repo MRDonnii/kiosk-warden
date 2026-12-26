@@ -4,6 +4,7 @@ Every test tries one way to get out of the box the web page is in: names that lo
 folders, NUL and line breaks in env, locked containers, a foreign container with the app's name, images on keep_images,
 two jobs at once and a power cut in the middle of an update.
 """
+import fcntl
 import gzip
 import importlib.util
 import io
@@ -216,7 +217,7 @@ subprocess.run(rest, stdout=subprocess.DEVNULL)
 '''
 
 WRAPPER = r'''
-import importlib.util, json, os, sys
+import importlib.util, json, os, sys, types
 cfg = json.load(open(os.environ.get("KW_PATHS") or sys.argv.pop(1)))
 spec = importlib.util.spec_from_file_location("machine_root", cfg["src"])
 m = importlib.util.module_from_spec(spec)
@@ -224,6 +225,8 @@ spec.loader.exec_module(m)
 for key, value in cfg["patch"].items():
     setattr(m, key, value)
 m.os.geteuid = lambda: 0
+flags, real = cfg["mounts"], os.statvfs
+m.os.statvfs = lambda path: types.SimpleNamespace(f_flag=flags[path]) if path in flags else real(path)
 sys.exit(m.main())
 '''
 
@@ -269,8 +272,9 @@ class Machine(unittest.TestCase):
         self._tmp.cleanup()
 
     # -- helpers
-    def write_paths(self):
-        self.paths.write_text(json.dumps({"src": str(SRC), "patch": self.patch}))
+    def write_paths(self, mounts=None):
+        """mounts: {folder: mount flags} for folders that should look like their own filesystem."""
+        self.paths.write_text(json.dumps({"src": str(SRC), "patch": self.patch, "mounts": mounts or {}}))
 
     def config(self, data, mode=0o644):
         path = pathlib.Path(self.patch["CONFIG"])
@@ -372,7 +376,7 @@ class InstallTest(Machine):
         self.assertEqual(app["env"], {"GREETING": "hej", "API_TOKEN": None})
         self.assertNotIn("s3cret-value", json.dumps(listed))
         self.assertNotIn("s3cret-value", json.dumps(self.ok("app", "get", "web")))
-        self.assertEqual(listed["version"], 4)
+        self.assertEqual(listed["version"], 5)
 
     def test_names_and_images_that_look_like_flags_are_refused(self):
         for app_id in ("-rf", "--privileged", "a", "Web", "../x", "x/y", "web_old", "x" * 40, "web;id"):
@@ -959,6 +963,38 @@ class StandbyTest(Machine):
             self.assertEqual(args[args.index("--restart") + 1], "no")
             self.assertFalse(self.container(app_id)["State"]["Running"])
 
+    def test_boot_stops_standby_services_unless_the_main_server_is_down(self):
+        self.standby_setup(down_file=True, vm={"UnitFileState": "enabled", "ActiveState": "active"})
+        stops = [["stop", "--no-block", "vm.service"], ["stop", "--no-block", "late.service"]]
+        self.down({"down": True})
+        self.ok("recover", "--boot")
+        self.assertEqual(self.unit_calls(), [["disable", "vm.service"]])
+        self.down({"down": True}, age=301)
+        self.ok("recover", "--boot")
+        self.assertEqual(self.unit_calls()[1:], stops)
+        # Not at boot, or asked for by the web page: a takeover may be going on, so nothing is stopped.
+        self.ok("recover")
+        self.refused("recover", "--boot", env={"SUDO_USER": "kiosk"}, contains="når maskinen starter")
+        self.assertEqual(self.unit_calls()[1:], stops)
+        setup = (ROOT / "scripts" / "setup-machine.sh").read_text()
+        self.assertIn("RemainAfterExit=yes\nExecStart=$HELPER recover --boot\n", setup)
+
+    def test_docker_is_not_restarted_under_a_running_reserve(self):
+        self.standby_setup()
+        self.config({"services": [{"unit": "docker.service", "name": "Docker", "stop": True}]})
+        self.foreign("aihub-reserve")
+        for verb in ("restart", "stop"):
+            self.refused("service", verb, "docker.service", contains="låste container aihub-reserve")
+        state = self.state()
+        state["containers"][-1]["State"] = {"Status": "exited", "Running": False}
+        self.docker_state(state)
+        self.ok("app", "start", "a-app")
+        for verb in ("restart", "stop"):
+            self.refused("service", verb, "docker.service", contains="reserven a-app")
+        self.assertEqual(self.unit_calls(), [])
+        self.ok("app", "stop", "a-app")
+        self.ok("service", "restart", "docker.service")
+
 
 class ReviewTest(Machine):
     """One test per finding from the review on 26/12."""
@@ -980,6 +1016,7 @@ class ReviewTest(Machine):
     def test_host_folders_exactly_as_listed_and_checked_before_every_start(self):
         share = self.t / "outside" / "share"
         (share / "sub").mkdir(parents=True)
+        self.write_paths({str(share): os.ST_NOSUID | os.ST_NODEV})
         self.config({"host_paths": [{"path": str(share), "rw": True}]})
         nested = [{"name": "a", "path": "/a", "host": str(share)}, {"name": "b", "path": "/b", "host": str(share / "sub")}]
         self.refused("app", "install", stdin=self.web(id="nas", ports=[], folders=nested), contains="inden i den")
@@ -998,6 +1035,38 @@ class ReviewTest(Machine):
         self.ok("recover")
         self.assertFalse(self.container("nas")["State"]["Running"])
         self.refused("app", "start", "nas", contains="genvej")
+
+    def test_writable_host_folders_need_nosuid_and_nodev(self):
+        share = self.t / "outside" / "share"
+        share.mkdir()
+        self.config({"host_paths": [{"path": str(share), "rw": True}]})
+        spec = lambda app_id, ro: self.web(id=app_id, ports=[], folders=[{"name": "a", "path": "/a", "host": str(share), "ro": ro}])
+        for flags in (0, os.ST_NOSUID, os.ST_NODEV):
+            self.write_paths({str(share): flags})
+            self.refused("app", "install", stdin=spec("nas", False), contains="nosuid og nodev")
+        self.install(spec("reader", True))
+        self.write_paths({str(share): os.ST_NOSUID | os.ST_NODEV})
+        self.install(spec("nas", False))
+        # Mounted differently later: not started again, and stopped when Docker started it at boot.
+        self.write_paths({str(share): 0})
+        self.refused("app", "restart", "nas", contains="nosuid og nodev")
+        self.ok("recover")
+        self.assertFalse(self.container("nas")["State"]["Running"])
+        self.assertTrue(self.container("reader")["State"]["Running"])
+
+    def test_recover_removes_only_half_written_backups(self):
+        self.install(self.web())
+        self.ok("app", "backup", "web")
+        folder = self.data / ".backup" / "web"
+        kept = {n.name for n in folder.iterdir()} | {".notes.tmp", "20261226-101010.tar.gz.tmp"}
+        for name in kept | {".20261226-101010.tar.gz.tmp"}:
+            (folder / name).touch()
+        with open(pathlib.Path(self.patch["STATE"]) / "locks" / "web.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)  # what a running job holds
+            self.ok("recover")
+            self.assertTrue((folder / ".20261226-101010.tar.gz.tmp").exists())
+        self.ok("recover")
+        self.assertEqual({n.name for n in folder.iterdir()}, kept)
 
     def test_containers_cannot_make_device_files_or_file_capabilities(self):
         self.install(self.web())

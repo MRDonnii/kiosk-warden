@@ -36,7 +36,7 @@ def demo_state():
     items.append({"name": "whoami", "image": "traefik/whoami:latest", "state": "exited", "status": "Exited (0) 1 day ago", "ports": [], "locked": False, "app": None})
     return {
         "list": {
-            "ok": True, "version": 4, "allow_custom": True, "main_down": False,
+            "ok": True, "version": 5, "allow_custom": True, "main_down": False,
             "docker": {"installed": True, "ok": True, "items": items},
             "apps": apps,
             "services": [

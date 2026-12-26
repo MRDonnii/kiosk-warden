@@ -8,10 +8,10 @@
 # root-only folders for apps, jobs and data, and a boot unit that rolls back an update a power cut interrupted.
 # /etc/kiosk-warden/machine.json (services, locked containers, images to keep, free space) belongs to root and is never
 # overwritten. Folders in "host_paths" there can be used by apps (exactly those folders, not folders inside them, and no
-# two listed folders inside each other). Only root may be able to change the folders on the way to them, and keep them on
-# a filesystem mounted nosuid,nodev, so an app cannot leave a setuid file or a device file there for the kiosk user.
-# "standby_services" ([{unit, name, order}]) start and stop with the standby apps; the boot unit disables them, so they never
-# start by themselves. With "main_down_file" set, standby only starts when that file is fresh and says "down": true.
+# two listed folders inside each other). Only root may be able to change the folders on the way to them, and an app may only
+# write in one on a filesystem mounted nosuid,nodev, so it cannot leave a setuid file or a device file for the kiosk user.
+# "standby_services" ([{unit, name, order}]) start and stop with the standby apps; the boot unit disables and stops them, so
+# they never start by themselves. With "main_down_file" set, standby only starts when that file is fresh and says "down": true.
 set -euo pipefail
 
 HELPER=/usr/local/sbin/kiosk-warden-machine
@@ -98,7 +98,9 @@ Wants=docker.service
 
 [Service]
 Type=oneshot
-ExecStart=$HELPER recover
+# Stays active, so it runs once per boot and never again in the middle of a takeover.
+RemainAfterExit=yes
+ExecStart=$HELPER recover --boot
 
 [Install]
 WantedBy=multi-user.target

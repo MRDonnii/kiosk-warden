@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Kiosk Warden "Server", root part. helper-version: 4
+"""Kiosk Warden "Server", root part. helper-version: 5
 
 setup-machine.sh installs this file as /usr/local/sbin/kiosk-warden-machine (owned by root) and lets the kiosk user run it
 without a password. The web UI asks it for things; it must never become a way to get root on the machine. Therefore:
@@ -14,7 +14,7 @@ without a password. The web UI asks it for things; it must never become a way to
     never by themselves after a reboot; only root itself may skip the check with "apps standby start --uanset".
 
 Commands (one JSON line back, {"ok": true, ...} or {"ok": false, "error": "..."}; "<" = JSON on stdin):
-  list | stats | hardware | catalog | recover
+  list | stats | hardware | catalog | recover [--boot] (--boot: only the boot unit)
   log docker|service|job NAME
   docker start|stop|restart NAME          service start|stop|restart UNIT          standby overtag|tilbage
   app install <  | app edit ID <  | app get|start|stop|restart|update|backup|backups|remove ID  | app restore ID FILE
@@ -37,7 +37,7 @@ import time
 import traceback
 import urllib.request
 
-HELPER_VERSION = 4
+HELPER_VERSION = 5
 HELPER = "/usr/local/sbin/kiosk-warden-machine"
 CONFIG = "/etc/kiosk-warden/machine.json"
 APPS = "/etc/kiosk-warden/apps"
@@ -71,6 +71,7 @@ CONTAINER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 UNIT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,120}\.service")
 JOB_ID = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{6}")
 BACKUP = re.compile(r"[0-9]{8}-[0-9]{6}\.tar\.gz")
+BACKUP_TMP = re.compile(r"\.[0-9]{8}-[0-9]{6}\.tar\.gz\.tmp")  # see work_backup
 REMOVED = re.compile(r"[a-z0-9][a-z0-9-]{1,30}-[0-9]{8}-[0-9]{6}")
 FOLDER = re.compile(r"[a-z0-9][a-z0-9_-]{0,30}")
 CPATH = re.compile(r"(/[A-Za-z0-9_.@+-]+)+")
@@ -513,6 +514,7 @@ def check_spec(spec, conf, entry):
         if row.get("host") is not None:
             folder["host"], rw = host_folder(conf, row["host"])
             folder["ro"] = folder["ro"] or not rw
+            check_mount(folder)
         folders.append(folder)
     out["folders"] = folders
 
@@ -590,10 +592,19 @@ def root_only_path(path):
     return True
 
 
+def check_mount(folder):
+    """A writable host folder must not be able to hold a setuid program or a device file that works on the machine."""
+    need = os.ST_NOSUID | os.ST_NODEV
+    if not folder["ro"] and os.statvfs(folder["host"]).f_flag & need != need:
+        raise Refused(f"Appen må ikke skrive i {folder['host']}, fordi drevet ikke er monteret med nosuid og nodev. "
+                      "Ret monteringen, eller gør mappen skrivebeskyttet for appen.")
+
+
 def check_host_folders(conf, spec):
     for folder in (spec or {}).get("folders", []):
         if folder.get("host"):
             host_folder(conf, folder["host"])
+            check_mount(folder)
 
 
 def start_app(conf, app, cid, log=None, verb="start", fallback="Appen kunne ikke starte"):
@@ -1200,6 +1211,20 @@ def work_backup(conf, job, _spec):
     job.say(f"Backup gemt: {name}")
 
 
+def clean_backup_tmp():
+    """Removes half-written backups a power cut left. A running backup holds its app's lock, so its file is not touched."""
+    top = os.path.join(DATA, ".backup")
+    for app in os.listdir(top) if os.path.isdir(top) else []:
+        folder = os.path.join(top, app)
+        if not APP_ID.fullmatch(app) or os.path.islink(folder) or not os.path.isdir(folder):
+            continue
+        with Lock(app, 0) as lock:
+            for name in os.listdir(folder) if lock.got else []:
+                path = os.path.join(folder, name)
+                if BACKUP_TMP.fullmatch(name) and stat.S_ISREG(os.lstat(path).st_mode):
+                    os.unlink(path)
+
+
 def backups(app):
     folder = os.path.join(DATA, ".backup", app)
     try:
@@ -1489,6 +1514,15 @@ def systemctl(verb, unit):
         raise Refused(last_line(out, "Tjenesten kunne ikke udføre det"))
 
 
+def check_docker_idle(conf):
+    """Restarting Docker stops every container, so not while a locked container or a standby app runs."""
+    for c in containers() or []:
+        if c["running"] and is_locked(conf, c["name"]):
+            raise Refused(f"Docker må ikke genstartes eller stoppes nu, fordi den låste container {c['name']} kører og ville stoppe")
+        if c["running"] and c["app"] and (read_spec(c["app"]) or {}).get("mode") == "standby":
+            raise Refused(f"Docker må ikke genstartes eller stoppes nu, fordi reserven {c['app']} kører og ville stoppe")
+
+
 def service_action(conf, verb, unit):
     rule = {u: stop for u, _, stop in configured(conf["raw"], "services")}
     standby_set = {u["unit"] for u in standby_units(conf["raw"])}
@@ -1501,6 +1535,8 @@ def service_action(conf, verb, unit):
             require_main_down(conf)
     elif verb == "stop" and not rule[unit]:
         raise Refused("Tjenesten må ikke stoppes herfra")
+    if unit == "docker.service" and verb != "start":
+        check_docker_idle(conf)
     systemctl(verb, unit)
     return {}
 
@@ -1660,11 +1696,16 @@ def listing(conf):
             "removed": removed_list(), "allow_custom": conf["allow_custom"]}
 
 
-def recover_all(conf):
-    # Standby must never start by itself after a reboot.
+def recover_all(conf, boot=False):
+    # Standby must never start by itself after a reboot. Disabling is too late for the boot that is going on, so the boot
+    # unit also stops it (even when it is only about to start). Any other recover may come in the middle of a takeover.
+    stop = boot and main_down(conf) is not True
     for row in standby_units(conf["raw"]):
         if unit_show(row["unit"]).get("UnitFileState") in ("enabled", "enabled-runtime"):
             run(["systemctl", "disable", row["unit"]], timeout=60)
+        if stop:
+            run(["systemctl", "stop", "--no-block", row["unit"]])
+    clean_backup_tmp()
     if containers() is None:
         return {"recovered": 0}
     settle_all(conf)
@@ -1695,6 +1736,10 @@ def read_stdin():
         raise Refused("Beskrivelsen er ikke gyldig JSON") from None
 
 
+def through_sudo():
+    return "SUDO_USER" in os.environ or "SUDO_UID" in os.environ
+
+
 def answer(args):
     conf = load_conf()
     n = len(args)
@@ -1709,6 +1754,10 @@ def answer(args):
                 "allow_custom": conf["allow_custom"]}
     if args == ["recover"]:
         return recover_all(conf)
+    if args == ["recover", "--boot"]:
+        if through_sudo():
+            raise Refused("--boot kan kun bruges, når maskinen starter")
+        return recover_all(conf, boot=True)
     if n == 3 and args[0] == "docker":
         return docker_action(conf, args[1], args[2])
     if n == 3 and args[0] == "service":
@@ -1731,7 +1780,7 @@ def answer(args):
     if n == 3 and args[:2] == ["apps", "standby"] and args[2] in ("start", "stop"):
         return standby_apps(conf, args[2])
     if args == ["apps", "standby", "start", "--uanset"]:
-        if "SUDO_USER" in os.environ or "SUDO_UID" in os.environ:
+        if through_sudo():
             raise Refused("--uanset kan kun bruges af root direkte, ikke gennem sudo")
         return standby_apps(conf, "start", force=True)
     if args == ["app", "install"]:
