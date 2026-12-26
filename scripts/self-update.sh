@@ -30,6 +30,8 @@ reset_progress_on_failure() {
   local code=$?
   trap - EXIT
   if (( code != 0 )) && [[ -n "${UPDATE_FAILURE_STATE:-}" ]]; then
+    # Files may already be half replaced: put the snapshot back so the message below is true.
+    [[ -n "${UPDATE_BACKUP:-}" ]] && { restore_snapshot "$UPDATE_BACKUP" >/dev/null 2>&1 || true; }
     publish_update_json "$UPDATE_FAILURE_STATE"
     write_status failed 100 "Opdateringen fejlede. Den tidligere version er fortsat aktiv." failed false
   fi
@@ -145,7 +147,8 @@ restart_warden() {
   systemctl --user daemon-reload
   systemctl --user restart kiosk-mqtt-stats.service kiosk-mqtt-control.service kiosk-watchdog.service kiosk-health.service || true
   systemctl --user disable --now kiosk-vnc.service kiosk-novnc.service >/dev/null 2>&1 || true
-  systemctl --user enable --now kiosk-capabilities.timer kiosk-input-guardian.service kiosk-adaptive-brightness.service kiosk-profile-scheduler.service >/dev/null 2>&1 || true
+  systemctl --user enable --now kiosk-capabilities.timer kiosk-input-guardian.service kiosk-adaptive-brightness.service kiosk-profile-scheduler.service \
+    codex-keep-latest.timer claude-code-keep-latest.timer >/dev/null 2>&1 || true
   systemctl --user start kiosk-capabilities.service >/dev/null 2>&1 || true
   systemctl --user restart kiosk-chrome.service || true
   systemd-run --user --collect --on-active=2s \
@@ -164,6 +167,10 @@ runtime_release_healthy() {
   local expected="$1"
   RUNTIME_FAILURE=""
   [[ "$(cat "$KIOSK_DIR/version" 2>/dev/null)" == "$expected" ]] || { RUNTIME_FAILURE="version"; return 1; }
+  # The web page restarts 2 s after restart_warden: until then is-active only sees the old process.
+  if [[ -n "${WEBUI_INVOCATION:-}" && "$(systemctl --user show kiosk-webui.service -p InvocationID --value 2>/dev/null)" == "$WEBUI_INVOCATION" ]]; then
+    RUNTIME_FAILURE="webui-restart"; return 1
+  fi
   systemctl --user is-active --quiet kiosk-webui.service || { RUNTIME_FAILURE="webui"; return 1; }
   [[ -s "$KIOSK_DIR/webui/server.py" ]] || { RUNTIME_FAILURE="webui-file"; return 1; }
   return 0
@@ -188,8 +195,14 @@ verify_or_rollback() {
   return 0
 }
 
+take_update_lock() {
+  exec 8>"$KIOSK_DIR/.self-update.lock"
+  flock -n 8 || { echo 'ERROR update already running'; exit 1; }
+}
+
 install_release() {
   local state tag expected installed workdir repo backup file
+  take_update_lock
   write_status checking 5 "Tjekker GitHub Releases…"
   state="$(check_release)" || return 1
   tag="$(jq -r .tag <<<"$state")"; expected="$(jq -r .latest_version <<<"$state")"; installed="$(jq -r .installed_version <<<"$state")"
@@ -206,6 +219,7 @@ install_release() {
   for file in scripts/self-update.sh scripts/mqtt-control.sh scripts/mqtt-stats.sh scripts/chrome-lifecycle.py scripts/capability-probe.py scripts/input-guardian.sh scripts/profile-manager.py webui/server.py; do [[ -f "$repo/$file" ]] || { echo "ERROR release missing $file"; return 1; }; done
   write_status backup 55 "Opretter rollback-snapshot af den nuværende version…"
   backup="$(snapshot_current)" || { echo 'ERROR could not create pre-update backup'; return 1; }
+  UPDATE_BACKUP="$backup"
   write_status installing 70 "Installerer validerede releasefiler…"
   for file in "$repo"/scripts/*.sh "$repo"/scripts/*.py; do replace_atomic "$file" "$KIOSK_DIR/$(basename "$file")"; done
   # v1.18.26 removed screenshot capture in favour of temporary remote control.
@@ -214,17 +228,20 @@ install_release() {
     find "$KIOSK_DIR/screenshots" -maxdepth 1 -type f -delete
     rmdir "$KIOSK_DIR/screenshots" 2>/dev/null || true
   fi
-  replace_atomic "$repo/VERSION" "$KIOSK_DIR/version" 644; replace_atomic "$repo/icon.svg" "$KIOSK_DIR/icon.svg" 644; replace_atomic "$repo/CHANGELOG.md" "$KIOSK_DIR/CHANGELOG.md" 644
+  replace_atomic "$repo/icon.svg" "$KIOSK_DIR/icon.svg" 644; replace_atomic "$repo/CHANGELOG.md" "$KIOSK_DIR/CHANGELOG.md" 644
   mkdir -p "$KIOSK_DIR/webui" "$HOME/.config/systemd/user"
   for file in "$repo"/webui/*.py; do replace_atomic "$file" "$KIOSK_DIR/webui/$(basename "$file")"; done
   for file in "$repo"/systemd/*.service "$repo"/systemd/*.timer "$repo"/systemd/*.target; do replace_atomic "$file" "$HOME/.config/systemd/user/$(basename "$file")" 644; done
+  # The version goes last: a failed run must not look up to date to the next one.
   git -C "$repo" rev-parse HEAD > "$KIOSK_DIR/.version"
+  replace_atomic "$repo/VERSION" "$KIOSK_DIR/version" 644
   write_status dependencies 80 "Tjekker system-afhængigheder…"
   ensure_system_dependencies
   "$KIOSK_DIR/mqtt-discovery.sh" >/dev/null 2>&1 || true
   write_status services 90 "Genstarter Kiosk Warden-tjenester…"
   publish_update_json "$(jq -cn --arg version "$expected" --arg channel "$CHANNEL" '{installed_version:$version,latest_version:$version,title:"Kiosk Warden",channel:$channel,in_progress:false}')"
   trap - EXIT
+  WEBUI_INVOCATION="$(systemctl --user show kiosk-webui.service -p InvocationID --value 2>/dev/null || true)"
   restart_warden
   verify_or_rollback "$backup" "$expected" || return 1
   write_status complete 100 "Kiosk Warden $expected er installeret og genstartet." complete false
@@ -236,6 +253,7 @@ rollback_release() {
   [[ "$wanted" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'ERROR rollback requires MAJOR.MINOR.PATCH'; return 1; }
   archive="$(find "$BACKUP_DIR" -maxdepth 1 -type f -name "${wanted}-*.tar.gz" -printf '%T@ %p\n' 2>/dev/null | sort -nr | awk 'NR==1 {$1=""; sub(/^ /,""); print}')"
   [[ -n "$archive" ]] || { echo "ERROR no backup for $wanted"; return 1; }
+  take_update_lock
   current_backup="$(snapshot_current)" || return 1
   restore_snapshot "$archive"
   echo "ROLLEDBACK $wanted backup=$current_backup"
