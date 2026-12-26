@@ -12,8 +12,8 @@ GUARD = ROOT / "scripts" / "display-guard.sh"
 GREETER_ONLY = "c2 106 lightdm seat0 900 greeter - no -\n1 1000 donnii - 800 manager - no -\n"
 KIOSK_UP = "2 1000 donnii seat0 901 user - no -\n1 1000 donnii - 800 manager - no -\n"
 # The same running kiosk as older loginctl prints it: systemd 252 has no class column, 255 has state in column 6.
-KIOSK_UP_252 = "2 1000 donnii seat0 tty7\nc1 106 lightdm seat0 tty8\n"
-KIOSK_UP_255 = "2 1000 donnii seat0 tty7 active no -\nc1 106 lightdm seat0 tty8 closing no -\n"
+KIOSK_UP_252 = "2 1000 kiosk seat0 tty7\nc1 106 lightdm seat0 tty8\n"
+KIOSK_UP_255 = "2 1000 kiosk seat0 tty7 active no -\nc1 106 lightdm seat0 tty8 closing no -\n"
 KIOSK_UP_OLD_PROPS = {"2": ("seat0", "user"), "c1": ("seat0", "greeter")}
 
 

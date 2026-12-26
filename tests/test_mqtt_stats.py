@@ -26,7 +26,7 @@ class MqttStatsTests(unittest.TestCase):
         shutil.copy(ROOT / "scripts" / "mqtt-lib.sh", self.kiosk / "mqtt-lib.sh")
         self.stub("mosquitto_pub", f'while [ $# -gt 0 ]; do case "$1" in -t) t="$2"; shift ;; -m) m="$2"; shift ;; esac; shift; done; printf "%s %s\\n" "$t" "$m" >> "{self.pubs}"')
         self.stub("sensors", 'echo "No sensors found!" >&2; exit 1')
-        self.stub("hostname", "echo 10.0.0.2")
+        self.stub("hostname", "echo 192.0.2.10")
         self.stub("uptime", "echo 'up 1 hour'")
         self.stub("pgrep", "exit 1")
         # Round 2 switches the profile; round 3 ends the run.
