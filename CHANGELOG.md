@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.30.0 — 2026-12-26
+
+- **The kiosk can now be run as a small server.** New pages for Docker, apps, storage and services: install, start, stop, update, back up, restore and remove apps from a catalog or your own image. Needs `sudo ~/kiosk/setup-machine.sh` once; until then the rest of Kiosk Warden works as before.
+- **Standby apps.** Apps and services that must only run when the main server is down are refused unless a fresh status file says it is down. They are stopped after a reboot.
+- **New look: Ember.** An overview with the machine in the middle, warnings that need action first, and a top menu. It is the default for new browsers; a style you already chose is kept.
+- **Safer by design.** A root-owned helper checks every request. Apps never get privileged mode, the Docker socket or folders outside their own.
+- Fixes from a full review of the web page and scripts.
+
 ## v1.29.2 — 2026-12-04
 
 - **Codex always runs the newest version.** New hourly timer `codex-keep-latest.timer` runs `codex-update.sh keep-latest`: it installs a newer Codex when npm `latest` is newer, restarts the managed app-server (`codex app-server daemon restart`) when it still runs an older version, and removes old releases. Only the current release is kept now (was current and previous).

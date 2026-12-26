@@ -126,7 +126,7 @@ DEFAULTS = {
 # at the response boundary so dynamic messages and every page follow the same
 # setting without duplicating templates or rebuilding the browser DOM.
 ENGLISH_TEXT = {
-    "Overblik": "Overview", "Lager": "Storage", "Glød": "Ember",
+    "Overblik": "Overview", "Lager": "Storage", "Glød": "Ember", "Hovedserver": "Main server",
     "– varm orange og serveroverblik": "– warm orange and server overview",
     "Opsætning": "Setup",
     "Velkommen til Kiosk Warden": "Welcome to Kiosk Warden",
@@ -1859,7 +1859,7 @@ def render_dashboard(conf, message=None, error=None, chart_range=None):
           <rect class="slot" x="17" y="28" width="40" height="7" rx="2"/>
           <rect class="slot" x="17" y="40" width="40" height="7" rx="2"/>
           <circle class="led" cx="25" cy="76" r="3"/><circle class="led b" cx="37" cy="76" r="3"/><circle class="led c" cx="49" cy="76" r="3"/>
-        </svg><strong>TH-Beast</strong><small id="emHost">Ukendt</small></a>
+        </svg><strong>Hovedserver</strong><small id="emHost">Ukendt</small></a>
 <div class="em-wire"></div>
 <a class="em-box" href="/control"><strong>{esc(conf.get('KIOSK_NAME') or 'Kiosk')}</strong><small>{esc(hero_sub)}</small>
 <div class="em-label">CPU <b id="emCpu">{esc(cpu_val)}</b></div><div id="emHistory"></div>
