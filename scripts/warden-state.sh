@@ -80,7 +80,8 @@ wait_verify_wake() {
 recover_staged() {
   local reason="${1:-verification failed}" step
   write_state RECOVERING "$reason"
-  WANT="$(want_state)"
+  # A wake decides itself: screen_state still says OFF until the wake is verified.
+  WANT="${2:-$(want_state)}"
   for step in resize resume reload restart; do
     case "$step" in
       # Switching the output on would wake a sleeping monitor.
@@ -112,7 +113,7 @@ wake() {
   # restart during recovery turns the panel off again while screen_state is OFF.
   screen_show
   "$CHROME_LIFECYCLE" active >/dev/null 2>&1 || true
-  if ! wait_verify_wake; then recover_staged "wake verification failed" || { write_state RECOVERING "wake recovery exhausted"; return 1; }; fi
+  if ! wait_verify_wake; then recover_staged "wake verification failed" active || { write_state RECOVERING "wake recovery exhausted"; return 1; }; fi
   screen_show
   rm -f "$WAKE_FILE"; printf 'ON\n' >"$SCREEN_FILE"
   write_state ON "wake verified"
@@ -121,7 +122,12 @@ wake() {
 sleep_screen() {
   write_state SLEEPING "sleep requested"
   "$CHROME_LIFECYCLE" idle >/dev/null 2>&1 || true
-  screen_hide
+  if ! screen_hide; then
+    # The monitor stayed lit: keep the page awake and report what is really shown.
+    "$CHROME_LIFECYCLE" active >/dev/null 2>&1 || true
+    write_state ON "screen backend failed to turn off"
+    return 1
+  fi
   printf 'OFF\n' >"$SCREEN_FILE"; rm -f "$WAKE_FILE"
   write_state OFF "screen backend confirmed request"
 }

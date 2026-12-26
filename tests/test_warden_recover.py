@@ -105,6 +105,36 @@ class RecoverTests(unittest.TestCase):
         self.assertEqual(k.state(), "ON")
         self.assertEqual((k.dir / "screen_state").read_text().strip(), "ON")
 
+    def test_wake_recovery_brings_the_page_back_awake(self):
+        # A slow page fails the first checks, so the wake falls back to recovery while screen_state still says OFF.
+        k = Kiosk(screen="OFF", page_state="idle")
+        self.addCleanup(k.close)
+        lifecycle = k.dir / "chrome-lifecycle.py"
+        lifecycle.write_text(f"""#!/bin/sh
+echo "chrome $*" >> "{k.calls}"
+case "$1" in
+  active|idle) printf %s "$1" > "{k.dir}/page_state" ;;
+  verify) n=$(( $(cat "{k.dir}/n" 2>/dev/null || echo 0) + 1 )); echo $n > "{k.dir}/n"
+          [ $n -gt 2 ] && [ "$(cat "{k.dir}/page_state")" = "${{2:-active}}" ] ;;
+esac
+""")
+        r = k.run("on", "touch")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(k.state(), "ON")
+        self.assertEqual((k.dir / "page_state").read_text(), "active")
+        self.assertNotIn("chrome verify idle", k.log())
+
+    def test_failed_screen_off_keeps_the_page_awake_and_reports_on(self):
+        k = Kiosk(screen="ON", page_state="active")
+        self.addCleanup(k.close)
+        with open(k.dir / "screen-backend.sh", "a") as f:
+            f.write("screen_hide() { return 1; }\n")
+        r = k.run("off")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(k.state(), "ON")
+        self.assertEqual((k.dir / "page_state").read_text(), "active")
+        self.assertEqual((k.dir / "screen_state").read_text().strip(), "ON")
+
 
 if __name__ == "__main__":
     unittest.main()
