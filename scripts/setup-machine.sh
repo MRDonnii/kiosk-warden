@@ -8,6 +8,8 @@
 # root-only folders for apps, jobs and data, and a boot unit that rolls back an update a power cut interrupted.
 # /etc/kiosk-warden/machine.json (services, locked containers, images to keep, free space) belongs to root and is never
 # overwritten. Folders in "host_paths" there can be used by apps; keep them on a filesystem mounted nosuid.
+# "standby_services" ([{unit, name, order}]) start and stop with the standby apps; the boot unit disables them, so they never
+# start by themselves. With "main_down_file" set, standby only starts when that file is fresh and says "down": true.
 set -euo pipefail
 
 HELPER=/usr/local/sbin/kiosk-warden-machine
@@ -62,7 +64,7 @@ rows = lambda found: [{"unit": u, "name": n, "stop": s} for u, n, s in found]
 data = {"services": rows(k for k in known if there(k[0])),
         "user_services": rows(u for u in user if os.path.isfile(os.path.join(sys.argv[2], u[0]))),
         "locked_containers": ["aihub-reserve"], "keep_images": ["aihub-reserve:*"], "min_free_gb": 5,
-        "allow_custom": True, "host_paths": [], "main_down_file": ""}
+        "allow_custom": True, "host_paths": [], "main_down_file": "", "standby_services": []}
 with open(sys.argv[1], "x", encoding="utf-8") as fh:
     json.dump(data, fh, ensure_ascii=False, indent=2)
     fh.write("\n")

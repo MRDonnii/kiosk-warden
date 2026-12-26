@@ -190,6 +190,11 @@ units = json.load(open(os.path.join(FAKE, "units.json"))) if os.path.exists(os.p
 if sys.argv[1] == "show":
     u = units.get(sys.argv[2], {"LoadState": "not-found"})
     print("\n".join(f"{k}={v}" for k, v in u.items()))
+elif sys.argv[1] in ("start", "restart") and units.get(sys.argv[2], {}).get("Fail"):
+    print("Job for " + sys.argv[2] + " failed"); sys.exit(1)
+elif sys.argv[1] == "disable" and sys.argv[2] in units:
+    units[sys.argv[2]]["UnitFileState"] = "disabled"
+    json.dump(units, open(os.path.join(FAKE, "units.json"), "w"))
 '''
 
 FAKE_SYSTEMD_RUN = r'''
@@ -281,20 +286,21 @@ class Machine(unittest.TestCase):
         path = self.fake / "calls.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
-    def run_helper(self, *args, stdin=None):
+    def run_helper(self, *args, stdin=None, env=None):
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("SUDO_")}
         done = subprocess.run([str(self.wrapper), *args], input=json.dumps(stdin) if isinstance(stdin, dict) else stdin,
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, text=True, timeout=60, env={**clean, **(env or {})})
         lines = done.stdout.strip().splitlines()
         self.assertTrue(lines, done.stderr[-2000:])
         return json.loads(lines[-1])
 
-    def ok(self, *args, stdin=None):
-        reply = self.run_helper(*args, stdin=stdin)
+    def ok(self, *args, stdin=None, env=None):
+        reply = self.run_helper(*args, stdin=stdin, env=env)
         self.assertTrue(reply["ok"], reply)
         return reply
 
-    def refused(self, *args, stdin=None, contains=""):
-        reply = self.run_helper(*args, stdin=stdin)
+    def refused(self, *args, stdin=None, contains="", env=None):
+        reply = self.run_helper(*args, stdin=stdin, env=env)
         self.assertFalse(reply["ok"], reply)
         self.assertIn(contains, reply["error"])
         return reply
@@ -361,7 +367,7 @@ class InstallTest(Machine):
         self.assertEqual(app["env"], {"GREETING": "hej", "API_TOKEN": None})
         self.assertNotIn("s3cret-value", json.dumps(listed))
         self.assertNotIn("s3cret-value", json.dumps(self.ok("app", "get", "web")))
-        self.assertEqual(listed["version"], 2)
+        self.assertEqual(listed["version"], 3)
 
     def test_names_and_images_that_look_like_flags_are_refused(self):
         for app_id in ("-rf", "--privileged", "a", "Web", "../x", "x/y", "web_old", "x" * 40, "web;id"):
@@ -836,6 +842,116 @@ class OtherTest(Machine):
         listed = self.ok("list")
         self.assertEqual(listed["docker"], {"installed": False, "ok": False, "items": []})
         self.refused("app", "install", stdin=self.web(), contains="ikke installeret")
+
+
+class StandbyTest(Machine):
+    """Standby apps and services: one order, a clear "main server is down" before any start, never by themselves."""
+
+    def standby_setup(self, down_file=False, **units):
+        conf = {"standby_services": [{"unit": "vm.service", "name": "VM", "order": 15},
+                                     {"unit": "late.service", "order": 30}, {"unit": "--bad", "order": 1}, "junk"]}
+        if down_file:
+            conf["main_down_file"] = str(self.t / "down.json")
+        self.config(conf)
+        (self.fake / "units.json").write_text(json.dumps({u: {"LoadState": "loaded", "ActiveState": "inactive",
+                                                              "UnitFileState": "disabled", **units.get(u.split(".")[0], {})}
+                                                          for u in ("vm.service", "late.service")}))
+        for app_id, order in (("b-app", 20), ("a-app", 10)):
+            self.install(self.web(id=app_id, mode="standby", order=order, ports=[], folders=[]))
+
+    def down(self, data, age=0):
+        path = self.t / "down.json"
+        path.write_text(data if isinstance(data, str) else json.dumps(data))
+        os.utime(path, (time.time() - age, time.time() - age))
+
+    def unit_calls(self):
+        return [c[1:] for c in self.calls() if c[0] == "systemctl" and c[1] != "show"]
+
+    def starts(self):
+        """Every way the web page can start a standby app or service."""
+        return [("app", "start", "a-app"), ("app", "restart", "a-app"), ("docker", "start", "a-app"),
+                ("service", "start", "vm.service"), ("service", "restart", "vm.service"), ("apps", "standby", "start")]
+
+    def test_services_and_apps_share_one_order(self):
+        self.standby_setup(late={"Fail": True})
+        reply = self.ok("apps", "standby", "start")
+        self.assertEqual(reply["done"], ["a-app", "vm.service", "b-app"])
+        self.assertEqual([f["id"] for f in reply["failed"]], ["late.service"])
+        self.assertIn("failed", reply["failed"][0]["error"])
+        self.assertTrue(self.container("b-app")["State"]["Running"])
+        self.assertEqual(self.ok("apps", "standby", "stop")["done"], ["late.service", "b-app", "vm.service", "a-app"])
+        self.assertEqual(self.unit_calls(), [["start", "vm.service"], ["start", "late.service"],
+                                             ["stop", "late.service"], ["stop", "vm.service"]])
+        listed = self.ok("list")
+        self.assertEqual([(u["unit"], u["name"], u["order"]) for u in listed["standby_services"]],
+                         [("vm.service", "VM", 15), ("late.service", "late.service", 30)])
+        self.assertIsNone(listed["main_down"])
+        self.ok("service", "start", "vm.service")
+        self.ok("service", "stop", "vm.service")
+        self.refused("service", "start", "other.service", contains="Ukendt")
+        self.assertEqual(self.ok("log", "service", "vm.service")["log"], "")
+
+    def test_start_needs_a_fresh_clear_down(self):
+        self.standby_setup(down_file=True)
+        self.install(self.web(id="plain", ports=[], folders=[]))
+        self.ok("app", "stop", "plain")
+        unclear = {"missing": None, "not json": "{oops", "not a bool": {"down": "yes"}, "no field": {"state": "down"},
+                   "too old": ({"down": True}, 301), "from the future": ({"down": True}, -400)}
+        for case, data in unclear.items():
+            with self.subTest(case=case):
+                (self.t / "down.json").unlink(missing_ok=True)
+                if data is not None:
+                    self.down(*(data if isinstance(data, tuple) else (data,)))
+                for args in self.starts():
+                    self.refused(*args, contains="ikke sikkert")
+                self.assertIsNone(self.ok("list")["main_down"])
+        self.down({"down": False})
+        for args in self.starts():
+            self.refused(*args, contains="kører")
+        self.assertIs(self.ok("list")["main_down"], False)
+        self.assertEqual(self.unit_calls(), [])
+        self.assertFalse(any(self.container(a)["State"]["Running"] for a in ("a-app", "b-app")))
+        # Stopping and apps that are not standby never need it.
+        self.ok("app", "start", "plain")
+        self.ok("service", "stop", "vm.service")
+        self.ok("apps", "standby", "stop")
+        # A symlink to a good file, or a fifo, is not trusted.
+        good = self.t / "outside" / "down.json"
+        good.write_text(json.dumps({"down": True}))
+        (self.t / "down.json").unlink()
+        (self.t / "down.json").symlink_to(good)
+        self.refused("app", "start", "a-app", contains="ikke sikkert")
+        (self.t / "down.json").unlink()
+        os.mkfifo(self.t / "down.json")
+        self.refused("app", "start", "a-app", contains="ikke sikkert")
+        (self.t / "down.json").unlink()
+        self.down({"down": True}, age=200)
+        self.assertIs(self.ok("list")["main_down"], True)
+        self.ok("service", "start", "vm.service")
+        self.ok("app", "start", "a-app")
+        self.assertEqual(self.ok("apps", "standby", "start")["done"], ["a-app", "vm.service", "b-app", "late.service"])
+
+    def test_uanset_only_for_root_itself(self):
+        self.standby_setup(down_file=True)
+        for env in ({"SUDO_USER": "kiosk", "SUDO_UID": "1000"}, {"SUDO_UID": "1000"}, {"SUDO_USER": "kiosk"}):
+            self.refused("apps", "standby", "start", "--uanset", env=env, contains="root direkte")
+        self.refused("apps", "standby", "start", contains="ikke sikkert")
+        for args in (("app", "start", "a-app", "--uanset"), ("apps", "standby", "stop", "--uanset"),
+                     ("apps", "standby", "--uanset", "start"), ("service", "start", "vm.service", "--uanset")):
+            self.refused(*args, contains="Ukendt")
+        self.assertEqual(self.unit_calls(), [])
+        self.assertEqual(self.ok("apps", "standby", "start", "--uanset")["done"], ["a-app", "vm.service", "b-app", "late.service"])
+
+    def test_standby_never_starts_by_itself_after_a_reboot(self):
+        self.standby_setup(vm={"UnitFileState": "enabled"}, late={"UnitFileState": "enabled-runtime"})
+        self.assertEqual([u["enabled"] for u in self.ok("list")["standby_services"]], [True, True])
+        self.ok("recover")
+        self.assertEqual(self.unit_calls(), [["disable", "vm.service"], ["disable", "late.service"]])
+        self.assertEqual([u["enabled"] for u in self.ok("list")["standby_services"]], [False, False])
+        for app_id in ("a-app", "b-app"):
+            args = self.container(app_id)["Args"]
+            self.assertEqual(args[args.index("--restart") + 1], "no")
+            self.assertFalse(self.container(app_id)["State"]["Running"])
 
 
 if __name__ == "__main__":

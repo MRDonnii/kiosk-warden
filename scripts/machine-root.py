@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Kiosk Warden "Server", root part. helper-version: 2
+"""Kiosk Warden "Server", root part. helper-version: 3
 
 setup-machine.sh installs this file as /usr/local/sbin/kiosk-warden-machine (owned by root) and lets the kiosk user run it
 without a password. The web UI asks it for things; it must never become a way to get root on the machine. Therefore:
@@ -8,14 +8,16 @@ without a password. The web UI asks it for things; it must never become a way to
     /srv/kiosk-apps/<id> (or folders root listed in machine.json), or devices outside a short list;
   - only the root-owned catalog may add host mounts (from a fixed list) and files;
   - locked containers and images on keep_images are never touched;
-  - long work runs as a job in its own systemd unit, one job per app at a time, and is rolled back after a crash.
+  - long work runs as a job in its own systemd unit, one job per app at a time, and is rolled back after a crash;
+  - standby apps and services only start when main_down_file clearly says the main server is down (if it is set),
+    never by themselves after a reboot; only root itself may skip the check with "apps standby start --uanset".
 
 Commands (one JSON line back, {"ok": true, ...} or {"ok": false, "error": "..."}; "<" = JSON on stdin):
   list | stats | hardware | catalog | recover
   log docker|service|job NAME
   docker start|stop|restart NAME          service start|stop|restart UNIT          standby overtag|tilbage
   app install <  | app edit ID <  | app get|start|stop|restart|update|backup|backups|remove ID  | app restore ID FILE
-  apps standby start|stop   | data delete NAME   | images clean   | job JOBID (run by systemd-run)
+  apps standby start [--uanset]|stop   | data delete NAME   | images clean   | job JOBID (run by systemd-run)
 """
 import errno
 import fcntl
@@ -34,7 +36,7 @@ import time
 import traceback
 import urllib.request
 
-HELPER_VERSION = 2
+HELPER_VERSION = 3
 HELPER = "/usr/local/sbin/kiosk-warden-machine"
 CONFIG = "/etc/kiosk-warden/machine.json"
 APPS = "/etc/kiosk-warden/apps"
@@ -45,6 +47,7 @@ STANDBY = "/etc/aihub-reserve.json"
 DEV_ROOT = "/"
 ROOT_UID = 0
 VERIFY_SECONDS = 15
+MAIN_DOWN_MAX_AGE = 300  # an older main_down_file counts as unknown
 QUEUE_TIMEOUT = 60
 ENV = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8", "HOME": "/root"}
 
@@ -270,6 +273,18 @@ def configured(raw, key):
         return []
     return [(r["unit"], str(r.get("name") or r["unit"])[:80], r.get("stop") is True)
             for r in rows if isinstance(r, dict) and isinstance(r.get("unit"), str) and UNIT.fullmatch(r["unit"])]
+
+
+def standby_units(raw):
+    """[{unit, name, order}] from standby_services; anything malformed is left out."""
+    rows = raw.get("standby_services")
+    found = []
+    for r in rows if isinstance(rows, list) else []:
+        if isinstance(r, dict) and isinstance(r.get("unit"), str) and UNIT.fullmatch(r["unit"]):
+            order = r.get("order", 100)
+            found.append({"unit": r["unit"], "name": str(r.get("name") or r["unit"])[:80],
+                          "order": order if isinstance(order, int) and not isinstance(order, bool) else 100})
+    return found
 
 
 def load_conf():
@@ -1201,10 +1216,12 @@ WORK = {"install": work_install, "update": work_update, "edit": work_edit, "back
 
 # ---------------------------------------------------------------- direct commands
 
-def app_simple(conf, verb, app):
+def app_simple(conf, verb, app, checked=False):
     spec = read_spec(app)
     if not spec:
         raise Refused("Appen findes ikke")
+    if verb in ("start", "restart") and spec.get("mode") == "standby" and not checked:
+        require_main_down(conf)
     with Lock(app, 1) as lock:
         if not lock.got:
             raise Refused(BUSY)
@@ -1292,15 +1309,22 @@ def images_clean(conf):
     return {"removed": removed}
 
 
-def standby_apps(conf, verb):
-    specs = sorted((s for s in all_specs() if s.get("mode") == "standby"), key=lambda s: (s.get("order", 100), s["id"]))
+def standby_apps(conf, verb, force=False):
+    """Standby apps and standby services in one `order` (services first on a tie); stop runs in reverse."""
+    if verb == "start" and not force:
+        require_main_down(conf)
+    rows = sorted([((s.get("order", 100), 1, s["id"]), s["id"], False) for s in all_specs() if s.get("mode") == "standby"] +
+                  [((u["order"], 0, u["unit"]), u["unit"], True) for u in standby_units(conf["raw"])])
     done, failed = [], []
-    for spec in reversed(specs) if verb == "stop" else specs:
+    for _, name, unit in reversed(rows) if verb == "stop" else rows:
         try:
-            app_simple(conf, verb, spec["id"])
-            done.append(spec["id"])
+            if unit:
+                systemctl(verb, name)
+            else:
+                app_simple(conf, verb, name, checked=True)
+            done.append(name)
         except Refused as exc:
-            failed.append({"id": spec["id"], "error": str(exc)})
+            failed.append({"id": name, "error": str(exc)})
     return {"done": done, "failed": failed}
 
 
@@ -1320,25 +1344,47 @@ def docker_action(conf, verb, name):
     return {}
 
 
-def service_action(conf, verb, unit):
-    rule = {u: stop for u, _, stop in configured(conf["raw"], "services")}
-    if verb not in ("start", "stop", "restart") or unit not in rule:
-        raise Refused("Ukendt handling")
-    if verb == "stop" and not rule[unit]:
-        raise Refused("Tjenesten må ikke stoppes herfra")
+def systemctl(verb, unit):
     code, out = run(["systemctl", verb, unit], timeout=100)
     if code:
         raise Refused(last_line(out, "Tjenesten kunne ikke udføre det"))
+
+
+def service_action(conf, verb, unit):
+    rule = {u: stop for u, _, stop in configured(conf["raw"], "services")}
+    standby_set = {u["unit"] for u in standby_units(conf["raw"])}
+    if verb not in ("start", "stop", "restart") or (unit not in rule and unit not in standby_set):
+        raise Refused("Ukendt handling")
+    if unit in standby_set:
+        if verb != "stop":
+            require_main_down(conf)
+    elif verb == "stop" and not rule[unit]:
+        raise Refused("Tjenesten må ikke stoppes herfra")
+    systemctl(verb, unit)
     return {}
+
+
+def unit_show(unit):
+    _, out = run(["systemctl", "show", unit, "--property=LoadState,ActiveState,SubState,UnitFileState"])
+    return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
 
 
 def services(conf):
     items = []
     for unit, name, stop in configured(conf["raw"], "services"):
-        _, out = run(["systemctl", "show", unit, "--property=LoadState,ActiveState,SubState"])
-        show = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+        show = unit_show(unit)
         if show.get("LoadState") == "loaded":
             items.append({"unit": unit, "name": name, "stop": stop, "active": show.get("ActiveState", ""), "sub": show.get("SubState", "")})
+    return items
+
+
+def standby_services(conf):
+    items = []
+    for row in standby_units(conf["raw"]):
+        show = unit_show(row["unit"])
+        if show.get("LoadState") == "loaded":
+            items.append({**row, "active": show.get("ActiveState", ""), "sub": show.get("SubState", ""),
+                          "enabled": show.get("UnitFileState", "").startswith("enabled")})
     return items
 
 
@@ -1360,17 +1406,42 @@ def standby(path=None):
 
 
 def main_down(conf):
+    """True/False from main_down_file; None when it is not set, missing, unreadable or older than MAIN_DOWN_MAX_AGE."""
     if not conf["main_down_file"]:
         return None
-    down = read_json(conf["main_down_file"]).get("down")
+    try:
+        fd = os.open(conf["main_down_file"], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as fh:
+        info = os.fstat(fh.fileno())
+        if not stat.S_ISREG(info.st_mode) or abs(time.time() - info.st_mtime) > MAIN_DOWN_MAX_AGE:
+            return None
+        try:
+            data = json.loads(fh.read(65536))
+        except (OSError, ValueError):
+            return None
+    down = data.get("down") if isinstance(data, dict) else None
     return down if isinstance(down, bool) else None
+
+
+def require_main_down(conf):
+    """A standby start needs a fresh, clear "down": true when root has set main_down_file."""
+    if not conf["main_down_file"]:
+        return
+    down = main_down(conf)
+    if down is False:
+        raise Refused("Hovedserveren kører, så reserven må ikke startes")
+    if down is not True:
+        raise Refused("Det er ikke sikkert, at hovedserveren er nede (ingen ny besked), så reserven må ikke startes")
 
 
 def log(conf, kind, name):
     if kind == "docker" and CONTAINER.fullmatch(name) and not is_locked(conf, name) and \
             any(c["name"] == name for c in need_containers()):
         out = run(["docker", "logs", "--tail", str(LOG_LINES), name])[1]
-    elif kind == "service" and name in {u for u, _, _ in configured(conf["raw"], "services")}:
+    elif kind == "service" and (name in {u for u, _, _ in configured(conf["raw"], "services")} or
+                                name in {u["unit"] for u in standby_units(conf["raw"])}):
         out = run(["journalctl", "-u", name, "-n", str(LOG_LINES), "--no-pager", "-o", "short-iso"])[1]
     elif kind == "job" and JOB_ID.fullmatch(name) and os.path.isfile(job_file(name, ".log")):
         with open(job_file(name, ".log"), encoding="utf-8", errors="replace") as fh:
@@ -1440,6 +1511,7 @@ def listing(conf):
     disk = shutil.disk_usage(DATA if os.path.isdir(DATA) else "/")
     return {"version": HELPER_VERSION, "docker": docker_info, "apps": apps, "services": services(conf), "standby": standby(),
             "user_services": [{"unit": u, "name": n, "stop": s} for u, n, s in configured(conf["raw"], "user_services")],
+            "standby_services": standby_services(conf),
             "main_down": main_down(conf), "jobs": [{k: j.get(k) for k in ("id", "app", "what", "state", "step", "started", "finished", "error")}
                                                    for j in jobs[:20]],
             "disk": {"total": disk.total, "free": disk.free, "min_free": int(conf["min_free_gb"] * 1e9)},
@@ -1447,6 +1519,10 @@ def listing(conf):
 
 
 def recover_all(conf):
+    # Standby must never start by itself after a reboot.
+    for row in standby_units(conf["raw"]):
+        if unit_show(row["unit"]).get("UnitFileState") in ("enabled", "enabled-runtime"):
+            run(["systemctl", "disable", row["unit"]], timeout=60)
     if containers() is None:
         return {"recovered": 0}
     settle_all(conf)
@@ -1501,6 +1577,10 @@ def answer(args):
         return data_delete(args[2])
     if n == 3 and args[:2] == ["apps", "standby"] and args[2] in ("start", "stop"):
         return standby_apps(conf, args[2])
+    if args == ["apps", "standby", "start", "--uanset"]:
+        if "SUDO_USER" in os.environ or "SUDO_UID" in os.environ:
+            raise Refused("--uanset kan kun bruges af root direkte, ikke gennem sudo")
+        return standby_apps(conf, "start", force=True)
     if args == ["app", "install"]:
         spec = build_spec(read_stdin(), conf, load_catalog())
         items = need_containers()
