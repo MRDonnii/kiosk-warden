@@ -22,6 +22,7 @@ import socket
 import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -295,6 +296,40 @@ ENGLISH_TEXT = {
     "Lokal administration · login kan ændres senere": "Local administration · login can be changed later",
     "Lokal administration · sessionen udløber automatisk": "Local administration · the session expires automatically",
     "Ingen release-noter tilgængelige.": "No release notes available.",
+    "Automatisk profilskift er gemt.": "Automatic profile switching has been saved.",
+    "Automatisk profilskift kunne ikke gemmes. Kontroller profilnavnene.": "Automatic profile switching could not be saved. Check the profile names.",
+    "Brugernavn skal være 3–40 tegn og kun bruge bogstaver, tal, punktum, bindestreg eller underscore.": "The username must be 3–40 characters and only use letters, digits, full stops, hyphens or underscores.",
+    "Den sidste profil eller den valgte profil kunne ikke fjernes.": "The last profile or the active profile cannot be removed.",
+    "Det nuværende password er forkert.": "The current password is incorrect.", "Nuværende password": "Current password",
+    "Diagnostikpakken er klar til download.": "The diagnostics package is ready to download.",
+    "Diagnostikpakken kunne ikke oprettes.": "The diagnostics package could not be created.", "Gemt.": "Saved.", ">Gem</button>": ">Save</button>",
+    "Gendannet til ": "Restored to ", ". Siden genstarter…": ". The page is restarting…",
+    "Hardware-capabilities er opdateret.": "Hardware capabilities have been updated.", "Hardware-proben fejlede.": "The hardware probe failed.",
+    "Home Assistant URL skal starte med http:// eller https://.": "The Home Assistant URL must start with http:// or https://.",
+    "Kanalen blev gemt, men update-tjek fejlede: ": "The channel was saved, but the update check failed: ",
+    "Kioskprofil gemt.": "Kiosk profile saved.", "Kontrolrums adresse er gemt.": "Kontrolrum's address has been saved.",
+    "Kunne ikke læse: ": "Could not read: ", "Kunne ikke starte opdatering: ": "Could not start the update: ",
+    "Kunne ikke tjekke for opdateringer: ": "Could not check for updates: ", "Uventet svar fra opdatering: ": "Unexpected reply from the update: ",
+    "Login fra Kontrolrum er ikke tilgængeligt.": "Sign-in from Kontrolrum is not available.", "Login fra Kontrolrum er slået fra.": "Sign-in from Kontrolrum is turned off.",
+    "OFF→ON-test bestået.": "OFF→ON test passed.", "OFF→ON-test fejlede. Se testresultatet og diagnostikpakken.": "OFF→ON test failed. See the test result and the diagnostics package.",
+    "Opdateringskanal sat til ": "Update channel set to ", "Profilen kunne ikke aktiveres.": "The profile could not be activated.",
+    "Profilen kunne ikke gemmes.": "The profile could not be saved.", "Profilen ": "The profile ", " er fjernet.": " has been removed.",
+    "Skiftet til profilen ": "Switched to the profile ", "Recovery kunne ikke godkende kiosken.": "Recovery could not approve the kiosk.",
+    "Tidsplanen skal bruge formatet TT:MM=Profilnavn.": "The schedule must use the format HH:MM=Profile name.",
+    "Ugyldig profil, URL eller zoom.": "Invalid profile, URL or zoom.", "Ugyldig skærm-backend.": "Invalid screen backend.",
+    "Web-UI, VNC og noVNC skal bruge hver sin port.": "Web UI, VNC and noVNC must each use their own port.",
+    "Lysstyrkegrænser skal være 1–100, og minimum må ikke være større end maksimum.": "Brightness limits must be 1–100, and the minimum may not be greater than the maximum.",
+    "Login fra Kontrolrum": "Sign-in from Kontrolrum", "Slået til. Nøgle ": "On. Key ", "Ikke brugt endnu.": "Not used yet.",
+    "Kontrolrum logger ind med en nøgle i stedet for et password. Det virker kun fra Kontrolrums egen adresse.": "Kontrolrum signs in with a key instead of a password. It only works from Kontrolrum's own address.",
+    "Indstillingerne kan ikke læses. Lav en ny SSO-nøgle.": "The settings cannot be read. Create a new SSO key.",
+    "Slået fra. Lav en SSO-nøgle, og sæt den ind i Kontrolrum.": "Off. Create an SSO key and paste it into Kontrolrum.",
+    "Skriv Kontrolrums IP-adresse herunder. Indtil da afvises alle login fra Kontrolrum.": "Enter Kontrolrum's IP address below. Until then, all sign-ins from Kontrolrum are refused.",
+    "Slå login fra Kontrolrum fra? Nøglen slettes.": "Turn off sign-in from Kontrolrum? The key will be deleted.", ">Slå fra</button>": ">Turn off</button>",
+    "Ny nøgle": "New key", "Lav SSO-nøgle": "Create SSO key", "Lav en ny nøgle? Den gamle holder op med at virke med det samme.": "Create a new key? The old one stops working immediately.",
+    "Kontrolrums IP-adresse": "Kontrolrum's IP address", ">Gem adresse</button>": ">Save address</button>", "fx 192.168.1.28": "e.g. 192.168.1.28",
+    " må logges ind fra Kontrolrum": " may sign in from Kontrolrum", "SSO-nøgle": "SSO key", ">Færdig</a>": ">Done</a>",
+    "Sæt nøglen ind under Automatisk login på Kiosk Warden-tjenesten i Kontrolrum.": "Paste the key under Automatic sign-in on the Kiosk Warden service in Kontrolrum.",
+    "Kopiér nøglen nu. Den vises kun denne ene gang.": "Copy the key now. It is only shown this once.",
 }
 
 KONTROLRUM_SSO_PATH = os.path.join(KIOSK_DIR, "kontrolrum-sso.json")
@@ -306,12 +341,49 @@ _session_lock = threading.Lock()
 _login_failures = {}
 
 
+# Form values, links and textarea contents carry the user's own data (profile
+# names, URLs, the kiosk name) and are never translated.
+_KEEP_UNTRANSLATED = re.compile(r'\b(?:value|href)="[^"]*"|(?<=>)[^<]*(?=</textarea>)')
+_english_rules = {"size": -1, "rules": []}
+
+
+def _english_word(source, target):
+    """Replace source only as a whole word, so "Til" does not turn "Tilbud" into "Onbud"."""
+    head, tail = source[0].isalpha(), source[-1].isalpha()
+    if not head and not tail:
+        return None
+
+    def swap(match):
+        text, (start, end) = match.string, match.span()
+        if (head and start and text[start - 1].isalpha()) or (tail and end < len(text) and text[end].isalpha()):
+            return match.group(0)
+        return target
+
+    return re.compile(re.escape(source)), swap
+
+
+def _english_patterns():
+    if _english_rules["size"] != len(ENGLISH_TEXT):
+        rules = [(source, ENGLISH_TEXT[source], _english_word(source, ENGLISH_TEXT[source]))
+                 for source in sorted(ENGLISH_TEXT, key=len, reverse=True)]
+        _english_rules.update(size=len(ENGLISH_TEXT), rules=rules)
+    return _english_rules["rules"]
+
+
 def localize_html(body, language):
     if language == "da":
         return body.replace('<html lang="en">', '<html lang="da">')
-    for source in sorted(ENGLISH_TEXT, key=len, reverse=True):
-        body = body.replace(source, ENGLISH_TEXT[source])
-    return body
+    kept = []
+
+    def keep(match):
+        kept.append(match.group(0))
+        return f"\0{chr(0xF0000 + len(kept) - 1)}\0"
+
+    body = _KEEP_UNTRANSLATED.sub(keep, body)
+    for source, target, word in _english_patterns():
+        if source in body:
+            body = body.replace(source, target) if word is None else word[0].sub(word[1], body)
+    return re.sub("\0([\U000F0000-\U000FFFFD])\0", lambda match: kept[ord(match.group(1)) - 0xF0000], body)
 
 
 def csrf_token(session_token, conf):
@@ -336,19 +408,32 @@ def read_conf():
                 key = key.strip()
                 val = val.strip()
                 if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+                    val = re.sub(r'\\([\\$`"])', r"\1", val[1:-1])
+                elif len(val) >= 2 and val[0] == val[-1] == "'" and "'" not in val[1:-1]:
                     val = val[1:-1]
                 conf[key] = val
     return conf
 
 
+def _conf_value(value):
+    # The bash scripts source this file: escape what is special inside "..." and drop line breaks.
+    value = re.sub(r"[\r\n\0]", "", str(value))
+    return '"' + re.sub(r'([\\$`"])', r"\\\1", value) + '"'
+
+
 def write_conf(conf):
     os.makedirs(KIOSK_DIR, exist_ok=True)
-    lines = [f'{key}="{conf.get(key, "")}"' for key in CONF_ORDER]
-    tmp = CONF_PATH + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, CONF_PATH)
+    keys = CONF_ORDER + [key for key in conf if key not in CONF_ORDER and re.fullmatch(r"[A-Z_][A-Z0-9_]*", key)]
+    lines = [f"{key}={_conf_value(conf.get(key, ''))}" for key in keys]
+    fd, tmp = tempfile.mkstemp(dir=KIOSK_DIR, prefix=".kiosk.conf.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, CONF_PATH)
+    except BaseException:
+        os.unlink(tmp)
+        raise
 
 
 def hash_password(password):
@@ -450,17 +535,25 @@ def valid_session(token, conf, peer=None):
     return expires > int(time.time())
 
 
+def safe_next(path):
+    """A local path to go to after login; anything a browser could read as another host becomes "/"."""
+    if not path.startswith("/") or path.startswith("//") or "\\" in path:
+        return "/"
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in path):
+        return "/"
+    return path
+
+
 def login_blocked(client_ip):
+    # The attempt is counted here, under the lock, so parallel tries cannot all pass the check.
     now = time.time()
     with _session_lock:
         attempts = [stamp for stamp in _login_failures.get(client_ip, []) if now - stamp < 300]
-        _login_failures[client_ip] = attempts
-    return len(attempts) >= 5
-
-
-def record_login_failure(client_ip):
-    with _session_lock:
-        _login_failures.setdefault(client_ip, []).append(time.time())
+        if len(attempts) >= 5:
+            _login_failures[client_ip] = attempts
+            return True
+        _login_failures[client_ip] = attempts + [now]
+    return False
 
 
 def clear_login_failures(client_ip):
@@ -929,13 +1022,19 @@ def collect_telemetry():
     last_gpu = None
     store, events = history_stores()
     while True:
-        gpu = read_gpu_usage() if sample_count % 3 == 0 else last_gpu
-        if gpu is not None:
-            last_gpu = gpu
-        sample = {"time": int(time.time()), "cpu": read_cpu_usage(), "ram": read_ram_percent(),
-                  "gpu": last_gpu, "cpu_temp": read_cpu_temp(), "nvme_temp": read_nvme_temp(),
-                  "cpu_mhz": read_cpu_frequency(), "network_kbps": read_network_rate(),
-                  "ha_power": read_ha_power(), "disk": read_disk_percent()}
+        try:
+            gpu = read_gpu_usage() if sample_count % 3 == 0 else last_gpu
+            if gpu is not None:
+                last_gpu = gpu
+            sample = {"time": int(time.time()), "cpu": read_cpu_usage(), "ram": read_ram_percent(),
+                      "gpu": last_gpu, "cpu_temp": read_cpu_temp(), "nvme_temp": read_nvme_temp(),
+                      "cpu_mhz": read_cpu_frequency(), "network_kbps": read_network_rate(),
+                      "ha_power": read_ha_power(), "disk": read_disk_percent()}
+        except Exception as exc:  # one failing reading must never stop the telemetry
+            print(f"telemetry sample: {exc}", file=sys.stderr)
+            sample_count += 1
+            time.sleep(10)
+            continue
         with _telemetry_lock:
             _telemetry.append(sample)
         try:
@@ -1175,7 +1274,7 @@ def render_first_run(message=None, error=None):
 
 
 def render_login(conf, next_path="/", error=None):
-    safe_next = next_path if next_path.startswith("/") and not next_path.startswith("//") else "/"
+    next_path = safe_next(next_path)
     body = PAGE_HEAD.format(title_suffix=" — Log ind")
     body += f"""
 <div class="login-shell">
@@ -1186,7 +1285,7 @@ def render_login(conf, next_path="/", error=None):
     <p class="sub">{esc(conf.get('KIOSK_NAME', 'Kiosk'))}</p>
     {render_message(None, error)}
     <form method="post" action="/login" onkeydown="if (event.key === 'Enter' && event.target.tagName !== 'BUTTON') {{ event.preventDefault(); this.requestSubmit(); }}">
-      <input type="hidden" name="next" value="{esc(safe_next)}">
+      <input type="hidden" name="next" value="{esc(next_path)}">
       <label>Brugernavn</label>
       <input type="text" name="username" required autofocus autocomplete="username">
       <label>Password</label>
@@ -1582,10 +1681,11 @@ def render_updates(conf, message=None, error=None):
     channel = read_file(UPDATE_CHANNEL_PATH, "stable")
     latest = get_cached_latest_version()
     if not isinstance(latest, dict):
-        try:
-            latest = check_latest_version()
-        except Exception:
-            latest = {}
+        latest = {}  # never wait for GitHub here; the background check and the check button fill the cache
+        with _update_lock:
+            check_error = _update_cache.get("error")
+        if check_error and not error:
+            error = f"Kunne ikke tjekke for opdateringer: {check_error}"
     installed = current_version()
     latest_version = latest.get("latest_version", "ukendt")
     prerelease = bool(latest.get("prerelease"))
@@ -2110,6 +2210,8 @@ def render_settings(conf, message=None, error=None):
     <legend>Skift administrator-login</legend>
     <label>Brugernavn</label>
     <input type="text" name="username" value="{esc(conf.get('WEBUI_USERNAME', 'admin'))}" required minlength="3" maxlength="40" autocomplete="username">
+    <label>Nuværende password</label>
+    <input type="password" name="current_password" required autocomplete="current-password">
     <label>Nyt password (min. 8 tegn)</label>
     <input type="password" name="password" required minlength="8">
     <label>Gentag nyt password</label>
@@ -2352,6 +2454,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _redirect(self, location, cookie=None):
+        if "\r" in location or "\n" in location:
+            location = "/"
         self.send_response(303)
         self.send_header("Location", location)
         if cookie:
@@ -2373,8 +2477,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return bool(conf.get("WEBUI_PASSWORD_HASH")) and valid_session(self._session_token(), conf, self.client_address[0])
 
     def _login_redirect(self, requested="/"):
-        target = requested if requested.startswith("/") and not requested.startswith("//") else "/"
-        return self._redirect("/login?" + urllib.parse.urlencode({"next": target}))
+        return self._redirect("/login?" + urllib.parse.urlencode({"next": safe_next(requested)}))
 
     def do_GET(self):
         parsed = urllib.parse.urlsplit(self.path)
@@ -2511,7 +2614,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             length = MAX_POST_BYTES + 1
         if length < 0 or length > MAX_POST_BYTES:
             return self._send_html("<h1>Forespørgslen er for stor.</h1>", status=413)
-        raw = self.rfile.read(length).decode() if length else ""
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
         fields = urllib.parse.parse_qs(raw)
         password_set = bool(conf.get("WEBUI_PASSWORD_HASH"))
 
@@ -2543,17 +2646,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             username = fields.get("username", [""])[0].strip()
             password = fields.get("password", [""])[0]
             expected_username = conf.get("WEBUI_USERNAME", "admin") or "admin"
-            username_ok = hmac.compare_digest(username, expected_username)
+            username_ok = hmac.compare_digest(username.encode(), expected_username.encode())
             password_ok = verify_password(password, conf.get("WEBUI_PASSWORD_HASH", ""))
             if not username_ok or not password_ok:
-                record_login_failure(client_ip)
                 return self._send_html(render_login(conf, next_path, "Forkert brugernavn eller password."), status=401)
             clear_login_failures(client_ip)
             remember = fields.get("remember", ["false"])[0] == "true"
             duration = REMEMBER_TTL if remember or conf.get("WEBUI_AUTO_LOGOUT", "true") == "false" else SESSION_TTL
             token = create_session(conf, duration)
-            safe_next = next_path if next_path.startswith("/") and not next_path.startswith("//") else "/"
-            return self._redirect(safe_next, self._session_cookie(token, duration))
+            return self._redirect(safe_next(next_path), self._session_cookie(token, duration))
 
         if not self._authenticated(conf):
             return self._login_redirect(parsed.path)
@@ -2593,6 +2694,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             pw = fields.get("MQTT_PASS", [""])[0]
             if pw:
                 conf["MQTT_PASS"] = pw
+            elif conf.get("MQTT_HOST", "") != previous_conf.get("MQTT_HOST", ""):
+                conf["MQTT_PASS"] = ""  # a saved password is never sent to a new broker
             if not conf.get("BASE_TOPIC"):
                 conf["BASE_TOPIC"] = f'home/kiosk/{conf["KIOSK_ID"]}'
             conf["CODEX_REMOTE_TOPIC"] = f'home/codex/{conf["KIOSK_ID"]}/remote_control'
@@ -2600,7 +2703,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             new_webui_port = int(conf["KIOSK_WEBUI_PORT"])
             non_port_changed = any(
                 conf.get(key, "") != previous_conf.get(key, "")
-                for key in CONF_ORDER if key != "KIOSK_WEBUI_PORT"
+                for key in CONF_ORDER if key not in ("KIOSK_WEBUI_PORT", "UI_LANGUAGE", "WEBUI_AUTO_LOGOUT")
             )
             if non_port_changed:
                 run("systemctl", "--user", "restart", "kiosk-mqtt-stats.service", "kiosk-mqtt-control.service")
@@ -2630,23 +2733,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send_html(render_mqtt(conf, error="MQTT porten skal være mellem 1 og 65535."))
             if not interval.isdigit() or int(interval) < 1:
                 return self._send_html(render_mqtt(conf, error="Stats-interval skal være mindst 1 sekund."))
+            password = fields.get("MQTT_PASS", [""])[0]
+            if password:
+                conf["MQTT_PASS"] = password
+            elif host != conf.get("MQTT_HOST", ""):
+                conf["MQTT_PASS"] = ""  # a saved password is never sent to a new broker
             conf["MQTT_HOST"] = host
             conf["MQTT_PORT"] = port
             conf["MQTT_USER"] = fields.get("MQTT_USER", [""])[0].strip()
             conf["STATS_INTERVAL"] = interval
-            password = fields.get("MQTT_PASS", [""])[0]
-            if password:
-                conf["MQTT_PASS"] = password
             write_conf(conf)
             run("systemctl", "--user", "restart", "kiosk-mqtt-stats.service", "kiosk-mqtt-control.service")
             run(os.path.join(KIOSK_DIR, "mqtt-discovery.sh"))
             return self._send_html(render_mqtt(read_conf(), message="MQTT-indstillingerne er gemt og services er genstartet."))
 
         if parsed.path == "/save-ha":
-            conf["HA_URL"] = fields.get("HA_URL", [""])[0].strip()
+            ha_url = fields.get("HA_URL", [""])[0].strip()
+            if ha_url and not re.match(r"https?://", ha_url, re.I):
+                return self._send_html(render_mqtt(conf, error="Home Assistant URL skal starte med http:// eller https://."))
             token = fields.get("HA_TOKEN", [""])[0]
             if token:
                 conf["HA_TOKEN"] = token
+            elif ha_url != conf.get("HA_URL", ""):
+                conf["HA_TOKEN"] = ""  # a saved token is never sent to a new address
+            conf["HA_URL"] = ha_url
             if "HA_POWER_ENTITY" in fields:
                 conf["HA_POWER_ENTITY"] = fields["HA_POWER_ENTITY"][0].strip()
             write_conf(conf)
@@ -2675,7 +2785,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             username = fields.get("username", [""])[0].strip()
             pw = fields.get("password", [""])[0]
             pw2 = fields.get("password2", [""])[0]
-            if not re.fullmatch(r"[A-Za-z0-9._-]{3,40}", username) or len(pw) < 8 or pw != pw2:
+            if not verify_password(fields.get("current_password", [""])[0], conf.get("WEBUI_PASSWORD_HASH", "")):
+                return self._send_html(render_settings(conf, error="Det nuværende password er forkert."))
+            if not re.fullmatch(r"[A-Za-z0-9._-]{3,40}", username):
+                return self._send_html(render_settings(conf, error="Brugernavn skal være 3–40 tegn og kun bruge bogstaver, tal, punktum, bindestreg eller underscore."))
+            if len(pw) < 8 or pw != pw2:
                 return self._send_html(render_settings(conf, error="Password skal være mindst 8 tegn og matche i begge felter."))
             conf["WEBUI_USERNAME"] = username
             conf["WEBUI_PASSWORD_HASH"] = hash_password(pw)
