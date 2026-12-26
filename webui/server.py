@@ -32,6 +32,8 @@ import ha_client
 import history
 import ui_assets
 import ui_glass
+import machine
+import ui_machine
 from ui_assets import icon
 
 # Sign-in from Kontrolrum is an extra: if the module cannot be loaded, the web UI
@@ -331,6 +333,7 @@ ENGLISH_TEXT = {
     "Sæt nøglen ind under Automatisk login på Kiosk Warden-tjenesten i Kontrolrum.": "Paste the key under Automatic sign-in on the Kiosk Warden service in Kontrolrum.",
     "Kopiér nøglen nu. Den vises kun denne ene gang.": "Copy the key now. It is only shown this once.",
 }
+ENGLISH_TEXT.update(machine.ENGLISH_TEXT)
 
 KONTROLRUM_SSO_PATH = os.path.join(KIOSK_DIR, "kontrolrum-sso.json")
 SESSION_COOKIE = "warden_session"
@@ -1198,8 +1201,8 @@ def esc(value):
 
 
 # The Glass style comes after the shared design system, which stays as it is.
-APP_CSS = ui_assets.APP_CSS + ui_glass.GLASS_CSS
-APP_JS = ui_assets.APP_JS + ui_glass.GLASS_JS
+APP_CSS = ui_assets.APP_CSS + ui_glass.GLASS_CSS + ui_machine.CSS
+APP_JS = ui_assets.APP_JS + ui_glass.GLASS_JS + ui_machine.JS
 ASSET_VERSION = hashlib.sha256((APP_CSS + APP_JS).encode("utf-8")).hexdigest()[:12]
 STATIC_ASSETS = {
     "/static/app.css": ("text/css; charset=utf-8", APP_CSS.encode("utf-8")),
@@ -1306,6 +1309,7 @@ NAV_MAIN = [
     ("/", "Status", "layout-dashboard", "Status", "oversigt cpu ram disk temperatur telemetri"),
     ("/control", "Kiosk", "device-tv", "Kiosk", "skærm touch profiler strømprofil smartdash selvtest diagnostik genstart sluk"),
     ("/vnc", "Fjernstyring", "pointer", "Fjern", "vnc fjernskrivebord skærm"),
+    ("/server", "Server", "server", "Server", "apps docker tjenester backup usb plads reserve"),
 ]
 NAV_GROUPS = [
     ("Opsætning", [
@@ -2378,6 +2382,11 @@ def render_vnc(conf, message=None, error=None, active=None):
     return body
 
 
+def render_server(conf):
+    body = PAGE_HEAD.format(title_suffix=" — Server") + render_page_header("Server", conf, machine.DESCRIPTION) + render_nav("/server", conf)
+    return body + machine.render_body(conf) + PAGE_TAIL
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = "KioskWarden/1.0"
 
@@ -2535,6 +2544,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send_json(json.loads(result.stdout) if result.stdout else {"supported": False})
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 return self._send_json({"supported": False})
+        if parsed.path == "/server":
+            return self._send_html(render_server(conf))
+        if parsed.path.startswith("/api/server"):
+            return self._send_json(*machine.api_get(parsed.path, urllib.parse.parse_qs(parsed.query)))
         if parsed.path == "/vnc":
             return self._send_html(render_vnc(conf))
         if parsed.path == "/control":
@@ -2666,6 +2679,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         if parsed.path in ("/kontrolrum/key", "/kontrolrum/off", "/kontrolrum/peers", "/kontrolrum/user"):
             return self._kontrolrum_settings(parsed.path, fields, conf)
+
+        if parsed.path == "/api/server/action":
+            return self._send_json(*machine.api_action(raw))
 
         if parsed.path == "/api/update-check":
             try:
