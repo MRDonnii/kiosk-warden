@@ -11,6 +11,7 @@ import threading
 import urllib.parse
 import re
 import unittest
+from unittest import mock
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -498,11 +499,19 @@ class UpdatesPageTest(unittest.TestCase):
         manager = (ROOT / "scripts" / "profile-manager.py").read_text()
         scheduler = (ROOT / "scripts" / "profile-scheduler.py").read_text()
         service = (ROOT / "systemd" / "kiosk-profile-scheduler.service").read_text()
-        control = SERVER.render_control(dict(SERVER.DEFAULTS, KIOSK_NAME="Test", KIOSK_ID="test"))
+        # The page lists profiles through profile-manager.py, so give it its own kiosk folder with two profiles.
+        with tempfile.TemporaryDirectory() as tmp:
+            kiosk = pathlib.Path(tmp) / "kiosk"
+            kiosk.mkdir()
+            (kiosk / "profile-manager.py").symlink_to(ROOT / "scripts" / "profile-manager.py")
+            (kiosk / "profiles.json").write_text(json.dumps({"profiles": [{"name": "Dag", "url": "http://example.test/", "zoom": 100},
+                                                                          {"name": "Nat", "url": "http://example.test/night", "zoom": 75}]}))
+            with mock.patch.object(SERVER, "KIOSK_DIR", str(kiosk)), mock.patch.dict(os.environ, HOME=tmp):
+                control = SERVER.render_control(dict(SERVER.DEFAULTS, KIOSK_NAME="Test", KIOSK_ID="test"))
         self.assertIn('action="/profile-automation"', control)
         self.assertIn("Cycle mode", control)
         self.assertIn("Bestemte tidspunkter", control)
-        self.assertIn('name="cycle_profile"', control)
+        self.assertIn('name="cycle_profile" value="Nat"', control)
         self.assertIn("Vælg mindst to profiler", control)
         self.assertIn("Automatic profile switching", SERVER.localize_html(control, "en"))
         self.assertIn('action=="automation"', manager)

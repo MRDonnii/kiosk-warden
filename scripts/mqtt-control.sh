@@ -102,22 +102,27 @@ set_conf_value() {
   local key="$1" value="$2"
   python3 - "$HOME/kiosk/kiosk.conf" "$key" "$value" <<'PY'
 from pathlib import Path
+import re
 import sys
 
 path = Path(sys.argv[1])
 key = sys.argv[2]
-value = sys.argv[3]
+value = re.sub(r"[\r\n\0]", "", sys.argv[3])
+# Same rules as write_conf in webui/server.py: bash sources the file, sed reads these keys raw.
+if key in ("KIOSK_URL", "WEBUI_USERNAME", "WEBUI_PASSWORD_HASH") and re.search(r'[\\$`"]', value):
+    sys.exit(f'{key} må ikke indeholde " $ ` eller \\.')
+entry = key + '="' + re.sub(r'([\\$`"])', r"\\\1", value) + '"'
 lines = path.read_text().splitlines()
 out = []
 seen = False
 for line in lines:
     if line.startswith(key + "="):
-        out.append(f'{key}="{value}"')
+        out.append(entry)
         seen = True
     else:
         out.append(line)
 if not seen:
-    out.append(f'{key}="{value}"')
+    out.append(entry)
 path.write_text("\n".join(out) + "\n")
 PY
 }

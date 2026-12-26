@@ -208,7 +208,7 @@ ENGLISH_TEXT = {
     "Brugerfladesprog": "Interface language", "Dansk": "Danish",
     "MQTT": "MQTT", "Broker": "Broker", "Broker host/IP": "Broker host/IP",
     "Broker port": "Broker port", "Brugernavn": "Username",
-    "Password (tomt = behold nuværende)": "Password (empty = keep current)",
+    "Password (tomt = behold nuværende; tømmes, hvis adressen ændres)": "Password (empty = keep current; cleared when the address changes)",
     "Gem og genstart MQTT": "Save and restart MQTT",
     "Base topic": "Base topic", "Kiosk-id": "Kiosk ID",
     "MQTT-indstillingerne er gemt og services er genstartet.": "MQTT settings saved and services restarted.",
@@ -237,7 +237,7 @@ ENGLISH_TEXT = {
     "Valgfrit. Lader Kiosk Warden vise et strøm/energi-tal fra Home Assistant på Oversigt-siden.": "Optional. Lets Kiosk Warden show a power/energy reading from Home Assistant on the Overview page.",
     "Home Assistant URL": "Home Assistant URL",
     "Opret et Long-Lived Access Token i Home Assistant →": "Create a Long-Lived Access Token in Home Assistant →",
-    "Long-Lived Access Token (tomt ved gem = behold nuværende)": "Long-Lived Access Token (leave empty when saving to keep the current one)",
+    "Long-Lived Access Token (tomt ved gem = behold nuværende; tømmes, hvis adressen ændres)": "Long-Lived Access Token (empty when saving = keep current; cleared when the address changes)",
     "Strøm/energi-måler": "Power/energy sensor",
     "Ingen strøm- eller energi-målere fundet i Home Assistant.": "No power or energy sensors found in Home Assistant.",
     "Gem og test forbindelsen ovenfor for at vælge måleren.": "Save and test the connection above to choose the sensor.",
@@ -418,6 +418,12 @@ def read_conf():
     return conf
 
 
+# Same URL rule as scripts/profile-manager.py: kiosk.conf is sourced by bash and read by sed.
+PROFILE_URL_RE = r"https?://[^\s\"'\\$`]+"
+# Keys that scripts/ also read with sed or plain Python, which do not undo the escaping below.
+RAW_CONF_KEYS = ("KIOSK_URL", "WEBUI_USERNAME", "WEBUI_PASSWORD_HASH")
+
+
 def _conf_value(value):
     # The bash scripts source this file: escape what is special inside "..." and drop line breaks.
     value = re.sub(r"[\r\n\0]", "", str(value))
@@ -427,6 +433,9 @@ def _conf_value(value):
 def write_conf(conf):
     os.makedirs(KIOSK_DIR, exist_ok=True)
     keys = CONF_ORDER + [key for key in conf if key not in CONF_ORDER and re.fullmatch(r"[A-Z_][A-Z0-9_]*", key)]
+    for key in RAW_CONF_KEYS:
+        if re.search(r'[\\$`"]', str(conf.get(key, ""))):
+            raise ValueError(f'{key} må ikke indeholde " $ ` eller \\.')
     lines = [f"{key}={_conf_value(conf.get(key, ''))}" for key in keys]
     fd, tmp = tempfile.mkstemp(dir=KIOSK_DIR, prefix=".kiosk.conf.")
     try:
@@ -2126,7 +2135,7 @@ def render_ha_fieldset(conf):
     <label>Home Assistant URL</label>
     <input type="text" name="HA_URL" value="{esc(ha_url)}" placeholder="http://homeassistant.local:8123">
     {link}
-    <label>Long-Lived Access Token (tomt ved gem = behold nuværende)</label>
+    <label>Long-Lived Access Token (tomt ved gem = behold nuværende; tømmes, hvis adressen ændres)</label>
     <input type="password" name="HA_TOKEN" placeholder="••••••••">
     {entity_field}
     <div class="row"><button class="primary" type="submit">{icon("device-floppy")}Gem og test forbindelse</button></div>
@@ -2152,7 +2161,7 @@ def render_mqtt(conf, message=None, error=None):
     <input type="number" name="MQTT_PORT" value="{esc(conf.get('MQTT_PORT',''))}" required>
     <label>Brugernavn</label>
     <input type="text" name="MQTT_USER" value="{esc(conf.get('MQTT_USER',''))}">
-    <label>Password (tomt = behold nuværende)</label>
+    <label>Password (tomt = behold nuværende; tømmes, hvis adressen ændres)</label>
     <input type="password" name="MQTT_PASS" placeholder="••••••••">
     <label>Stats-interval (sekunder)</label>
     <input type="number" name="STATS_INTERVAL" value="{esc(conf.get('STATS_INTERVAL',''))}" required>
@@ -2849,7 +2858,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             name = fields.get("name", [""])[0].strip()
             url = fields.get("url", [""])[0].strip()
             zoom = fields.get("zoom", ["100"])[0].strip()
-            if not re.fullmatch(r"[A-Za-z0-9 ÆØÅæøå._-]{1,40}", name) or not re.fullmatch(r"https?://[^\s\"'\\]+", url) or not zoom.isdigit() or int(zoom) not in {50,75,90,100,110,125,150,175,200}:
+            if not re.fullmatch(r"[A-Za-z0-9 ÆØÅæøå._-]{1,40}", name) or not re.fullmatch(PROFILE_URL_RE, url) or not zoom.isdigit() or int(zoom) not in {50,75,90,100,110,125,150,175,200}:
                 return self._send_html(render_control(conf, error="Ugyldig profil, URL eller zoom."))
             result = subprocess.run([os.path.join(KIOSK_DIR, "profile-manager.py"), "add", name, url, zoom], timeout=10)
             if result.returncode == 0:

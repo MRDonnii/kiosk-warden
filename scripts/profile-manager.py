@@ -24,9 +24,13 @@ def save(data):
 ZOOMS={50:(5,"ctrl+minus"),75:(3,"ctrl+minus"),90:(1,"ctrl+minus"),100:(0,""),110:(1,"ctrl+plus"),125:(2,"ctrl+plus"),150:(4,"ctrl+plus"),175:(6,"ctrl+plus"),200:(7,"ctrl+plus")}
 # kiosk.conf is sourced by bash: $ and ` inside KIOSK_URL="..." would run commands.
 URL_RE=r"https?://[^\s\"'\\$`]+"
+URL_ERROR="URL skal starte med http:// eller https:// og må ikke indeholde mellemrum, ' \" $ ` eller \\."
+def bad_url():
+    print(URL_ERROR,file=sys.stderr); return 2
 def valid(name,url,zoom):
     return bool(re.fullmatch(r"[A-Za-z0-9 ÆØÅæøå._-]{1,40}", name) and re.fullmatch(URL_RE, url) and int(zoom) in ZOOMS)
 def set_conf_url(url):
+    if not re.fullmatch(URL_RE,url): raise ValueError(URL_ERROR)
     lines=CONF.read_text().splitlines(); found=False; out=[]
     for line in lines:
         if line.startswith("KIOSK_URL="): out.append(f'KIOSK_URL="{url}"'); found=True
@@ -36,7 +40,7 @@ def set_conf_url(url):
 def switch(name):
     item=next((x for x in load()["profiles"] if x["name"]==name),None)
     if not item: return 1
-    if not re.fullmatch(URL_RE,str(item.get("url",""))): return 2
+    if not re.fullmatch(URL_RE,str(item.get("url",""))): return bad_url()
     set_conf_url(item["url"]); ACTIVE.write_text(name+"\n")
     (KIOSK/"profile_automation_state.json").write_text(json.dumps({"last_switch":int(time.time()),"profile":name})+"\n")
     subprocess.run([str(KIOSK/"chrome-lifecycle.py"),"navigate",item["url"]],check=False)
@@ -59,7 +63,8 @@ def apply_zoom(zoom):
 def set_active_url(url):
     current=ACTIVE.read_text().strip() if ACTIVE.exists() else load()["profiles"][0]["name"]
     data=load(); item=next((x for x in data["profiles"] if x["name"]==current),None)
-    if not item or not re.fullmatch(URL_RE,url): return 2
+    if not item: return 2
+    if not re.fullmatch(URL_RE,url): return bad_url()
     item["url"]=url; data["profiles"]=[x for x in data["profiles"] if x["name"]!=current]+[item]; save(data); return switch(current)
 def set_active_zoom(zoom):
     current=ACTIVE.read_text().strip() if ACTIVE.exists() else load()["profiles"][0]["name"]
@@ -75,6 +80,7 @@ def main():
     if action=="switch" and len(sys.argv)==3: return switch(sys.argv[2])
     if action=="add" and len(sys.argv)==5:
         name,url,zoom=sys.argv[2],sys.argv[3],int(sys.argv[4])
+        if not re.fullmatch(URL_RE,url): return bad_url()
         if not valid(name,url,zoom): return 2
         data["profiles"]=[x for x in data["profiles"] if x["name"]!=name]+[{"name":name,"url":url,"zoom":zoom}]; save(data); return 0
     if action=="remove" and len(sys.argv)==3:

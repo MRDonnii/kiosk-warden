@@ -167,6 +167,27 @@ class HttpTests(FilesMixin, unittest.TestCase):
         self.assertIn("skal starte med http://", page)
         self.assertEqual(SERVER.read_conf()["HA_URL"], "http://127.0.0.1:9")
 
+    def test_password_and_token_help_says_they_are_cleared_on_a_new_address(self):
+        page = SERVER.render_mqtt(SERVER.read_conf())
+        self.assertEqual(page.count("tømmes, hvis adressen ændres"), 2)
+        self.assertEqual(SERVER.localize_html(page, "en").count("cleared when the address changes"), 2)
+
+    def test_profile_add_uses_the_profile_manager_url_rule(self):
+        spec = importlib.util.spec_from_file_location("profile_manager", ROOT / "scripts" / "profile-manager.py")
+        manager = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(manager)
+        self.assertEqual(SERVER.PROFILE_URL_RE, manager.URL_RE)
+        log = self.files / "calls.log"
+        fake = self.files / "profile-manager.py"
+        fake.write_text(f'#!/bin/sh\n[ "$1" = add ] && echo "$3" >> "{log}"\n[ "$1" = list ] && echo \'{{"profiles":[]}}\'\nexit 0\n')
+        fake.chmod(0o755)
+        for url in ("http://dash.test/$(id)", "http://dash.test/`id`"):
+            _, page, _ = self.post("/profile-add", {"name": "Bad", "url": url, "zoom": "100"})
+            self.assertIn("Ugyldig profil, URL eller zoom.", page)
+        self.assertFalse(log.exists())
+        self.post("/profile-add", {"name": "Good", "url": "http://dash.test/a?b=1", "zoom": "100"})
+        self.assertEqual(log.read_text(), "http://dash.test/a?b=1\n")
+
     def test_new_mqtt_broker_drops_the_saved_password(self):
         self.post("/save-mqtt", {"MQTT_HOST": "127.0.0.2", "MQTT_PORT": "1883", "STATS_INTERVAL": "10"})
         self.assertEqual(SERVER.read_conf()["MQTT_PASS"], "")
@@ -211,6 +232,24 @@ class ConfFileTests(FilesMixin, unittest.TestCase):
         self.assertEqual(result.stdout.split("\0")[:4], [values["MQTT_PASS"], values["KIOSK_NAME"], values["MQTT_USER"], ""])
         read = SERVER.read_conf()
         self.assertEqual({key: read[key] for key in values}, values)
+
+    def test_values_sed_reads_raw_are_refused_with_a_message(self):
+        before = pathlib.Path(SERVER.CONF_PATH).read_text()
+        for key in SERVER.RAW_CONF_KEYS:
+            for bad in ('"', "$", "`", "\\"):
+                conf = SERVER.read_conf()
+                conf[key] = f"http://dash.test/{bad}x"
+                with self.assertRaisesRegex(ValueError, "må ikke indeholde"):
+                    SERVER.write_conf(conf)
+        self.assertEqual(pathlib.Path(SERVER.CONF_PATH).read_text(), before)
+
+    def test_kiosk_url_reads_the_same_in_bash_and_sed(self):
+        conf = SERVER.read_conf()
+        conf["KIOSK_URL"] = url = "http://dash.test/a?b=1&c=2"
+        SERVER.write_conf(conf)
+        bash = subprocess.run(["bash", "-c", 'source "$1"; printf "%s" "$KIOSK_URL"', "_", SERVER.CONF_PATH], capture_output=True, text=True, timeout=10).stdout
+        sed = subprocess.run(["sed", "-n", r's/^KIOSK_URL="\(.*\)"$/\1/p', SERVER.CONF_PATH], capture_output=True, text=True, timeout=10).stdout
+        self.assertEqual((bash, sed), (url, url + "\n"))
 
     def test_a_line_break_cannot_add_a_key(self):
         conf = SERVER.read_conf()
