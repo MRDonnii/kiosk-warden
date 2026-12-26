@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.0.0 — 2026-12-26
+
+- **A new web interface.** One menu on every screen size: Overview, Screen, Apps, Standby, Machine and Settings. Calm pages that say first how things are; what is rarely used is folded away. Anything unknown is shown as unknown, never as fine. Old addresses still work.
+- **Five colour themes.** Nattevagt, Søkort, Lyng, Kridt and Glød, each light, dark or like the device. They replace the looks Command, Aurora, Glass and Ember and the choice between side and top menu. A browser that had Ember gets Glød, all others Nattevagt.
+- **Run the screen from the page, without MQTT or Home Assistant.** On/off, brightness, volume, microphone, on-screen keyboard, zoom, which profile to show, window mode, light or dark and reload. A real picture of what the screen shows, fetched only while you look. Nothing but a press turns the screen on.
+- **Standby that can be used.** Take over and give back with one button and step-by-step progress, see whether each copy is usable and how old it is, try the standby where a test is set up, and a history. Nothing is started while the main server answers, and a red warning shows if both run. A new Home Assistant sensor says when the standby needs attention. The optional `reserve` part of `/etc/kiosk-warden/machine.json` describes the copies and checks.
+- **Settings in five parts:** appearance, this machine, connections (MQTT and Home Assistant are saved and tested in one go), updates and access. A rejected form keeps what you typed. Update progress survives the restart of the web page and then offers to restart. Login, first run and the offline page (Danish and English) follow the new look.
+- **Fixes:** installing or editing an app no longer makes `/etc/kiosk-warden` unreadable for the web page; Connections shows the saved MQTT topic; containers report health and restarts.
+- Updating from 1.33.0 works with the update button as usual.
+- Change by Claude AI.
+
 ## v1.33.0 — 2026-12-26
 
 - **The server part updates itself.** After an update of Kiosk Warden the root helper fetches its own new version from the same release on GitHub, so `sudo ~/kiosk/setup-machine.sh` is only needed the very first time (and once more for this version). It only takes a newer helper from the official release and never files the kiosk user can change. If it cannot, the page shows the command as before.

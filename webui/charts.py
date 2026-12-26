@@ -108,11 +108,11 @@ def y_domain(buckets, keys, fixed=None, band=False):
     lo, hi = (min(vals), max(vals)) if vals else (0, 1)
     if lo >= 0 and lo < (hi - lo) * 0.6:
         lo = 0
-    step = nice_step(max(hi - lo, 1e-6))
+    if hi - lo < 1e-6:  # a flat line: give it room, or every label reads the same
+        lo, hi = (lo - 1 if lo >= 1 else lo), hi + 1
+    step = nice_step(hi - lo)
     lo = math.floor(lo / step) * step
     hi = math.ceil(hi / step) * step
-    if hi - lo < 1e-9:
-        hi = lo + step
     return lo, hi, step
 
 
@@ -389,7 +389,7 @@ def table_view(buckets, series, range_key):
     if not body:
         body = [f'<tr><td colspan="{len(series) + 1}">Ingen målinger i perioden endnu.</td></tr>']
     return (f'<details class="kg-more" data-k="table"><summary>Vis som tabel</summary><div class="kg-table-wrap">'
-            f'<table class="fd-table"><thead><tr><th scope="col">Tidspunkt</th>{head}</tr></thead><tbody>{"".join(body)}'
+            f'<table><thead><tr><th scope="col">Tidspunkt</th>{head}</tr></thead><tbody>{"".join(body)}'
             f'</tbody></table></div></details>')
 
 
@@ -458,14 +458,14 @@ def render_pane(range_key, records, events, ha_power, now, language="da"):
 
 
 def range_buttons(active):
-    return ('<div class="seg kg-seg" role="group" aria-label="Periode">' + "".join(
+    return ('<div class="kg-seg" role="group" aria-label="Periode">' + "".join(
         f'<button type="button" data-kg-range="{k}" data-refresh="{r}" aria-pressed="{"true" if k == active else "false"}">'
         f'{l if lang() == "da" else RANGE_EN[k]}</button>'
         for k, l, _, _, r in RANGES) + "</div>")
 
 
 def render_panel(range_key, pane_html):
-    return (f'<section class="kg-panel" id="kgPanel" data-range="{range_key}" aria-label="Helbred og belastning">'
-            '<div class="kg-panel-head"><h2>Helbred og belastning</h2>'
-            '<span class="kg-note">Fælles tidsakse · hold musen over for status og værdier</span>'
+    return (f'<section class="sec kg-panel" id="kgPanel" data-range="{range_key}" aria-label="Helbred og belastning">'
+            '<div class="sec-h"><h2>Helbred og belastning</h2>'
+            '<span class="note">Peg eller tryk på en graf for at se værdierne</span>'
             f'{range_buttons(range_key)}</div><div class="kg-body">{pane_html}</div></section>')

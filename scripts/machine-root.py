@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Kiosk Warden "Server", root part. helper-version: 7
+"""Kiosk Warden "Server", root part. helper-version: 8
 
 setup-machine.sh installs this file as /usr/local/sbin/kiosk-warden-machine (owned by root) and lets the kiosk user run it
 without a password. The web UI asks it for things; it must never become a way to get root on the machine. Therefore:
@@ -13,6 +13,8 @@ without a password. The web UI asks it for things; it must never become a way to
   - "update" fetches a newer helper itself from the tagged release below; it never uses files the kiosk user can change;
   - standby apps and services only start when main_down_file clearly says the main server is down (if it is set),
     never by themselves after a reboot; only root itself may skip the check with "apps standby start --uanset".
+  - "reserve" in machine.json only names units, addresses and paths, never a command; the copy's status file may be written
+    by the kiosk user, so it is read as untrusted data and only its known fields are passed on.
 
 Commands (one JSON line back, {"ok": true, ...} or {"ok": false, "error": "..."}; "<" = JSON on stdin):
   list | stats | hardware | catalog | recover [--boot] (--boot: only the boot unit)
@@ -20,7 +22,8 @@ Commands (one JSON line back, {"ok": true, ...} or {"ok": false, "error": "..."}
   docker start|stop|restart NAME          service start|stop|restart UNIT          standby overtag|tilbage
   docker autostart|manual NAME (containers that were not made here: start with the machine, or only by hand)
   app install <  | app edit ID <  | app get|start|stop|restart|update|backup|backups|remove ID  | app restore ID FILE
-  apps standby start [--uanset]|stop   | data delete|restore NAME [ID]   | images clean   | job JOBID (run by systemd-run)
+  reserve status|takeover|giveback | reserve test ID (background) | reserve run takeover|giveback|test [ID] (by systemd-run)
+  apps standby start [--uanset]|stop (the same takeover and handback, but waits for the result)   | data delete|restore NAME [ID]   | images clean   | job JOBID (run by systemd-run)
   update X.Y.Z (installs the helper, catalog and setup of that release when its helper is newer)
 """
 import errno
@@ -32,6 +35,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -42,7 +46,7 @@ import time
 import traceback
 import urllib.request
 
-HELPER_VERSION = 7
+HELPER_VERSION = 8
 HELPER = "/usr/local/sbin/kiosk-warden-machine"
 SOURCE = "https://raw.githubusercontent.com/MRDonnii/kiosk-warden/refs/tags/v{}/"
 CONFIG = "/etc/kiosk-warden/machine.json"
@@ -58,6 +62,10 @@ VERIFY_SECONDS = 15
 MAIN_DOWN_MAX_AGE = 300  # an older main_down_file counts as unknown
 QUEUE_TIMEOUT = 60
 CREATE_WAIT = 60
+ANSWER_SECONDS = 300  # how long a standby service with a ready_address may take to answer
+STOP_SECONDS = 330  # a virtual machine needs minutes to shut down
+TEST_SECONDS = 1800
+POLL = 1
 ENV = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8", "HOME": "/root"}
 
 NETWORK = "kiosk-apps"
@@ -89,6 +97,7 @@ SECRET = re.compile(r"PASS|SECRET|TOKEN|KEY|PWD|AUTH|CREDENTIAL|PRIVATE|CERT", r
 DEVICE = re.compile(r"/dev/serial/by-id/[A-Za-z0-9_.+-]{1,200}|/dev/tty(USB|ACM)[0-9]{1,2}|/dev/dri")
 SERIAL = re.compile(r"/dev/tty(USB|ACM)[0-9]{1,3}")
 USER = re.compile(r"[0-9]{1,7}(:[0-9]{1,7})?")
+ADDRESS = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}:[0-9]{1,5}")
 WEB_PATH = re.compile(r"/[A-Za-z0-9._~/-]{0,100}")
 FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 TZ = re.compile(r"[A-Za-z0-9_+-]{1,32}(/[A-Za-z0-9_+-]{1,32}){0,2}")
@@ -302,6 +311,28 @@ def standby_units(raw):
     return found
 
 
+def number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def load_reserve(raw):
+    """{app id or unit: its fields} from "reserve"; anything wrong gives {"bad": True}, which blocks the start and is shown."""
+    rows = raw.get("reserve")
+    taken = {r[0] for r in configured(raw, "services")} | {u["unit"] for u in standby_units(raw)}
+    path = lambda v: isinstance(v, str) and HPATH.fullmatch(v) and os.path.normpath(v) == v
+    address = lambda v: isinstance(v, str) and ADDRESS.fullmatch(v) and 0 < int(v.rsplit(":", 1)[1]) < 65536
+    good = {"copy_file": path, "path": path, "main_address": address, "ready_address": address,
+            "copy_max_hours": lambda v: number(v) and 0 < v < 1e6,
+            "ready_seconds": lambda v: type(v) is int and 0 < v <= 900,
+            "test_unit": lambda v: isinstance(v, str) and UNIT.fullmatch(v) and v not in taken and not v.startswith("kiosk-warden-")}
+    found = {}
+    for name, row in rows.items() if isinstance(rows, dict) else [("reserve (machine.json)", None)] if rows is not None else []:
+        fine = (APP_ID.fullmatch(name) or UNIT.fullmatch(name)) and isinstance(row, dict) and \
+            all(k in good and good[k](v) for k, v in row.items()) and not ("ready_address" in row and not UNIT.fullmatch(name))
+        found[name] = row if fine else {"bad": True}
+    return found
+
+
 def load_conf():
     raw = trusted_json(CONFIG)
     strings = lambda key: [str(v) for v in raw.get(key) or [] if isinstance(v, str)] if isinstance(raw.get(key), list) else []
@@ -312,13 +343,13 @@ def load_conf():
             host_paths.append((path, rw))
     min_free = raw.get("min_free_gb", 5)
     down = raw.get("main_down_file")
-    return {"raw": raw,
+    return {"raw": raw, "broken": not raw and os.path.lexists(CONFIG) and read_text(CONFIG).strip() != "{}",
             "locked": {n.lower() for n in ALWAYS_LOCKED} | {n.lower() for n in strings("locked_containers")},
             "keep": list(ALWAYS_KEEP) + strings("keep_images"),
             "min_free_gb": float(min_free) if isinstance(min_free, (int, float)) and not isinstance(min_free, bool) and min_free >= 0 else 5.0,
             "allow_custom": raw.get("allow_custom", True) is not False,
             "custom_host_network": raw.get("custom_host_network") is True,
-            "host_paths": host_paths,
+            "host_paths": host_paths, "reserve": load_reserve(raw),
             "main_down_file": down if isinstance(down, str) and down.startswith("/") else ""}
 
 
@@ -398,8 +429,7 @@ def all_specs():
 
 
 def write_spec(spec):
-    private_dir(os.path.dirname(APPS))
-    private_dir(APPS)
+    private_dir(APPS)  # its parent stays readable: the web UI reads machine.json there
     atomic_write(spec_path(spec["id"]), json.dumps(spec, ensure_ascii=False, indent=2) + "\n")
 
 
@@ -453,6 +483,8 @@ def build_spec(raw, conf, catalog, old=None):
         if not conf["allow_custom"]:
             raise Refused("Egne apps er slået fra på denne maskine")
         spec = {**raw, "catalog": None}
+    if spec.get("id") in conf["reserve"] and spec.get("mode", "always") != "standby":
+        raise Refused("Appen er en del af reserven og skal blive ved med at være det.")
     return check_spec(spec, conf, entry)
 
 
@@ -713,6 +745,7 @@ def _container(raw):
     return {"id": str(raw.get("Id", "")), "name": str(raw.get("Name", "")).lstrip("/"), "image": str(config.get("Image", "")),
             "image_id": str(raw.get("Image", "")), "app": (config.get("Labels") or {}).get(LABEL),
             "state": str(state.get("Status", "")), "running": state.get("Running") is True,
+            "health": (state.get("Health") or {}).get("Status") or None,
             "started": str(state.get("StartedAt", "")), "restarts": raw.get("RestartCount", 0), "ports": sorted(ports),
             "web_port": min(web)[1] if web else None, "web_https": bool(web) and min(web)[0] == 1, "exit_code": state.get("ExitCode"),
             "autostart": (host.get("RestartPolicy") or {}).get("Name") in ("always", "unless-stopped"),
@@ -1332,7 +1365,7 @@ def app_simple(conf, verb, app, checked=False):
     if not spec:
         raise Refused("Appen findes ikke")
     if verb in ("start", "restart") and spec.get("mode") == "standby" and not checked:
-        require_main_down(conf)
+        return guard_single(conf, app, lambda: app_simple(conf, verb, app, checked=True))
     with Lock(app, 1) as lock:
         if not lock.got:
             raise Refused(BUSY)
@@ -1493,22 +1526,13 @@ def images_clean(conf):
 
 
 def standby_apps(conf, verb, force=False):
-    """Standby apps and standby services in one `order` (services first on a tie); stop runs in reverse."""
-    if verb == "start" and not force:
-        require_main_down(conf)
-    rows = sorted([((s.get("order", 100), 1, s["id"]), s["id"], False) for s in all_specs() if s.get("mode") == "standby"] +
-                  [((u["order"], 0, u["unit"]), u["unit"], True) for u in standby_units(conf["raw"])])
-    done, failed = [], []
-    for _, name, unit in reversed(rows) if verb == "stop" else rows:
-        try:
-            if unit:
-                systemctl(verb, name)
-            else:
-                app_simple(conf, verb, name, checked=True)
-            done.append(name)
-        except Refused as exc:
-            failed.append({"id": name, "error": str(exc)})
-    return {"done": done, "failed": failed}
+    """The command line's takeover and handback: the same run as the page's, but the answer comes when it is over."""
+    if verb == "start":
+        if not force:
+            require_main_down(conf)
+        return reserve_run(conf, "takeover", force)
+    cancel_takeover(conf)
+    return reserve_run(conf, "giveback")
 
 
 def docker_action(conf, verb, name):
@@ -1532,8 +1556,8 @@ def docker_action(conf, verb, name):
     return {}
 
 
-def systemctl(verb, unit):
-    code, out = run(["systemctl", verb, unit], timeout=100)
+def systemctl(verb, unit, *flags, timeout=100):
+    code, out = run(["systemctl", verb, *flags, unit], timeout=timeout)
     if code:
         raise Refused(last_line(out, "Tjenesten kunne ikke udføre det"))
 
@@ -1555,8 +1579,10 @@ def service_action(conf, verb, unit):
     if is_locked(conf, unit[:-len(".service")]):
         raise Refused("Tjenesten er låst, fordi en anden tjeneste styrer den")
     if unit in standby_set:
-        if verb != "stop":
-            require_main_down(conf)
+        if verb == "stop":  # may take minutes, so the page follows its state instead of waiting
+            systemctl(verb, unit, "--no-block")
+            return {}
+        return guard_single(conf, unit, lambda: systemctl(verb, unit) or {})
     elif verb == "stop" and not rule[unit]:
         raise Refused("Tjenesten må ikke stoppes herfra")
     if unit == "docker.service" and verb != "start":
@@ -1566,7 +1592,7 @@ def service_action(conf, verb, unit):
 
 
 def unit_show(unit):
-    _, out = run(["systemctl", "show", unit, "--property=LoadState,ActiveState,SubState,UnitFileState"])
+    _, out = run(["systemctl", "show", unit, "--property=LoadState,ActiveState,SubState,UnitFileState,Type,NRestarts"])
     return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
 
 
@@ -1606,25 +1632,38 @@ def standby(path=None):
     return {"ok": True, **{k: data.get(k) for k in ("mode", "step", "name", "main", "last_ok", "ready", "pending", "error", "online")}}
 
 
-def main_down(conf):
-    """True/False from main_down_file; None when it is not set, missing, unreadable or older than MAIN_DOWN_MAX_AGE."""
+def main_info(conf):
+    """What main_down_file says: state up, down, unknown (missing, damaged, not root's or too old) or unset (no file chosen)."""
+    info = {"state": "unknown", "name": "", "since": None, "checked": None}
     if not conf["main_down_file"]:
-        return None
+        return {**info, "state": "unset"}
     try:
         fd = os.open(conf["main_down_file"], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
-        return None
+        return info
     with os.fdopen(fd, "rb") as fh:
-        info = os.fstat(fh.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, ROOT_UID) or info.st_mode & 0o022 or \
-                abs(time.time() - info.st_mtime) > MAIN_DOWN_MAX_AGE:
-            return None
+        found = os.fstat(fh.fileno())
+        if not stat.S_ISREG(found.st_mode) or found.st_uid not in (0, ROOT_UID) or found.st_mode & 0o022:
+            return info
         try:
             data = json.loads(fh.read(65536))
-        except (OSError, ValueError):
-            return None
-    down = data.get("down") if isinstance(data, dict) else None
-    return down if isinstance(down, bool) else None
+        except (OSError, ValueError, RecursionError):
+            return info
+    if not isinstance(data, dict):
+        return info
+    in_time = lambda value: number(value) and abs(time.time() - value) <= MAIN_DOWN_MAX_AGE
+    info["name"] = clean(data.get("main"), 60)
+    for key in ("since", "checked"):
+        if number(data.get(key)) and 0 <= data[key] <= time.time() + MAIN_DOWN_MAX_AGE:
+            info[key] = int(data[key])
+    if isinstance(data.get("down"), bool) and in_time(found.st_mtime) and in_time(data.get("checked", found.st_mtime)):
+        info["state"] = "down" if data["down"] else "up"
+    return info
+
+
+def main_down(conf):
+    """True/False from main_down_file; None when it is not set or does not say so clearly and recently."""
+    return {"down": True, "up": False}.get(main_info(conf)["state"])
 
 
 def require_main_down(conf):
@@ -1638,12 +1677,518 @@ def require_main_down(conf):
         raise Refused("Det er ikke sikkert, at hovedserveren er nede (ingen ny besked), så reserven må ikke startes")
 
 
+# ---------------------------------------------------------------- the reserve: is it ready, take over, hand back, test
+
+RESERVE_BUSY = "Reserven er allerede i gang med noget. Vent til det er færdigt."
+MAIN_BACK = {"up": "Hovedserveren svarer igen. Resten er ikke startet. Stop reserven.",
+             "unknown": "Det er ikke længere sikkert, at hovedserveren er nede. Resten er ikke startet."}
+BROKEN = "machine.json kan ikke læses, så det vides ikke, hvad reserven består af. Ret filen."
+STOPPED = ("inactive", "failed", "missing")
+RUN_FIELDS = ("what", "state", "by", "started", "finished", "error")
+
+
+def clean(value, limit=200):
+    """Text from a file somebody else may write: no control characters or half characters, and short."""
+    return "".join(c if c.isprintable() else " " for c in value[:limit * 2])[:limit].strip() if isinstance(value, str) else ""
+
+
+def reserve_rows(conf):
+    """Standby apps and services in one `order` (services first on a tie), then names in "reserve" that are neither."""
+    rows = [((s.get("order", 100), 1, s["id"]), {"id": s["id"], "kind": "app", "name": s["name"], "order": s.get("order", 100), "spec": s})
+            for s in all_specs() if s.get("mode") == "standby"]
+    rows += [((u["order"], 0, u["unit"]), {"id": u["unit"], "kind": "service", "name": u["name"], "order": u["order"]})
+             for u in standby_units(conf["raw"])]
+    known = {row["id"] for _, row in rows}
+    rows += [((100, 2, name), {"id": name, "kind": "service" if UNIT.fullmatch(name) else "app", "name": name, "order": 100, "unknown": True})
+             for name in conf["reserve"] if name not in known]
+    return [{**row, "rule": conf["reserve"].get(row["id"], {})} for _, row in sorted(rows, key=lambda r: r[0])]
+
+
+def item_state(item, items=None):
+    """(state, runs). A service counts as running until it is fully stopped."""
+    if item.get("unknown"):
+        return "missing", False
+    if item["kind"] == "service":
+        show = unit_show(item["id"])
+        state = show.get("ActiveState")
+        if not state:  # no answer is not the same as stopped
+            raise Refused("Tjenestens tilstand kan ikke læses")
+        if state in STOPPED and show.get("LoadState") != "loaded":
+            state = "missing"
+        return state, state not in STOPPED
+    found = (containers() if items is None else items) or []
+    c = next((c for c in found if c["name"] == item["id"] and c["app"] == item["id"]), None)
+    return (c["state"], c["running"]) if c else ("missing", False)
+
+
+def read_copy(path):
+    """The status file a copy script writes. None when it cannot be trusted; its content never ends up in an error text."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as fh:
+        try:
+            body = fh.read(4097) if stat.S_ISREG(os.fstat(fh.fileno()).st_mode) else b""
+            data = json.loads(body) if len(body) <= 4096 else None
+        except (OSError, ValueError, RecursionError):
+            return None
+    if not isinstance(data, dict) or data.get("state") not in ("ok", "skipped", "failed") or \
+            not all(number(data.get(k)) and 0 <= data[k] <= time.time() + 300 for k in ("at", "ok_at")):
+        return None
+    return {"state": data["state"], "at": int(data["at"]), "ok_at": int(data["ok_at"]), "text": clean(data.get("text")),
+            "image": data["image"] if good_image(data.get("image")) else None}
+
+
+def item_problems(conf, item, state, runs, main, test):
+    """(problems, copy, free_gb). block: cannot start; warn: not ready, but may start; note: only for information."""
+    rule, name, found = item["rule"], item["name"], []
+    add = lambda level, code, text: found.append({"level": level, "code": code, "text": text})
+    if rule.get("bad"):
+        add("block", "config", f"Opsætningen af {name} er ikke gyldig. Ret den i machine.json.")
+    if state == "missing":
+        add("block", "missing", f"{name} er ikke sat op på denne maskine.")
+    places = [rule["path"]] if rule.get("path") else []
+    places += [f["host"] for f in (item.get("spec") or {}).get("folders", []) if f.get("host")]
+    free = None
+    for place in places or ([DATA] if item["kind"] == "app" and os.path.isdir(DATA) else []):
+        try:
+            free = min(free_gb(place), free if free is not None else float("inf"))
+        except OSError:
+            add("block", "missing", f"Mappen {place} findes ikke. Er drevet sat til?")
+    copy = read_copy(rule["copy_file"]) if rule.get("copy_file") else None
+    if runs:  # its copy and space no longer decide anything
+        return found, copy, free
+    if rule.get("copy_file") and not copy:
+        add("block", "copy_unreadable", "Kopiens tilstand kan ikke læses.")
+    elif copy:
+        # A copy cannot be renewed while the main server is down, so that time does not count against it.
+        down_for = max(0, time.time() - main["since"]) if main["state"] == "down" and main["since"] else 0
+        age = time.time() - copy["ok_at"]
+        if not copy["ok_at"]:
+            add("block", "no_copy", f"Der er ingen brugbar kopi af {name} endnu.")
+        elif age > rule.get("copy_max_hours", 26) * 3600 + down_for:
+            add("warn", "copy_old", f"Kopien er {int(age // 3600)} timer gammel.")
+        if copy["state"] == "failed":
+            add("warn", "copy_failed", f"Seneste kopi fejlede: {copy['text']}")
+        if copy["image"] and item.get("spec") and copy["image"] != item["spec"]["image"]:
+            add("warn", "version", f"Hovedserveren bruger en anden udgave ({copy['image']}).")
+    if free is not None and free < conf["min_free_gb"]:
+        add("warn", "space", f"Der er kun {int(free)} GB ledig plads.")
+    if test and not test.get("ok"):
+        add("warn", "test_failed", "Seneste prøve fejlede.")
+    elif not test or time.time() - test.get("at", 0) > 180 * 86400:
+        add("note", "not_tested", "Ikke prøvet i over et halvt år." if test else "Aldrig prøvet.")
+    return found, copy, free
+
+
+def answers(address):
+    host, _, port = address.rpartition(":")
+    try:
+        socket.create_connection((host, int(port)), timeout=2).close()
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def guard_item(conf, item, state):
+    """What must hold for every start, also with --uanset: data to start on, and no sister running on the main server."""
+    if conf["broken"]:
+        raise Refused(BROKEN)
+    problems = item_problems(conf, item, state, False, main_info(conf), None)[0]
+    block = next((p["text"] for p in problems if p["level"] == "block"), None)
+    if block:
+        raise Refused(block)
+    unit = item["rule"].get("test_unit")
+    if unit and unit_show(unit).get("ActiveState") not in (None, "inactive", "failed"):
+        raise Refused(f"{item['name']} er ved at blive prøvet. Vent, til prøven er færdig.")
+    if item["rule"].get("main_address") and answers(item["rule"]["main_address"]):
+        raise Refused(f"{item['name']} svarer stadig på hovedserveren. Der må aldrig køre to.")
+
+
+def guard_single(conf, name, start):
+    """One standby app or service, started or restarted on its own. Holds the reserve's lock, so no handback can pass it."""
+    require_main_down(conf)
+    with Lock("_reserve", 1) as lock:
+        if not lock.got or queued(reserve_record()["run"]):
+            raise Refused(RESERVE_BUSY)
+        item = next((i for i in reserve_rows(conf) if i["id"] == name), None)
+        if item:
+            state, runs = item_state(item)
+            if not runs:
+                guard_item(conf, item, state)
+        return start()
+
+
+def reserve_record():
+    data = read_json(os.path.join(STATE, "reserve.json"))
+    run_ = data.get("run")
+    return {"run": run_ if isinstance(run_, dict) and isinstance(run_.get("steps"), list) else None,
+            "testing": data["testing"] if isinstance(data.get("testing"), dict) else None,
+            "tests": {k: v for k, v in data["tests"].items() if isinstance(v, dict) and number(v.get("at"))} if isinstance(data.get("tests"), dict) else {},
+            "history": [h for h in data["history"] if isinstance(h, dict)] if isinstance(data.get("history"), list) else []}
+
+
+def change_record(change):
+    """A run and a test may write at the same time, so read, change and write happen under one lock."""
+    with Lock("_record", 10) as lock:
+        if not lock.got:
+            raise Refused(RESERVE_BUSY)
+        data = reserve_record()
+        change(data)
+        atomic_write(os.path.join(STATE, "reserve.json"), json.dumps(data, ensure_ascii=False) + "\n")
+
+
+def queued(row):
+    """Asked for less than a minute ago, but its systemd unit has not begun yet."""
+    return bool(row) and row.get("state", "running") == "running" and not row.get("begun") and \
+        number(row.get("t")) and time.time() - row["t"] < QUEUE_TIMEOUT
+
+
+def held(name, row):
+    """Is the run or test in `row` alive? It holds its lock; before it has begun, it gets a minute to do so."""
+    if queued(row):
+        return True
+    with Lock(name, 0) as lock:
+        return not lock.got
+
+
+def run_active(record):
+    return bool(record["run"]) and record["run"].get("state") == "running" and held("_reserve", record["run"])
+
+
+def new_run(conf, what, begun):
+    steps = [(i["id"], i["name"]) for i in reserve_rows(conf)]
+    steps = [("main", "Hovedserveren er nede"), *steps] if what == "takeover" else \
+        [*steps[::-1], ("clear", "Reserven er helt stoppet"), ("main", "Hovedserveren svarer")]
+    return {"what": what, "state": "running", "by": "web" if through_sudo() else "root", "started": int(time.time()), "finished": None,
+            "error": None, "unit": f"kiosk-warden-reserve-{what}", "steps": [{"id": i, "name": n, "state": "waiting", "text": ""} for i, n in steps],
+            "t": time.time(), "begun": begun, "pid": os.getpid() if begun else None}
+
+
+def put_run(row):
+    def change(data):
+        old = data["run"]
+        if old and old.get("state") == "running" and old.get("t") != row["t"]:
+            data["history"].insert(0, {**{k: old.get(k) for k in RUN_FIELDS}, "state": "interrupted"})
+        if row["state"] != "running":
+            data["history"].insert(0, {k: row[k] for k in RUN_FIELDS})
+        data.update(run=row, history=data["history"][:20])
+    change_record(change)
+
+
+class Run:
+    """The run the page follows: every change of a step is written at once."""
+
+    def __init__(self, conf, what):
+        asked = reserve_record()["run"]
+        self.row = new_run(conf, what, True)
+        if asked and asked.get("state") == "running" and not asked.get("begun") and asked.get("what") == what:
+            self.row.update(by=asked["by"], started=asked["started"], t=asked["t"])
+        self.save()
+
+    def save(self):
+        try:
+            put_run(self.row)
+        except OSError:  # a full disk must not keep the reserve from starting, and least of all from stopping
+            pass
+
+    def step(self, name, state, text=""):
+        next(s for s in self.row["steps"] if s["id"] == name).update(state=state, text=text)
+        self.save()
+
+    def end(self, error=None):
+        self.row.update(state="failed" if error else "ok", finished=int(time.time()), error=error)
+        self.save()
+
+
+def start_item(conf, item):
+    """Starts one thing and waits until it works. Returns seconds, or None when it already ran."""
+    state, runs = item_state(item)
+    if state == "deactivating":
+        raise Refused(f"{item['name']} er ved at lukke ned. Vent lidt, og prøv igen.")
+    if runs:
+        return None
+    guard_item(conf, item, state)
+    began, rule, name = time.monotonic(), item["rule"], item["name"]
+    address = rule.get("ready_address")
+    restarts = None
+    limit = rule.get("ready_seconds", ANSWER_SECONDS if address else VERIFY_SECONDS)
+    if item["kind"] == "app":
+        app_simple(conf, "start", item["id"], checked=True)
+    else:
+        systemctl("start", item["id"], timeout=max(100, limit))
+        show = unit_show(item["id"])
+        restarts = show.get("NRestarts")
+        if show.get("Type") == "oneshot" and not address:
+            return int(time.monotonic() - began)
+    until = time.monotonic() + limit
+    while True:
+        if item["kind"] == "app":
+            c = ours(item["id"], need_containers())
+            alive = bool(c) and c["running"] and not c["restarts"] and c["health"] != "unhealthy"
+        else:
+            show = unit_show(item["id"])
+            # systemd starting it again and again also looks active most of the time
+            alive = show.get("ActiveState") in ("active", "activating", "reloading") and (address or show.get("NRestarts") == restarts)
+        if not alive:
+            raise Refused(f"{name} startede, men stoppede igen. Se loggen.")
+        if address and answers(address):
+            break
+        if time.monotonic() >= until:
+            if address:
+                raise Refused(f"{name} startede, men svarer ikke efter {limit} sekunder.")
+            break
+        time.sleep(POLL)
+    return int(time.monotonic() - began)
+
+
+def stop_item(conf, item):
+    state, runs = item_state(item)
+    if state == "missing" and not any(j.get("app") == item["id"] and j.get("state") in ("queued", "running") for j in all_jobs()):
+        return  # but in the middle of an update the container is only gone for a moment
+    try:
+        if item["kind"] == "app":
+            app_simple(conf, "stop", item["id"])
+        else:
+            systemctl("stop", item["id"], "--no-block")
+            until = time.monotonic() + STOP_SECONDS
+            while item_state(item)[1]:
+                if time.monotonic() >= until:
+                    raise Refused("Den lukker ikke ned")
+                time.sleep(POLL)
+    except Refused as exc:
+        raise Refused(f"{item['name']} kunne ikke stoppes. Hovedserveren må ikke starte sin egen endnu. ({exc})") from None
+
+
+def reserve_run(conf, what, force=False, background=False):
+    """The one way standby things start and stop together. {"done": [ids], "failed": [{id, error}], "skipped": [ids]}"""
+    with Lock("_reserve", 5) as lock:
+        if not lock.got:
+            raise Refused(RESERVE_BUSY)
+        asked = reserve_record()["run"]
+        if background and what == "takeover" and not (queued(asked) and asked.get("what") == what):
+            raise Refused("Overtagelsen er ikke bestilt eller blev afbrudt.")  # a handback came before this unit began
+        row = Run(conf, what)
+        try:
+            return (take_over if what == "takeover" else hand_back)(conf, row, force)
+        except Refused as exc:
+            row.end(str(exc))
+            raise
+        except Exception:
+            row.end("Uventet fejl. Se, hvad der kører, og prøv igen.")
+            raise
+
+
+def take_over(conf, row, force):
+    """Every thing gets its try, because half a reserve is better than none. Only the main server coming back stops the row."""
+    items, done, failed = reserve_rows(conf), [], []
+    if not force:
+        try:
+            require_main_down(conf)
+        except Refused as exc:
+            row.step("main", "failed", str(exc))
+            raise
+    row.step("main", "ok", "Ikke undersøgt (--uanset)" if force else "Intet signal er sat op" if not conf["main_down_file"] else "")
+    for unit in {i["rule"]["test_unit"] for i in items if i["rule"].get("test_unit")}:
+        if unit_show(unit).get("ActiveState") not in (None, "inactive", "failed"):
+            run(["systemctl", "stop", unit], timeout=100)
+    back = None
+    for item in items:
+        back = None if force else MAIN_BACK.get(main_info(conf)["state"])
+        if back:
+            break
+        row.step(item["id"], "running", "Venter på, at den virker")
+        try:
+            seconds = start_item(conf, item)
+            if seconds is not None:
+                note_test(item["id"], True, seconds, "takeover")
+            row.step(item["id"], "ok", "Kørte allerede" if seconds is None else f"Virker efter {seconds} sekunder")
+            done.append(item["id"])
+        except Refused as exc:
+            row.step(item["id"], "failed", str(exc))
+            failed.append({"id": item["id"], "error": str(exc)})
+    tried = {*done, *(f["id"] for f in failed)}
+    if back or failed:
+        row.end(f"{len(done)} af {len(items)} kører. {back or failed[0]['error']}")
+    else:
+        row.end()
+    return {"done": done, "failed": failed, "skipped": [i["id"] for i in items if i["id"] not in tried]}
+
+
+def hand_back(conf, row, _force):
+    """Stops everything in reverse, also after a failure. "clear" only turns green when nothing at all runs any more."""
+    items, done, failed = reserve_rows(conf)[::-1], [], []
+    for item in items:
+        row.step(item["id"], "running", "Lukker pænt ned")
+        try:
+            stop_item(conf, item)
+            row.step(item["id"], "ok", "Stoppet")
+            done.append(item["id"])
+        except Refused as exc:
+            row.step(item["id"], "failed", str(exc))
+            failed.append({"id": item["id"], "error": str(exc)})
+    for item in items:
+        if item["id"] in done:
+            try:
+                error = f"{item['name']} kører igen. Hovedserveren må ikke starte sin egen endnu." if item_state(item)[1] else None
+            except Refused as exc:
+                error = str(exc)
+            if error:
+                done.remove(item["id"])
+                failed.append({"id": item["id"], "error": error})
+                row.step(item["id"], "failed", error)
+    if conf["broken"]:  # there may be services nobody here knows about
+        failed.append({"id": "machine.json", "error": BROKEN})
+    if failed:
+        row.step("clear", "failed", "Noget kører stadig")
+        row.end(failed[0]["error"])
+    else:
+        row.step("clear", "ok")
+        up = main_info(conf)["state"] == "up"
+        row.step("main", "ok" if up else "waiting", "" if up else "Hovedserveren må startes nu")
+        row.end()
+    return {"done": done, "failed": failed, "skipped": []}
+
+
+def cancel_takeover(conf):
+    record = reserve_record()
+    if run_active(record) and record["run"]["what"] == "takeover":
+        # What it already started lives in its own units and containers; the handback stops that.
+        run(["systemctl", "stop", record["run"]["unit"] + ".service"], timeout=60)
+        record = reserve_record()
+        pid = (record["run"] or {}).get("pid")
+        # "apps standby start" runs outside that unit
+        if run_active(record) and type(pid) is int and "standby\0start" in read_text(f"/proc/{pid}/cmdline"):
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
+
+def reserve_background(conf, what, item=None):
+    """Starts a run or a test in its own systemd unit; the fixed unit name also keeps it to one at a time."""
+    code, out = run(["systemd-run", "--quiet", "--collect", f"--unit=kiosk-warden-reserve-{what}", HELPER, "reserve", "run", what,
+                     *([item] if item else [])], timeout=30)
+    return None if not code else "Det kunne ikke startes: " + last_line(out, "systemd-run fejlede")
+
+
+def reserve_start(conf, what):
+    if not reserve_rows(conf):
+        raise Refused("Der er ikke sat nogen reserve op.")
+    before = reserve_record()
+    if what == "takeover":
+        require_main_down(conf)
+    if run_active(before) and before["run"]["what"] in (what, "giveback"):
+        raise Refused(RESERVE_BUSY)
+    if what == "giveback":
+        cancel_takeover(conf)
+    with Lock("_reserve", 5) as lock:
+        # Somebody else was faster: also when their run is already over.
+        if not lock.got or (reserve_record()["run"] or {}).get("t") != (before["run"] or {}).get("t"):
+            raise Refused(RESERVE_BUSY)
+        row = new_run(conf, what, False)
+        try:
+            put_run(row)
+        except OSError:
+            if what == "takeover":
+                raise
+    error = reserve_background(conf, what)
+    if error:
+        put_run({**row, "state": "failed", "finished": int(time.time()), "error": error})
+        raise Refused(error)
+    return {"started": True}
+
+
+def note_test(name, ok, seconds, source):
+    try:
+        change_record(lambda data: data["tests"].update({name: {"ok": ok, "at": int(time.time()), "seconds": seconds, "source": source}}))
+    except OSError:
+        pass
+
+
+def test_item(conf, name):
+    item = next((i for i in reserve_rows(conf) if i["id"] == name), None)
+    unit = (item or {"rule": {}})["rule"].get("test_unit")
+    if not unit:
+        raise Refused(f"{item['name'] if item else name} kan ikke prøves herfra.")
+    if unit_show(unit).get("Type") != "oneshot":
+        raise Refused("Prøven er ikke sat rigtigt op (tjenesten skal findes og være af typen oneshot).")
+    if item_state(item)[1]:
+        raise Refused(f"{item['name']} kører. Den kan først prøves, når den er stoppet.")
+    if run_active(reserve_record()):
+        raise Refused(RESERVE_BUSY)
+    return unit
+
+
+def test_start(conf, name):
+    test_item(conf, name)
+    now_testing = reserve_record()["testing"]
+    if now_testing and held("_test", now_testing):
+        raise Refused("Der er allerede en prøve i gang.")
+    change_record(lambda data: data.update(testing={"id": name, "t": time.time(), "begun": False}))
+    error = reserve_background(conf, "test", name)
+    if error:
+        change_record(lambda data: data.update(testing=None))
+        raise Refused(error)
+    return {"started": True}
+
+
+def test_run(conf, name):
+    with Lock("_test", 5) as lock:
+        if not lock.got:
+            raise Refused("Der er allerede en prøve i gang.")
+        try:
+            unit = test_item(conf, name)
+            change_record(lambda data: data.update(testing={"id": name, "t": time.time(), "begun": True}))
+            began = time.monotonic()
+            code, _ = run(["systemctl", "restart", unit], timeout=TEST_SECONDS)
+            if code == 124:
+                run(["systemctl", "stop", unit])
+            seconds = int(time.monotonic() - began)
+            if code and run_active(reserve_record()):
+                return {"cancelled": True}  # a takeover stopped it; that says nothing about the reserve
+            note_test(name, not code, seconds, "test")
+        finally:
+            change_record(lambda data: data.update(testing=None))
+    return {"passed": not code, "seconds": seconds}
+
+
+def reserve_status(conf, items=None):
+    record, main, rows = reserve_record(), main_info(conf), []
+    if items is None:
+        items = containers() or []
+    for item in reserve_rows(conf):
+        try:
+            state, runs = item_state(item, items)
+        except Refused:
+            state, runs = "missing", False
+        test = record["tests"].get(item["id"])
+        problems, copy, free = item_problems(conf, item, state, runs, main, test)
+        rows.append({**{k: item[k] for k in ("id", "kind", "name", "order")}, "running": runs, "state": state,
+                     "ready": all(p["level"] == "note" for p in problems), "copy": copy, "free_gb": round(free, 1) if free is not None else None,
+                     "can_test": bool(item["rule"].get("test_unit")), "test": test, "problems": problems})
+    if record["run"] and record["run"].get("state") == "running" and not run_active(record):
+        # It may have ended since the record was read. The end is written before the lock is let go, so read once more.
+        record = reserve_record()
+    row, testing = record["run"], record["testing"]
+    if row:
+        if row.get("state") == "running" and not run_active(record):
+            row.update(state="interrupted", error="Overtagelsen blev afbrudt. Se, hvad der kører, og prøv igen." if row.get("what") == "takeover"
+                       else "Tilbageleveringen blev afbrudt. Se, hvad der kører, og prøv igen.")
+        row = {k: row.get(k) for k in (*RUN_FIELDS, "unit", "steps")}
+    return {"configured": bool(rows), "ready": all(r["ready"] for r in rows) if rows else None,
+            "danger": main["state"] == "up" and any(r["running"] for r in rows), "main": main, "items": rows, "run": row,
+            "testing": testing.get("id") if testing and held("_test", testing) else None, "history": record["history"][:20]}
+
+
 def log(conf, kind, name):
     if kind == "docker" and CONTAINER.fullmatch(name) and not is_locked(conf, name) and \
             any(c["name"] == name for c in need_containers()):
         out = run(["docker", "logs", "--tail", str(LOG_LINES), name])[1]
     elif kind == "service" and (name in {u for u, _, _ in configured(conf["raw"], "services")} or
-                                name in {u["unit"] for u in standby_units(conf["raw"])}):
+                                name in {u["unit"] for u in standby_units(conf["raw"])} or
+                                name in {r["test_unit"] for r in conf["reserve"].values() if r.get("test_unit")}):
         out = run(["journalctl", "-u", name, "-n", str(LOG_LINES), "--no-pager", "-o", "short-iso"])[1]
     elif kind == "job" and JOB_ID.fullmatch(name) and os.path.isfile(job_file(name, ".log")):
         with open(job_file(name, ".log"), encoding="utf-8", errors="replace") as fh:
@@ -1698,7 +2243,7 @@ def listing(conf):
         settle_all(conf)
         items = containers() or []
         docker_info["items"] = sorted(({**{k: c[k] for k in ("name", "image", "state", "running", "started", "exit_code", "autostart", "web_port", "web_https",
-                                                             "folders")},
+                                                             "folders", "health", "restarts")},
                                         "ports": sorted({p for p, _ in c["ports"]}), "app": c["app"],
                                         "locked": is_locked(conf, c["name"])} for c in items), key=lambda i: i["name"].lower())
     jobs = all_jobs() if os.path.isdir(os.path.join(STATE, "jobs")) else []
@@ -1715,7 +2260,7 @@ def listing(conf):
     return {"version": HELPER_VERSION, "docker": docker_info, "apps": apps, "services": services(conf), "standby": standby(),
             "user_services": [{"unit": u, "name": n, "stop": s} for u, n, s in configured(conf["raw"], "user_services")],
             "standby_services": standby_services(conf),
-            "main_down": main_down(conf), "jobs": [{k: j.get(k) for k in ("id", "app", "what", "state", "step", "started", "finished", "error")}
+            "reserve": reserve_status(conf, items or []), "main_down": main_down(conf), "jobs": [{k: j.get(k) for k in ("id", "app", "what", "state", "step", "started", "finished", "error")}
                                                    for j in jobs[:20]],
             "disk": {"total": disk.total, "free": disk.free, "min_free": int(conf["min_free_gb"] * 1e9)},
             "removed": removed_list(), "allow_custom": conf["allow_custom"]}
@@ -1835,6 +2380,15 @@ def answer(args):
         if not reply or not reply["ok"]:
             raise Refused("Reserven svarer ikke")
         return {}
+    if args == ["reserve", "status"]:
+        return reserve_status(conf)
+    if n == 2 and args[0] == "reserve" and args[1] in ("takeover", "giveback"):
+        return reserve_start(conf, args[1])
+    if n == 3 and args[:2] == ["reserve", "run"] and args[2] in ("takeover", "giveback"):
+        return reserve_run(conf, args[2], background=True)
+    if (n == 3 and args[:2] == ["reserve", "test"] or n == 4 and args[:3] == ["reserve", "run", "test"]) and \
+            (APP_ID.fullmatch(args[-1]) or UNIT.fullmatch(args[-1])):
+        return test_start(conf, args[2]) if n == 3 else test_run(conf, args[3])
     if n == 2 and args[0] == "job":
         return run_job(conf, args[1])
     if n == 2 and args[0] == "update":

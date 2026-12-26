@@ -18,7 +18,6 @@ SPEC = importlib.util.spec_from_file_location("warden_server_machine", ROOT / "w
 SERVER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(SERVER)
 MACHINE = SERVER.machine
-UI = SERVER.ui_machine
 import fake_machine  # noqa: E402
 
 
@@ -78,6 +77,7 @@ class HelperAndOverviewTest(FakeMachine):
         MACHINE.HELPER = str(pathlib.Path(self.tmp.name) / "nope")
         reply = MACHINE.overview()
         self.assertEqual((reply["ok"], reply["reason"], reply["setup"]), (False, "missing", "sudo ~/kiosk/setup-machine.sh"))
+        self.assertIn("kiosk-chrome.service", [s["unit"] for s in reply["user_services"]])  # those need no root helper
 
     def old_helper(self, **refuse):
         self.state["list"]["version"] = 1
@@ -130,7 +130,8 @@ class HelperAndOverviewTest(FakeMachine):
     def test_helper_refusal_and_garbage_become_plain_errors(self):
         self.state["refuse"] = {"list": "Docker svarer ikke"}
         self.write_state()
-        self.assertEqual(MACHINE.overview(), {"ok": False, "error": "Docker svarer ikke"})
+        reply = MACHINE.overview()
+        self.assertEqual((reply["ok"], reply["error"]), (False, "Docker svarer ikke"))
         MACHINE.HELPER = "/bin/echo"
         MACHINE.SUDO = []
         self.assertFalse(MACHINE.helper(["list"])["ok"])
@@ -231,11 +232,12 @@ class WebTest(FakeMachine):
         return reply.status, data
 
     def test_page_menu_and_json(self):
-        status, page = self.request("GET", "/server")
-        self.assertEqual(status, 200)
-        self.assertIn('id="srv"', page)
-        self.assertIn('data-tabs="server"', page)
-        self.assertIn('href="/server"', page)
+        for path, mark in (("/apps", 'id="apRows"'), ("/reserve", 'id="rsVerdict"'), ("/machine", 'id="srv-services"')):
+            status, page = self.request("GET", path)
+            self.assertEqual(status, 200)
+            self.assertIn(mark, page)
+            self.assertIn(f'href="{path}"', page)
+        self.assertEqual(self.request("GET", "/server")[0], 303)  # the old address moved to /apps
         status, data = self.request("GET", "/api/server")
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(data)["apps"][0]["id"], "mosquitto")
@@ -253,36 +255,48 @@ class WebTest(FakeMachine):
     def test_english_page(self):
         self.conf["UI_LANGUAGE"] = "en"
         SERVER.write_conf(self.conf)
-        page = self.request("GET", "/server")[1]
-        self.assertIn("Apps, services and storage on this machine.", page)
-        self.assertIn("</svg>Services</button>", page)
+        page = self.request("GET", "/apps")[1]
+        self.assertIn("Fetching apps…", page)
         self.assertIn('<html lang="en">', page)
+        self.assertIn("Restart machine", self.request("GET", "/machine")[1])
 
 
 class AssetsTest(unittest.TestCase):
-    def test_nav_has_the_server_page(self):
-        self.assertIn("/server", [item[0] for item in SERVER._nav_items()])
-        self.assertIn(UI.JS, SERVER.APP_JS)
-        self.assertIn(UI.CSS, SERVER.APP_CSS)
+    def test_nav_has_the_server_pages(self):
+        paths = [page["path"] for page in SERVER.ui_shell.PAGES]
+        for path in ("/apps", "/reserve", "/machine"):
+            self.assertIn(path, paths)
 
     def test_machine_text_is_never_html(self):
-        self.assertEqual(UI.JS.count("innerHTML"), 1, "only the fixed icon shapes may use innerHTML")
-        self.assertIn("s.innerHTML = ICONS[name]", UI.JS)
-        for risky in ("insertAdjacentHTML", "outerHTML", "document.write", "eval(", "new Function"):
-            self.assertNotIn(risky, UI.JS)
+        for path, (_, body) in SERVER.STATIC_ASSETS.items():
+            if not path.endswith(".js"):
+                continue
+            code = body.decode()
+            for line in re.findall(r".*innerHTML.*", code):
+                # Only the fixed icon shapes and the server-made (escaped) charts are HTML.
+                self.assertRegex(line, r"BUILD\.icons\[name\]|^\s*unsync\(\); body\.innerHTML = text;", f"{path}: {line.strip()[:120]}")
+            self.assertEqual(re.findall(r"insertAdjacentHTML\('\w+', (?!'<svg [^']*'\))", code), [], path)  # fixed shapes only
+            for risky in ("outerHTML=", "outerHTML =", "document.write", "eval(", "new Function"):
+                self.assertNotIn(risky, code, path)
 
-    def test_every_danish_text_has_english(self):
-        code = re.sub(r"var DICT = .*\n", "", UI.JS)
-        literals = set(re.findall(r"'((?:[^'\\\n]|\\.)*)'", code))
-        called = set(re.findall(r"\bt\('((?:[^'\\]|\\.)*)'", UI.JS))
-        danish = {s for s in literals if re.search(r"[æøåÆØÅ]", s) and not s.startswith("/")}
-        missing = sorted(s for s in danish | called if s not in UI.EN)
-        self.assertEqual(missing, [])
 
-    def test_icons_used_by_the_page_exist(self):
-        used = set(re.findall(r"ico\('([a-z-]+)'\)", UI.JS)) | set(re.findall(r"\), '([a-z][a-z-]+)', (?:function|openAdd|refresh|load)", UI.JS))
-        self.assertEqual(sorted(used - set(UI.JS_ICONS)), [])
-        self.assertTrue(all(SERVER.ui_assets.ICONS.get(name) for name in UI.JS_ICONS))
+class AppsPageTest(unittest.TestCase):
+    JS = SERVER.ui_shell.page_apps.JS
+    EN = SERVER.ui_shell.page_apps.EN
+
+    def test_machine_text_is_never_html(self):
+        for risky in ("innerHTML", "insertAdjacentHTML", "outerHTML=", "outerHTML =", "document.write", "eval(", "new Function"):
+            self.assertNotIn(risky, self.JS)
+
+    def test_every_word_the_page_can_show_has_english(self):
+        # also the words that reach t() through a variable: state words, filter names and modes
+        literals = set(re.findall(r"'((?:[^'\\\n]|\\.)*)'", self.JS))
+        words = {s for s in literals if re.search(r"[æøåÆØÅ]", s) and " " in s and not s.startswith(("/", "["))}
+        words |= set(re.findall(r"\bt\('((?:[^'\\]|\\.)*)'", self.JS))
+        words |= set(re.findall(r"\['(?:ok|warn|bad|off|unk|act)','([^']+)'\]", self.JS))
+        words |= set(re.findall(r"\['(?:all|run|stop|reserve|always|manual|standby)','([^']+)'", self.JS))
+        known = {**SERVER.ui_shell.ui_base.EN, **self.EN}
+        self.assertEqual(sorted(words - set(known)), [])
 
 
 if __name__ == "__main__":

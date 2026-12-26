@@ -122,7 +122,7 @@ class HttpTests(FilesMixin, unittest.TestCase):
     def test_username_with_letters_outside_ascii_gets_a_normal_answer(self):
         status, page, _ = self.call("POST", "/login", form={"username": "Søren", "password": "wrong"})
         self.assertEqual(status, 401)
-        self.assertIn("Forkert brugernavn eller password.", page)
+        self.assertIn("Forkert brugernavn eller adgangskode.", page)
 
     def test_body_that_is_not_utf8_gets_a_normal_answer(self):
         status, _, _ = self.call("POST", "/login", raw=b"username=\xff&password=x")
@@ -133,7 +133,7 @@ class HttpTests(FilesMixin, unittest.TestCase):
         before = SERVER.read_conf()["WEBUI_PASSWORD_HASH"]
         status, page, _ = self.post("/change-password", {"username": "admin", "password": "new-password-1", "password2": "new-password-1"})
         self.assertEqual(status, 200)
-        self.assertIn("Det nuværende password er forkert.", page)
+        self.assertIn("Den nuværende adgangskode er forkert.", page)
         self.assertEqual(SERVER.read_conf()["WEBUI_PASSWORD_HASH"], before)
         status, _, _ = self.post("/change-password", {"username": "admin", "current_password": PASSWORD, "password": "new-password-1", "password2": "new-password-1"})
         self.assertEqual(status, 303)
@@ -142,7 +142,7 @@ class HttpTests(FilesMixin, unittest.TestCase):
     def test_bad_new_username_gets_its_own_message(self):
         _, page, _ = self.post("/change-password", {"username": "Sø ren", "current_password": PASSWORD, "password": "new-password-1", "password2": "new-password-1"})
         self.assertIn("Brugernavn skal være 3–40 tegn", page)
-        self.assertNotIn("Password skal være mindst 8 tegn", page)
+        self.assertNotIn("Adgangskoden skal være mindst 8 tegn", page)
 
     # Saved secrets and new addresses
     def test_new_ha_address_drops_the_saved_token(self):
@@ -305,6 +305,37 @@ class UpdatesPageTests(FilesMixin, unittest.TestCase):
         page = SERVER.render_updates(SERVER.read_conf())
         self.assertEqual(calls, [])
         self.assertIn("Kunne ikke tjekke for opdateringer: ingen forbindelse", page)
+
+
+class SettingsPageTests(FilesMixin, unittest.TestCase):
+    def test_every_form_error_points_at_a_field(self):
+        self.use_temp_kiosk(UI_LANGUAGE="da")
+        field = SERVER.page_settings.error_field
+        base = {"KIOSK_ID": ["a"], "BASE_TOPIC": ["a/b"], "KIOSK_WEBUI_PORT": [str(SERVER.BIND_PORT)]}
+        for name, value in [("KIOSK_ID", "A b"), ("BASE_TOPIC", "a//b"), ("KIOSK_WEBUI_PORT", "1"), ("KIOSK_VNC_PORT", "1"),
+                            ("KIOSK_NOVNC_PORT", "1"), ("KIOSK_SCREEN_BACKEND", "x"), ("KIOSK_BRIGHTNESS_MIN", "0")]:
+            self.assertEqual(field(SERVER.validate_settings(dict(base, **{name: [value]}))), name)
+
+    def test_unknown_latest_version_is_not_called_up_to_date(self):
+        self.use_temp_kiosk(UI_LANGUAGE="da")
+        saved = dict(SERVER._update_cache)
+        self.addCleanup(SERVER._update_cache.update, saved)
+        SERVER._update_cache.update(latest=None, error=None)
+        page = SERVER.render_updates(SERVER.read_conf())
+        self.assertIn("Det vides ikke, om der er nyt", page)
+        self.assertNotIn("Opdateret</span>", page)
+
+    def test_offline_page_keeps_both_languages(self):
+        page = SERVER.localize_html(SERVER.render_offline(), "en")
+        for text in ("Dashboardet svarer ikke", "Kiosk Warden kører stadig. Dashboardet vises igen af sig selv, når det svarer. "
+                     "Se efter netværket. Se efter serveren bag dashboardet.", "The dashboard is not answering"):
+            self.assertIn(text, page)
+
+    def test_login_keeps_the_typed_username_after_an_error(self):
+        self.use_temp_kiosk(UI_LANGUAGE="da")
+        page = SERVER.render_login(SERVER.read_conf(), "/", "Forkert", "anna", False)
+        self.assertIn('name="username" value="anna"', page)
+        self.assertNotIn('value="true" checked', page)
 
 
 class TranslationTests(unittest.TestCase):

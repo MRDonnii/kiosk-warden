@@ -4,7 +4,6 @@ Everything that needs root goes through the root helper (scripts/machine-root.py
 the shape of what the browser sends and passes it on; the helper decides what is allowed. The kiosk user's own services are
 handled here directly with systemctl --user, and only units listed in the root-owned machine.json.
 """
-import html
 import json
 import os
 import re
@@ -12,7 +11,6 @@ import subprocess
 import threading
 import time
 
-from ui_assets import icon
 
 # Settable, so tests can use a fake helper without sudo.
 HELPER = "/usr/local/sbin/kiosk-warden-machine"
@@ -20,7 +18,7 @@ SUDO = ["sudo", "-n"]
 CONFIG = "/etc/kiosk-warden/machine.json"
 SYSTEMCTL_USER = ["systemctl", "--user"]
 JOURNALCTL_USER = ["journalctl", "--user"]
-HELPER_VERSION = 7
+HELPER_VERSION = 8
 VERSION_FILE = os.path.expanduser("~/kiosk/version")
 UPDATE_WAIT = 15  # seconds between tries; the version file is the last thing an update writes
 RETRY_AFTER = 600
@@ -164,12 +162,20 @@ def _gb(value):
     return value if value > 100_000 else value * 1e9
 
 
+def _own_services(web):
+    """The kiosk user's services with their web ports; they can be run without the root helper."""
+    rows = user_services()
+    for row in rows:
+        row["web_port"] = web.get(row["unit"])
+    return rows
+
+
 def overview():
     reply = helper(["list"], timeout=30)
     if reply.get("missing"):
-        return {"ok": False, "setup": SETUP_COMMAND, "reason": "missing"}
+        return {"ok": False, "setup": SETUP_COMMAND, "reason": "missing", "user_services": _own_services(web_ports())}
     if not reply.get("ok"):
-        return _fail(reply.get("error") or "Maskinen svarer ikke lige nu.")
+        return _fail(reply.get("error") or "Maskinen svarer ikke lige nu.", user_services=_own_services(web_ports()))
     try:
         version = int(reply.get("version") or 0)
     except (TypeError, ValueError):
@@ -177,13 +183,13 @@ def overview():
     if version < HELPER_VERSION:
         if update_helper():
             return {"ok": False, "updating": True, "error": "Serverdelen opdaterer sig selv."}
-        return {"ok": False, "setup": SETUP_COMMAND, "reason": "old"}
+        return {"ok": False, "setup": SETUP_COMMAND, "reason": "old", "user_services": _own_services(web_ports())}
     disk = reply.get("disk") if isinstance(reply.get("disk"), dict) else {}
     reply["disk"] = {key: _gb(disk.get(key)) for key in ("total", "free")}
     reply["disk"]["min_free"] = _gb(disk.get("min_free", 5))
-    reply["user_services"] = user_services()
     web = web_ports()
-    for row in [*(reply.get("services") or []), *reply["user_services"]]:
+    reply["user_services"] = _own_services(web)
+    for row in reply.get("services") or []:
         row["web_port"] = web.get(row.get("unit"))
     reply["setup"] = SETUP_COMMAND
     return reply
@@ -203,6 +209,8 @@ def api_get(path, query):
 
     if path == "/api/server":
         return overview(), 200
+    if path == "/api/server/reserve":
+        return helper(["reserve", "status"]), 200
     if path == "/api/server/stats":
         return helper(["stats"]), 200
     if path == "/api/server/hardware":
@@ -258,6 +266,10 @@ def api_action(raw):
         return _user_action(verb, name), 200
     if do == "standby" and verb in ("overtag", "tilbage"):
         return helper(["standby", verb], timeout=30), 200
+    if do == "reserve" and verb in ("takeover", "giveback"):
+        return helper(["reserve", verb], timeout=60), 200
+    if do == "reserve" and verb == "test" and (UNIT.fullmatch(name) or APP_ID.fullmatch(name)):
+        return helper(["reserve", "test", name], timeout=60), 200
     if do == "data" and verb == "delete" and FILE.fullmatch(name):
         return helper(["data", "delete", name], timeout=120), 200
     if do == "data" and verb == "restore" and FILE.fullmatch(name) and APP_ID.fullmatch(str(req.get("app") or "")):
@@ -281,16 +293,3 @@ def api_action(raw):
     if needs_spec and not isinstance(spec, dict):
         return _fail("Appens oplysninger mangler."), 400
     return helper(args, spec if needs_spec else None, timeout=30 if verb in JOB_VERBS else 180), 200
-
-
-def render_body(conf):
-    """The page frame; machine.js fills it in from /api/server (all machine text is set with textContent)."""
-    tabs = [("srv-apps", "Docker", "apps", ""), ("srv-services", "Tjenester", "settings", ""),
-            ("srv-reserve", "Reserve", "shield-check", " hidden"), ("srv-machine", "Maskine", "server", "")]
-    bar = "".join(f'<button type="button" role="tab" id="{tid}-btn" aria-controls="{tid}" aria-selected="false"{hide}>{icon(ico)}{label}</button>'
-                  for tid, label, ico, hide in tabs)
-    panels = "".join(f'<section class="tab-panel" id="{tid}" role="tabpanel" aria-labelledby="{tid}-btn" hidden></section>' for tid, *_ in tabs)
-    return (f'<div id="srv" class="srv" data-setup="{html.escape(SETUP_COMMAND)}">'
-            '<section id="srv-top" class="srv-top" aria-live="polite"><div class="paper srv-wait">Henter oplysninger fra maskinen…</div></section>'
-            f'<div class="tabs" role="tablist" data-tabs="server" hidden>{bar}</div>{panels}'
-            '<noscript><p class="status">Siden kræver JavaScript.</p></noscript></div>')

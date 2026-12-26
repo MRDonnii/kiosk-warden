@@ -8,19 +8,24 @@ def caps():
     except (OSError, ValueError): return {}
 def run(*args): return subprocess.run(args, capture_output=True, text=True, timeout=10)
 def read_num(path): return float(pathlib.Path(path).read_text().strip())
+def remember(value):
+    # DDC is too slow to read for every "mqtt-control.sh state", so the last known value is kept.
+    try: (KIOSK/"brightness").write_text(f"{value}\n")
+    except OSError: pass
+    return value
 def brightness_get(c):
     d=c.get("display", {}); backend=d.get("brightness_backend")
     if backend=="sysfs":
         path=pathlib.Path(d["brightness_path"]); maximum=read_num(path.parent/"max_brightness"); return round(read_num(path)*100/maximum)
     if backend=="ddc":
         out=run("ddcutil","getvcp","10","--brief").stdout
-        parts=[int(x) for x in out.split() if x.isdigit()]; return round(parts[-2]*100/parts[-1]) if len(parts)>=2 else None
+        parts=[int(x) for x in out.split() if x.isdigit()]; return remember(round(parts[-2]*100/parts[-1])) if len(parts)>=2 else None
 def brightness_set(c, value):
     value=max(1,min(100,int(value))); d=c.get("display", {}); backend=d.get("brightness_backend")
     if backend=="sysfs":
         path=pathlib.Path(d["brightness_path"]); maximum=read_num(path.parent/"max_brightness"); path.write_text(str(round(maximum*value/100))+"\n"); return value
     if backend=="ddc":
-        result=run("ddcutil","setvcp","10",str(value)); return value if result.returncode==0 else None
+        result=run("ddcutil","setvcp","10",str(value)); return remember(value) if result.returncode==0 else None
 def microphone_get(c):
     if not c.get("audio",{}).get("microphone"): return None
     out=run("pactl","get-source-volume","@DEFAULT_SOURCE@").stdout

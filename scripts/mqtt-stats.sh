@@ -78,6 +78,42 @@ check_system_updates() {
   "$HOME/kiosk/codex-update.sh" publish >/dev/null 2>&1 || true
 }
 
+# One sensor that tells when the reserve needs attention, so Home Assistant can pass it on before the reserve is needed.
+# It only exists on machines with a reserve (the marker file). No clear answer is "unknown" there, never "all is well".
+MACHINE_HELPER="${MACHINE_HELPER:-/usr/local/sbin/kiosk-warden-machine}"
+RESERVE_MARK="$HOME/kiosk/reserve_sensor"
+RESERVE_INTERVAL=600
+last_reserve_check=0
+
+check_reserve() {
+  local now reply configured state
+  now="$(date +%s)"
+  (( now - last_reserve_check < RESERVE_INTERVAL )) && return 0
+  last_reserve_check="$now"
+  [[ -x "$MACHINE_HELPER" || -e "$RESERVE_MARK" ]] || return 0
+  reply="$(timeout 60 sudo -n "$MACHINE_HELPER" reserve status 2>/dev/null || true)"
+  configured="$(jq -r 'if .ok == true then .configured else "unknown" end' <<<"$reply" 2>/dev/null || true)"
+  case "$configured" in
+    true)
+      if [[ ! -e "$RESERVE_MARK" ]]; then
+        touch "$RESERVE_MARK"
+        "$HOME/kiosk/mqtt-discovery.sh" >/dev/null 2>&1 || true
+      fi
+      state="$(jq -c '{state: (if .danger or .ready != true then "ON" else "OFF" end),
+        text: ([(if .danger then "Hovedserveren svarer, mens reserven kører. Stop reserven nu." else empty end),
+                (.items[] | .name as $n | .problems[] | select(.level != "note") | $n + ": " + .text)] | join(" ") | .[:800])}' <<<"$reply" 2>/dev/null || true)" ;;
+    false)
+      [[ -e "$RESERVE_MARK" ]] || return 0
+      rm -f "$RESERVE_MARK"
+      mqtt_pub "homeassistant/binary_sensor/${KIOSK_ID}/reserve/config" "" -r || true
+      return 0 ;;
+    *) [[ -e "$RESERVE_MARK" ]] || return 0
+       state="" ;;
+  esac
+  [[ -n "$state" ]] || state='{"state":"None","text":"Reservens tilstand kan ikke læses."}'
+  mqtt_pub "$BASE_TOPIC/reserve/status" "$state" -r || true
+}
+
 prev="$(read_cpu_total_idle)"
 MQTT_WILL_TOPIC="$BASE_TOPIC/online/status"
 mqtt_persistent_start stats
@@ -152,4 +188,5 @@ while true; do
   [[ -n "$ha_power" ]] && mqtt_pub "$BASE_TOPIC/stats/pc_power_w" "$ha_power" || true
   check_for_update
   check_system_updates
+  check_reserve
 done

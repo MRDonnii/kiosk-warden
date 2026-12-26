@@ -26,15 +26,15 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import urllib.request
 
 import charts
 import ha_client
 import history
-import ui_assets
-import ui_glass
 import machine
-import ui_machine
-from ui_assets import icon
+import page_settings
+import ui_icons
+import ui_shell
 
 # Sign-in from Kontrolrum is an extra: if the module cannot be loaded, the web UI
 # carries on with its normal login and the endpoint answers 404.
@@ -1132,35 +1132,6 @@ def get_stats():
     }
 
 
-def level_for(value, warn, crit):
-    if value is None:
-        return "neutral"
-    if value >= crit:
-        return "err"
-    if value >= warn:
-        return "warn"
-    return "ok"
-
-
-def render_tile(icon_name, label, value, level="neutral", bar=None, sub=""):
-    """Fleetdeck KPI tile: dimmed icon + label, the value, optional mini bar (percent) and sub text."""
-    value_cls = " err" if level == "err" else (" warn" if level == "warn" else "")
-    bar_html = ""
-    if bar is not None:
-        width = max(0, min(100, float(bar)))
-        bar_html = f'<div class="fd-minibar"><i class="bar-{level}" style="width:{width:g}%"></i></div>'
-    sub_html = f'<div class="sub">{esc(sub)}</div>' if sub else ""
-    return (
-        f'<div class="paper kpi tile-{level}">'
-        f'<div class="lbl">{icon(icon_name)}{esc(label)}</div>'
-        f'<div class="val{value_cls}">{esc(value)}</div>{bar_html}{sub_html}</div>'
-    )
-
-
-def render_kv(icon_name, label, value_html):
-    return f'<div><div class="k">{icon(icon_name)}{esc(label)}</div><div class="v">{value_html}</div></div>'
-
-
 def webui_port_available(port):
     """Return whether a new WebUI listener can bind on all interfaces."""
     probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -1183,9 +1154,9 @@ def validate_settings(fields):
     brightness_min = fields.get("KIOSK_BRIGHTNESS_MIN", ["15"])[0].strip()
     brightness_max = fields.get("KIOSK_BRIGHTNESS_MAX", ["100"])[0].strip()
     if not re.fullmatch(r"[a-z0-9_]+", kiosk_id):
-        return "Kiosk-id må kun indeholde a-z, 0-9 og _."
+        return "Kort navn til MQTT må kun indeholde a-z, 0-9 og _."
     if not re.fullmatch(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*", base_topic):
-        return "Base topic må kun indeholde a-z, 0-9, _ og - i hvert topic-led, adskilt af /"
+        return "MQTT-stien må kun indeholde bogstaver a-z, tal, _ og - i hvert led, adskilt af /."
     if not webui_port.isdigit() or not 1024 <= int(webui_port) <= 65535:
         return "Porten skal være mellem 1024 og 65535."
     if int(webui_port) != BIND_PORT and not webui_port_available(int(webui_port)):
@@ -1201,7 +1172,7 @@ def validate_settings(fields):
     if len({webui_port, vnc_port, novnc_port}) != 3:
         return "Web-UI, VNC og noVNC skal bruge hver sin port."
     if backend not in {"auto", "gnome-x11", "cinnamon-x11", "x11", "wayland-wlopm", "wayland-kde", "raspberry-pi", "ddc", "cec"}:
-        return "Ugyldig skærm-backend."
+        return "Ugyldig måde at styre skærmen på."
     if not brightness_min.isdigit() or not brightness_max.isdigit() or not 1 <= int(brightness_min) <= int(brightness_max) <= 100:
         return "Lysstyrkegrænser skal være 1–100, og minimum må ikke være større end maksimum."
     return None
@@ -1211,1213 +1182,299 @@ def esc(value):
     return html.escape(str(value), quote=True)
 
 
-# The Glass style comes after the shared design system, which stays as it is.
-APP_CSS = ui_assets.APP_CSS + ui_glass.GLASS_CSS + ui_machine.CSS
-APP_JS = ui_assets.APP_JS + ui_glass.GLASS_JS + ui_machine.JS
-ASSET_VERSION = hashlib.sha256((APP_CSS + APP_JS).encode("utf-8")).hexdigest()[:12]
-STATIC_ASSETS = {
-    "/static/app.css": ("text/css; charset=utf-8", APP_CSS.encode("utf-8")),
-    "/static/app.js": ("text/javascript; charset=utf-8", APP_JS.encode("utf-8")),
-    "/static/inter.woff2": ("font/woff2", ui_assets.INTER_WOFF2),
-}
-# Kiosk Warden's mark: a screen with a check, white on the Fleetdeck logo gradient.
-LOGO_PATHS = '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/><path d="M9.5 10l2 2 3.5-3.5"/>'
+STATIC_ASSETS = ui_shell.STATIC_ASSETS
+ASSET_VERSION = ui_shell.ASSET_VERSION
+for _source, _english in ui_shell.english().items():
+    ENGLISH_TEXT.setdefault(_source, _english)
 
 
-def render_logo(size=30, cls=""):
-    inner = round(size * 0.62)
-    return (f'<span class="fd-logo {cls}" style="width:{size}px;height:{size}px">'
-            f'<svg viewBox="0 0 24 24" width="{inner}" height="{inner}">{LOGO_PATHS}</svg></span>')
+class _Namespace:
+    """This module's names for the pages (ctx.sv), looked up at call time."""
+
+    def __getattr__(self, name):
+        try:
+            return globals()[name]
+        except KeyError:
+            raise AttributeError(name) from None
 
 
-# Appearance (Fleetdeck's "Udseende") is stored in this browser's localStorage. Standard is
-# forslag A: Command, dark, side menu. The tiny head script applies it before the first paint.
-# Glass has its own side menu, so the menu placement is only used by Command and Aurora.
-PAGE_HEAD = """<!doctype html>
-<html lang="en">
-<head>
-<script>(function(){{var d=document.documentElement,g=function(k,v){{try{{return localStorage.getItem(k)||v}}catch(e){{return v}}}},t=g('kw-theme','dark');if(t==='auto')t=window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';var s=g('kw-skin','ember');d.setAttribute('data-skin',s);d.setAttribute('data-theme',t);d.setAttribute('data-nav',s==='glass'?'side':g('kw-nav','top'));if(g('kioskwarden.nav.collapsed','')==='1')d.classList.add('nav-collapsed');}})();</script>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0b0b0d">
-<link rel="icon" type="image/svg+xml" href="/icon.svg">
-<link rel="apple-touch-icon" href="/icon.svg">
-<link rel="preload" href="/static/inter.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/static/app.css?v=@@ASSET@@">
-<script src="/static/app.js?v=@@ASSET@@" defer></script>
-<title>Kiosk Warden{title_suffix}</title>
-</head>
-<body>
-<main class="fd-main">
-""".replace("@@ASSET@@", ASSET_VERSION)
-
-PAGE_TAIL = "</main></body></html>"
-
-
-def render_message(message, error):
-    out = ""
-    if error:
-        out += f'<div class="msg error" role="alert">{icon("alert-triangle")}<div>{esc(error)}</div></div>'
-    if message:
-        out += f'<div class="msg ok" role="status">{icon("circle-check")}<div>{esc(message)}</div></div>'
-    return out
-
-
-def render_first_run(message=None, error=None):
-    body = PAGE_HEAD.format(title_suffix=" — Opsætning")
-    body += '<div class="login-shell"><section class="login-card">'
-    body += f'{render_logo(56, "login-mark")}<div class="login-product">Kiosk Warden</div>'
-    body += "<h1>Velkommen</h1>"
-    body += '<div class="sub">Opret administrator-login for at beskytte Kiosk Warden, før du gør noget andet.</div>'
-    body += render_message(message, error)
-    body += f"""
-<form method="post" action="/set-password">
-    <label>Brugernavn</label>
-    <input type="text" name="username" value="admin" required minlength="3" maxlength="40" autocomplete="username">
-    <label>Password (min. 8 tegn)</label>
-    <input type="password" name="password" required minlength="8" autocomplete="new-password">
-    <label>Gentag password</label>
-    <input type="password" name="password2" required minlength="8" autocomplete="new-password">
-    <button class="primary login-button" type="submit">Opret login</button>
-</form>
-<p class="login-note">Lokal administration · login kan ændres senere</p>
-"""
-    body += "</section></div>"
-    body += PAGE_TAIL
-    return body
-
-
-def render_login(conf, next_path="/", error=None):
-    next_path = safe_next(next_path)
-    body = PAGE_HEAD.format(title_suffix=" — Log ind")
-    body += f"""
-<div class="login-shell">
-  <section class="login-card">
-    {render_logo(56, "login-mark")}
-    <div class="login-product">Kiosk Warden</div>
-    <h1>Log ind</h1>
-    <p class="sub">{esc(conf.get('KIOSK_NAME', 'Kiosk'))}</p>
-    {render_message(None, error)}
-    <form method="post" action="/login" onkeydown="if (event.key === 'Enter' && event.target.tagName !== 'BUTTON') {{ event.preventDefault(); this.requestSubmit(); }}">
-      <input type="hidden" name="next" value="{esc(next_path)}">
-      <label>Brugernavn</label>
-      <input type="text" name="username" required autofocus autocomplete="username">
-      <label>Password</label>
-      <input type="password" name="password" required autocomplete="current-password">
-      <label><input type="checkbox" name="remember" value="true" checked> Husk mig i 30 dage</label>
-      <button class="primary login-button" type="submit">Fortsæt til Kiosk Warden</button>
-    </form>
-    <p class="login-note">Lokal administration · sessionen udløber automatisk</p>
-  </section>
-</div>
-"""
-    return body + PAGE_TAIL
-
-
-# Menu (Fleetdeck AppShell): main pages, then the "Opsætning" group. Each entry:
-# (path, label, icon, short label for the mobile tab bar, search keywords).
-NAV_MAIN = [
-    ("/", "Status", "layout-dashboard", "Status", "oversigt cpu ram disk temperatur telemetri"),
-    ("/control", "Kiosk", "device-tv", "Kiosk", "skærm touch profiler strømprofil smartdash selvtest diagnostik genstart sluk"),
-    ("/vnc", "Fjernstyring", "pointer", "Fjern", "vnc fjernskrivebord skærm"),
-    ("/server", "Server", "server", "Server", "apps docker tjenester backup usb plads reserve"),
-]
-NAV_GROUPS = [
-    ("Opsætning", [
-        ("/mqtt", "Forbindelser", "plug", "Forbindelser", "mqtt broker home assistant token"),
-        ("/updates", "Opdateringer", "download", "Opdatér", "version kanal beta stable changelog gendan"),
-        ("/settings", "System", "settings", "System", "navn port sprog login password lysstyrke backend udseende"),
-    ]),
-]
-GROUP_ICONS = {"Opsætning": "settings"}
-TABBAR = ("/", "/control", "/vnc", "/updates")
-
-
-def _nav_items():
-    return NAV_MAIN + [item for _, items in NAV_GROUPS for item in items]
-
-
-def _account_menu_items(username):
-    return (
-        f'<div class="who"><b>{esc(username)}</b><span class="dim">Administrator</span></div><hr>'
-        f'<a href="/settings#udseende">{icon("palette")}<span>Udseende</span></a><a href="/settings">{icon("user")}<span>Skift administrator-login</span></a><hr>'
-        f'<a class="danger" href="/logout">{icon("logout")}<span>Log ud</span></a>'
-    )
-
-
-def _look_menu_items():
-    """Fleetdeck's LookMenu: style, theme and menu position, saved in this browser."""
-    def item(key, value, label, note="", left=""):
-        note_html = f' <span class="note">{note}</span>' if note else ""
-        left_html = icon(left) if left else ""
-        return (f'<button type="button" data-look="{key}" data-value="{value}">{left_html}'
-                f'<span>{label}{note_html}</span>{icon("check", "chk off")}</button>')
-    return (
-        '<div class="lbl">Stil</div>'
-        + item("skin", "command", "Command", "– skarp og rolig")
-        + item("skin", "aurora", "Aurora", "– farver og glas")
-        + item("skin", "ember", "Glød", "– varm orange og serveroverblik")
-        + item("skin", "glass", "Glas", "– blåt glas, grå skinne")
-        + '<hr><div class="lbl">Tema</div>'
-        + item("theme", "light", "Lyst", left="sun")
-        + item("theme", "dark", "Mørkt", left="moon")
-        + item("theme", "auto", "Som systemet", left="sun-moon")
-        + '<div class="look-nav"><hr><div class="lbl">Menu</div>'
-        + item("nav", "side", "I siden", left="layout-sidebar")
-        + item("nav", "top", "I toppen", left="layout-navbar")
-        + "</div>"
-    )
-
-
-def render_look_panel():
-    """Fleetdeck's LookPanel (Udseende) with the two design proposals as shortcuts."""
-    def seg(key, options):
-        buttons = "".join(f'<button type="button" data-look="{key}" data-value="{value}">{label}</button>' for value, label in options)
-        return f'<div class="seg">{buttons}</div>'
-    return f"""
-<fieldset id="udseende">
-  <legend>Udseende</legend>
-  <p class="status">Gemmes i denne browser. Standard er forslag A.</p>
-  <div class="look-row"><span>Forslag</span>{seg("preset", [("a", "A · Command, mørk, sidemenu"), ("b", "B · Aurora, lys, topmenu")])}</div>
-  <div class="look-row look-nav"><span>Menu</span>{seg("nav", [("side", "I siden"), ("top", "I toppen")])}</div>
-  <div class="look-row"><span>Stil</span>{seg("skin", [("ember", "Glød"), ("command", "Command"), ("aurora", "Aurora"), ("glass", "Glas")])}</div>
-  <div class="look-row"><span>Tema</span>{seg("theme", [("light", "Lyst"), ("dark", "Mørkt"), ("auto", "Som systemet")])}</div>
-</fieldset>
-"""
-
-
-def _header_status():
-    """Health of the active kiosk for the top bar (same wording as before on Status)."""
-    state = read_file(os.path.join(KIOSK_DIR, "health_state"), "?")
-    tone = "ok" if state == "ON" else ("bad" if state == "OFF" else "warn")
-    label = {"ON": "Kører fint", "OFF": "Fejl"}.get(state, state if state not in ("", "?") else "Ukendt")
-    return tone, label
+SV = _Namespace()
 
 
 def _update_available():
+    """The newer version's number, or None. Never waits for GitHub."""
     latest = get_cached_latest_version()
     latest_version = latest.get("latest_version") if isinstance(latest, dict) else None
-    return bool(latest_version and version_newer(latest_version, current_version()))
+    return latest_version if latest_version and version_newer(latest_version, current_version()) else None
 
 
-# Pages without their own menu entry that the search also finds.
-SEARCH_EXTRAS = [
-    ("/settings#udseende", "Udseende", "palette", "System", "tema mørkt lyst command aurora glas menu i toppen i siden"),
-    ("/settings", "Skift administrator-login", "user", "System", "konto login adgangskode password administrator bruger"),
-]
+def render_page(path, conf, message=None, error=None, **extra):
+    """A whole page: ui_shell finds the module for the path and puts the frame around it."""
+    extra.setdefault("health", read_file(os.path.join(KIOSK_DIR, "health_state"), "?"))
+    extra.setdefault("update", _update_available())
+    return ui_shell.render(ui_shell.Context(SV, conf, path, message=message, error=error, **extra))
 
 
-def render_search(items=None):
-    """The search field in the top bar (Ctrl K), in both menu placements like
-    Fleetdeck: every page in the menu (name, group and keywords) and a few
-    settings without their own entry. On the phone a button opens it."""
-    items = _nav_items() if items is None else items
-    group_of = {path: group for group, group_items in NAV_GROUPS for path, *_ in group_items}
-    entries = [(p, lbl, ico, group_of.get(p, ""), keys) for p, lbl, ico, _, keys in items] + SEARCH_EXTRAS
-    links = "".join(
-        f'<a href="{p}" role="option" data-keywords="{esc((group + " " + keys).strip())}">{icon(ico)}<span>{esc(lbl)}</span>'
-        + (f'<small>{esc(group)}</small>' if group else "") + "</a>"
-        for p, lbl, ico, group, keys in entries
-    )
-    return (
-        f'<label class="fd-search">{icon("search")}'
-        '<input id="fdSearch" type="search" autocomplete="off" enterkeyhint="search" placeholder="Søg efter sider og indstillinger…" '
-        'aria-label="Søg" role="combobox" aria-expanded="false" aria-controls="fdSearchResults" aria-autocomplete="list">'
-        f'<kbd>Ctrl K</kbd><div class="fd-drop" id="fdSearchResults" role="listbox" hidden>{links}'
-        '<div class="lbl fd-search-none" hidden>Ingen sider passer</div></div></label>'
-    )
-
-
-def render_nav(active, conf=None):
-    """Fleetdeck shell: top bar, side menu or top menu, mobile tab bar and the "Mere" sheet."""
-    conf = read_conf() if conf is None else conf
-    items = _nav_items()
-    current = next((item for item in items if item[0] == active), items[0])
-    updates = 1 if _update_available() else 0
-
-    def count(path, tag="span"):
-        if path == "/updates" and updates:
-            return '<span class="fd-count">1</span>' if tag == "span" else "<b>1</b>"
-        return ""
-
-    def nav_link(item, rail=False):
-        path, label, ico, _, _ = item
-        on = " data-active" if path == active else ""
-        if path == active:
-            on += ' aria-current="page"'
-        # In the side menu each entry also carries its name as aria-label and
-        # data-tip, so the collapsed icon rail still says what it is (app.js
-        # puts data-tip in title while the menu is collapsed).
-        tip = ""
-        if rail:
-            spoken = f"{label}, 1 ny opdatering" if path == "/updates" and updates else label
-            tip = f' aria-label="{esc(spoken)}" data-tip="{esc(label)}"'
-        return f'<a class="fd-nav" href="{path}"{on}{tip}>{icon(ico)}<span>{esc(label)}</span>{count(path)}</a>'
-
-    # Desktop side menu. It can be collapsed to an icon rail (Ctrl/Cmd+B or the
-    # button at the bottom); the choice is kept in this browser under
-    # kioskwarden.nav.collapsed and applied by the head script before paint.
-    side = (
-        '<nav class="fd-navbar" id="fdSideNav" aria-label="Menu"><div class="fd-brandrow"><a class="fd-brand" href="/" style="font-size:17px" aria-label="Kiosk Warden" data-tip="Kiosk Warden">'
-        + render_logo(30) + '<span>Kiosk Warden</span></a></div><div class="grow">'
-        + "".join(nav_link(item, True) for item in NAV_MAIN)
-        + "".join(f'<div class="fd-group"><span>{esc(group)}</span></div>' + "".join(nav_link(i, True) for i in group_items) for group, group_items in NAV_GROUPS)
-        + '</div><button type="button" class="fd-collapse" data-nav-collapse aria-controls="fdSideNav" aria-expanded="true" aria-keyshortcuts="Control+B Meta+B"'
-        ' aria-label="Klap menuen sammen" title="Klap menuen sammen" data-tip-open="Klap menuen sammen" data-tip-closed="Fold menuen ud">'
-        f'{icon("chevron-left")}<span>Klap menuen sammen</span></button>'
-        f'<div class="fd-foot">Kiosk Warden {esc(current_version())}</div></nav>'
-    )
-
-    top_parts = []
-    for path, label, _, _, _ in NAV_MAIN:
-        on = " data-active" if path == active else ""
-        top_parts.append(f'<a class="fd-top" href="{path}"{on}>{esc(label)}{count(path)}</a>')
-    for group, group_items in NAV_GROUPS:
-        on = " data-active" if any(i[0] == active for i in group_items) else ""
-        drop = "".join(
-            f'<a href="{p}"{" data-active" if p == active else ""}>{icon(ico)}<span>{esc(lbl)}</span>'
-            + ('<span class="badge b-blue" style="margin-left:auto">1</span>' if p == "/updates" and updates else "") + "</a>"
-            for p, lbl, ico, _, _ in group_items
-        )
-        top_parts.append(
-            f'<span class="fd-menu"><a class="fd-top" role="button" data-menu-toggle aria-expanded="false"{on}>{esc(group)}{count("/updates") if any(i[0] == "/updates" for i in group_items) else ""} {icon("chevron-down")}</a>'
-            f'<div class="fd-drop">{drop}</div></span>'
-        )
-    top = '<div class="fd-topnav only-desktop">' + "".join(top_parts) + "</div>"
-
-    links = [("/", "Overblik"), ("/server#srv-apps", "Docker"), ("/server#butik", "Apps"),
-             ("/server#srv-machine", "Lager"), ("/server#srv-services", "Tjenester"), ("/control", "Skærm")]
-    top += '<div class="ember-nav">' + ''.join(f'<a class="fd-top" href="{url}">{label}</a>' for url,label in links) + top_parts[-1].replace('class="fd-drop">', 'class="fd-drop"><a href="/vnc">Fjernstyring</a>') + '</div>'
-    search = render_search(items)
-
-    tone, health = _header_status()
-    username = conf.get("WEBUI_USERNAME", "admin") or "admin"
-    initials = esc(username[:2].upper())
-    header = (
-        '<header class="fd-header">'
-        f'<a class="only-mobile" href="/" aria-label="Kiosk Warden">{render_logo(26)}</a>'
-        f'<a class="fd-brand only-desktop top-only" href="/" style="margin-right:8px">{render_logo(26)}<span>Kiosk Warden</span></a>'
-        + top + search
-        + f'<span class="fd-mtitle only-mobile">{esc(current[1])}</span><div class="spacer"></div>'
-        f'<button class="fd-icon-btn topbar-search-btn only-mobile" type="button" data-search-open aria-label="Søg" aria-controls="fdSearch" aria-expanded="false">{icon("search")}</button>'
-        f'<span class="ctx only-desktop" title="Aktiv kiosk">{icon("device-desktop")}<span><span class="dim">Aktiv kiosk:</span> {esc(conf.get("KIOSK_NAME", "Kiosk"))}</span></span>'
-        f'<span class="fd-activity {tone}"><span class="fd-dot c-{tone}"></span><span>{esc(health)}</span></span>'
-        '<span class="fd-menu end only-desktop"><button class="fd-icon-btn" type="button" data-menu-toggle aria-label="Udseende" aria-expanded="false">'
-        f'<span data-theme-icon="dark">{icon("moon")}</span><span data-theme-icon="light" hidden>{icon("sun")}</span></button>'
-        f'<div class="fd-drop" style="width:240px">{_look_menu_items()}</div></span>'
-        f'<span class="fd-menu end"><button class="fd-avatar" type="button" data-menu-toggle aria-label="Konto" aria-expanded="false">{initials}</button>'
-        f'<div class="fd-drop">{_account_menu_items(username)}</div></span>'
-        '</header>'
-    )
-
-    tabbar = ['<nav class="fd-tabbar" aria-label="Faner">']
-    for path in TABBAR:
-        item = next(i for i in items if i[0] == path)
-        on = " data-active data-current" if path == active else ""
-        tabbar.append(f'<a href="{path}"{on}><span>{icon(item[2])}{count(path, "b")}</span>{esc(item[3])}</a>')
-    tabbar.append(f'<button type="button" data-sheet-toggle{" data-active" if active not in TABBAR else ""}><span>{icon("dots")}</span>Mere</button></nav>')
-
-    rest = [i for i in NAV_MAIN if i[0] not in TABBAR]
-    sheet = '<div class="fd-sheet">' + "".join(nav_link(i) for i in rest)
-    for group, group_items in NAV_GROUPS:
-        visible = [i for i in group_items if i[0] not in TABBAR]
-        if visible:
-            sheet += f'<div class="fd-group">{esc(group)}</div>' + "".join(nav_link(i) for i in visible)
-    sheet += (
-        '<div class="fd-group">Udseende</div><div class="fd-look">'
-        + render_look_panel_compact()
-        + '</div><div class="fd-group">Konto</div>'
-        f'<a class="fd-nav" href="/settings">{icon("user")}<span>Skift administrator-login</span></a>'
-        f'<a class="fd-nav" href="/logout" style="color:var(--fd-bad)">{icon("logout")}<span>Log ud</span></a>'
-        f'<div class="fd-foot">Kiosk Warden {esc(current_version())}</div></div>'
-    )
-    return header + side + render_glass_nav(active, conf, updates) + sheet + "".join(tabbar)
-
-
-def render_glass_nav(active, conf, updates):
-    """The side menu of the Glass style (desktop). Same entries, counts and menus as the other
-    menus; hidden unless the style is chosen. Groups are closed until they are opened."""
-    username = conf.get("WEBUI_USERNAME", "admin") or "admin"
-    version = current_version()
-    current = next((item for item in _nav_items() if item[0] == active), NAV_MAIN[0])
-
-    def badge(shown):
-        return f'<span class="gl-badge">{updates}</span>' if shown and updates else ""
-
-    def link(item, plain=False):
-        path, label, ico, _, _ = item
-        attrs = " data-plain" if plain else ""
-        if path == active:
-            attrs += ' data-active aria-current="page"'
-        if path == "/updates" and updates:
-            attrs += f' aria-label="{esc(label)}, 1 ny opdatering"'
-        return (f'<a class="gl-item" href="{path}"{attrs} data-tip="{esc(label)}"><span class="gl-ico">{icon(ico)}</span>'
-                f'<span class="gl-label">{esc(label)}</span>{badge(path == "/updates")}</a>')
-
-    groups = ""
-    for number, (group, group_items) in enumerate(NAV_GROUPS):
-        here = " data-active" if any(i[0] == active for i in group_items) else ""
-        groups += (
-            f'<div class="gl-group" data-group="{esc(group)}" data-closed>'
-            f'<button type="button" class="gl-head" aria-expanded="false" aria-controls="glassGroup{number}"{here}>'
-            f'<i class="gl-ico" aria-hidden="true">{icon(GROUP_ICONS.get(group, "settings"))}</i><span>{esc(group)}</span>'
-            f'{badge(any(i[0] == "/updates" for i in group_items))}{icon("chevron-down")}</button>'
-            f'<div class="gl-fold" id="glassGroup{number}"><div>{"".join(link(i, True) for i in group_items)}</div></div></div>'
-        )
-
-    tone, health = _header_status()
-    rows = telemetry_data()
-    cpu = rows[-1].get("cpu") if rows else None
-    cpu = min(100, max(0, round(cpu))) if isinstance(cpu, (int, float)) else None
-    target = "/"
-    if tone == "ok" and updates:
-        tone, health, target = "info", "Opdatering klar", "/updates"
-    length = 119.38  # 2 * pi * 19
-    ring = (f'<circle class="value" cx="22" cy="22" r="19" stroke-dasharray="{length * cpu / 100:.1f} {length}" transform="rotate(-90 22 22)"/>' if cpu else "")
-    title = f"CPU {cpu} %" if cpu is not None else "CPU –"
-    tip = f"{title} · {health}"
-    return (
-        '<aside class="gl only-desktop" id="glassNav" aria-label="Menu"><div class="gl-glass" aria-hidden="true"></div>'
-        f'<div class="gl-strip"><button type="button" class="gl-quick" aria-label="Hent nye data" title="Hent nye data" data-kept="Ugemte ændringer er bevaret">{icon("refresh")}</button>'
-        f'<span class="gl-section" aria-hidden="true">{esc(current[1])}</span><span class="gl-sr" role="status"></span></div>'
-        '<div class="gl-col"><div class="gl-brand">'
-        f'<a class="gl-brand-link" href="/" aria-label="Kiosk Warden" data-tip="Kiosk Warden">{render_logo(44)}<span class="gl-label"><strong>Kiosk Warden</strong><small>{esc(version)}</small></span></a>'
-        '<button type="button" class="gl-round gl-toggle" aria-expanded="true" aria-controls="glassNav" aria-keyshortcuts="Control+B Meta+B" aria-label="Klap menuen sammen"'
-        f' data-tip="Klap menuen sammen" data-tip-open="Klap menuen sammen" data-tip-closed="Fold menuen ud">{icon("chevron-left")}</button></div>'
-        '<div class="gl-search"><button type="button" data-search-open aria-label="Søg" aria-controls="fdSearch" aria-expanded="false" data-tip="Søg (Ctrl K)">'
-        f'<span class="gl-ico">{icon("search")}</span><span class="gl-label">Søg…</span><kbd>Ctrl K</kbd></button></div>'
-        '<div class="gl-scroll"><nav class="gl-list" aria-label="Sider"><div class="gl-anchor" aria-hidden="true"><span class="gl-shape" data-move="none" hidden><b></b><i></i></span></div>'
-        + "".join(link(item) for item in NAV_MAIN) + groups
-        + '</nav></div><div class="gl-bottom">'
-        f'<a class="gl-status" href="{target}" data-tone="{tone}" data-tip="{esc(tip)}"><span class="gl-ring" aria-hidden="true"><svg viewBox="0 0 44 44"><circle class="track" cx="22" cy="22" r="19"/>{ring}</svg><b>{cpu if cpu is not None else "–"}</b></span>'
-        f'<span class="gl-label"><strong>{esc(title)}</strong><small><i></i>{esc(health)}</small></span><span class="gl-go" aria-hidden="true">{icon("chevron-down")}</span></a>'
-        '<div class="gl-user"><span class="fd-menu gl-menu">'
-        f'<button type="button" class="gl-account" data-menu-toggle aria-label="Konto" aria-expanded="false" data-tip="{esc(username)}"><span class="gl-avatar">{esc(username[:2].upper())}<i data-online></i></span>'
-        f'<span class="gl-label"><strong>{esc(username)}</strong><small>Administrator</small></span></button>'
-        f'<div class="fd-drop gl-drop">{_account_menu_items(username)}</div></span>'
-        '<span class="fd-menu gl-menu gl-menu-look"><button type="button" class="gl-round" data-menu-toggle aria-label="Udseende" aria-expanded="false" data-tip="Udseende">'
-        f'<span data-theme-icon="dark">{icon("moon")}</span><span data-theme-icon="light" hidden>{icon("sun")}</span></button>'
-        f'<div class="fd-drop gl-drop">{_look_menu_items()}</div></span></div></div></div>'
-        '<span class="gl-tip" aria-hidden="true" hidden></span></aside>'
-        f'<script>{ui_glass.GLASS_BOOT}</script>'
-    )
-
-
-def render_look_panel_compact():
-    def seg(key, options):
-        return '<div class="seg">' + "".join(f'<button type="button" data-look="{key}" data-value="{v}">{l}</button>' for v, l in options) + "</div>"
-    return (seg("preset", [("a", "Forslag A"), ("b", "Forslag B")])
-            + seg("skin", [("ember", "Glød"), ("command", "Command"), ("aurora", "Aurora"), ("glass", "Glas")])
-            + seg("theme", [("light", "Lyst"), ("dark", "Mørkt"), ("auto", "Som systemet")]))
-
-
-def render_zoom_options(selected=100):
-    try:
-        selected = int(selected)
-    except (TypeError, ValueError):
-        selected = 100
-    return "".join(
-        f'<option value="{zoom}"{" selected" if zoom == selected else ""}>{zoom}%</option>'
-        for zoom in (50, 75, 90, 100, 110, 125, 150, 175, 200)
-    )
-
-
-def touch_guardian_label(capabilities):
-    touch = capabilities.get("touch", {})
-    reason = touch.get("guardian_reason")
-    if touch.get("guardian"):
-        return "Klar"
-    return {
-        "touch_not_detected": "Touch er ikke registreret",
-        "event_device_missing": "Touch-enheden er frakoblet",
-        "evtest_missing": "evtest mangler",
-        "permission_denied": "Mangler adgang til touch-enheden",
-    }.get(reason, "Ikke tilgængelig")
-
-
-def calibration_label(raw_matrix):
-    try:
-        values = [float(value.strip()) for value in raw_matrix.split(",")]
-    except (AttributeError, ValueError):
-        return "Standard/ukendt"
-    identity = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
-    if len(values) == 9 and all(abs(value - expected) < 0.000001 for value, expected in zip(values, identity)):
-        return "Standard"
-    return "Tilpasset"
-
-
-def render_page_header(title, conf, description, aside=""):
-    # Fleetdeck page head: Title order 2 + dimmed sub. The active kiosk is shown in the top bar.
-    aside_html = f'<div class="aside">{aside}</div>' if aside else ""
-    return f"""
-<div class="fd-head">
-  <div>
-    <h1 class="fd-title">{esc(title)}</h1>
-    <div class="fd-sub">{esc(description)}</div>
-  </div>
-  {aside_html}
-</div>
-"""
-
-
-def render_markdown_lite(text):
-    lines_out = []
-    in_list = False
-    for raw_line in text.splitlines():
-        line = raw_line.rstrip()
-        if line.startswith("## "):
-            if in_list:
-                lines_out.append("</ul>")
-                in_list = False
-            lines_out.append(f"<h2>{esc(line[3:])}</h2>")
-        elif line.startswith("# "):
-            if in_list:
-                lines_out.append("</ul>")
-                in_list = False
-            lines_out.append(f"<h2>{esc(line[2:])}</h2>")
-        elif line.startswith("- "):
-            if not in_list:
-                lines_out.append("<ul>")
-                in_list = True
-            content = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", esc(line[2:]))
-            lines_out.append(f"<li>{content}</li>")
-        elif line == "":
-            if in_list:
-                lines_out.append("</ul>")
-                in_list = False
-        else:
-            if in_list:
-                lines_out.append("</ul>")
-                in_list = False
-            content = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", esc(line))
-            lines_out.append(f"<p>{content}</p>")
-    if in_list:
-        lines_out.append("</ul>")
-    return "\n".join(lines_out)
-
-
-def render_updates(conf, message=None, error=None):
-    channel = read_file(UPDATE_CHANNEL_PATH, "stable")
-    latest = get_cached_latest_version()
-    if not isinstance(latest, dict):
-        latest = {}  # never wait for GitHub here; the background check and the check button fill the cache
-        with _update_lock:
-            check_error = _update_cache.get("error")
-        if check_error and not error:
-            error = f"Kunne ikke tjekke for opdateringer: {check_error}"
-    installed = current_version()
-    latest_version = latest.get("latest_version", "ukendt")
-    prerelease = bool(latest.get("prerelease"))
-    release_url = latest.get("release_url", "")
-    release_summary = latest.get("release_summary", "Ingen release-noter tilgængelige.")
-    try:
-        backups = subprocess.run([os.path.join(KIOSK_DIR, "self-update.sh"), "list"],
-                                 capture_output=True, text=True, timeout=10).stdout.splitlines()
-    except Exception:
-        backups = []
-    versions = []
-    for name in backups:
-        match = re.match(r"^(\d+\.\d+\.\d+)-", name)
-        if match and match.group(1) not in versions:
-            versions.append(match.group(1))
-    rollback_options = "".join(f'<option value="{esc(v)}">{esc(v)}</option>' for v in versions)
-    update_ready = version_newer(latest_version, installed)
-    # Installed build is newer than the newest release on this channel (e.g. a build that was never released).
-    ahead = latest_version != "ukendt" and version_newer(installed, latest_version)
-    body = PAGE_HEAD.format(title_suffix=" — Opdateringer")
-    body += render_page_header(
-        "Opdateringer", conf,
-        "Vælg releasekanal, installer opdateringer eller gendan en tidligere version.",
-        f'<span class="pill {"warn" if update_ready else ("info" if ahead else "ok")}">{"Ny version klar" if update_ready else ("Nyere end seneste udgivelse" if ahead else "Opdateret")}</span>',
-    )
-    body += render_nav("/updates", conf)
-    body += render_message(message, error)
-    body += f"""
-<div class="version-grid">
-  <div class="version-card"><span>Installeret</span><strong>v{esc(installed)}</strong></div>
-  <div class="version-card"><span>Seneste på {esc(channel.title())}</span><strong>v{esc(latest_version)}</strong></div>
-</div>
-{f'<div class="msg ok" style="font-weight:400">{icon("info-circle")}<div>Du kører en nyere version end den seneste udgivelse på {esc(channel.title())}. Der er intet at installere.</div></div>' if ahead else ''}
-<fieldset>
-  <legend>Release-kanal og installation</legend>
-  <form method="post" action="/update">
-    <label>Opdateringskanal</label>
-    <select name="channel"><option value="stable"{' selected' if channel == 'stable' else ''}>Stable</option><option value="beta"{' selected' if channel == 'beta' else ''}>Beta</option></select>
-    <div class="row"><button type="button" id="checkUpdates">{icon("refresh")}Tjek for updates</button><button type="submit" formaction="/update-channel">{icon("device-floppy")}Gem kanal</button><button class="accent" type="submit" id="installUpdate"{' disabled' if not update_ready else ''}>{icon("download")}Installer v{esc(latest_version)}</button></div>
-  </form>
-  <div class="progress-shell" id="updateProgress"><div class="progress-track"><div class="progress-fill" id="updateProgressFill"></div></div><div class="progress-meta"><span id="updateProgressText">Forbereder…</span><strong id="updateProgressPercent">0%</strong></div></div>
-  <div class="restart-choice" id="restartChoice"><strong>Opdateringen er installeret.</strong><p>Vælg hvad der skal genstartes, eller fortsæt uden genstart.</p><div class="row"><button class="primary" type="button" id="restartWarden">Genstart Kiosk Warden</button><button type="button" id="restartMachine">Genstart maskinen</button><button type="button" id="restartLater">Senere</button></div><div class="countdown" id="restartCountdown"></div></div>
-  <div class="release-notes changelog"><strong>Seneste release{' · Beta' if prerelease else ''}</strong>{render_markdown_lite(release_summary)}</div>
-  {f'<a class="btn subtle" href="{esc(release_url)}" target="_blank" rel="noreferrer">{icon("external-link")}Se hele releasen på GitHub</a>' if release_url else ''}
-</fieldset>
-<fieldset>
-  <legend>Gendan tidligere version</legend>
-  <form method="post" action="/rollback">
-    <label>Lokal snapshot</label>
-    <select name="version" {'disabled' if not versions else ''}>{rollback_options or '<option>Ingen snapshots endnu</option>'}</select>
-    <div class="row"><button type="submit" {'disabled' if not versions else ''} onclick="return confirm('Gendan den valgte version?');">{icon("arrow-back-up")}Gendan valgt version</button></div>
-  </form>
-</fieldset>
-<fieldset><legend>Komplet changelog</legend>
-"""
-    text = read_file(CHANGELOG_PATH, "Ingen changelog fundet endnu.")
-    body += '<div class="changelog">'
-    body += render_markdown_lite(text)
-    body += "</div></fieldset>"
-    body += """
-<script>
-const progress = document.getElementById('updateProgress');
-const fill = document.getElementById('updateProgressFill');
-const progressText = document.getElementById('updateProgressText');
-const progressPercent = document.getElementById('updateProgressPercent');
-const restartChoice = document.getElementById('restartChoice');
-let pollTimer = null;
-function ensureStatusPolling() {
-  if (!pollTimer) pollTimer = setInterval(pollStatus, 800);
-}
-function showStatus(status) {
-  const percent = Math.max(0, Math.min(100, Number(status.percent || 0)));
-  if (status.result !== 'idle') progress.style.display = 'block';
-  fill.style.width = percent + '%'; progressPercent.textContent = percent + '%';
-  progressText.textContent = status.message || status.stage || 'Arbejder…';
-  // The install form redirects to /updates?started=1. That navigation tears
-  // down the interval started by the submitting page, so the fresh page must
-  // resume polling when its initial status read says the updater is running.
-  // Without this it commonly rendered the download stage (20%) forever even
-  // though self-update.sh continued and completed successfully in systemd.
-  if (status.result === 'running') { ensureStatusPolling(); return; }
-  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-  if (status.result === 'complete' && status.restart_required && localStorage.getItem('kiosk-restart-later') !== status.updated_at) restartChoice.style.display = 'block';
-}
-async function pollStatus() {
-  try { const response = await fetch('/api/update-status', {cache:'no-store'}); if (response.ok) showStatus(await response.json()); } catch (_) {}
-}
-document.getElementById('checkUpdates').addEventListener('click', async () => {
-  progress.style.display = 'block'; progressText.textContent = 'Tjekker GitHub Releases…'; fill.style.width = '10%'; progressPercent.textContent = '10%';
-  try { const response = await fetch('/api/update-check', {method:'POST',headers:{'X-Warden-CSRF':document.querySelector('meta[name="warden-csrf"]').content}}); const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Update-tjek fejlede'); location.reload(); }
-  catch (error) { progressText.textContent = error.message; fill.style.width = '100%'; progressPercent.textContent = 'Fejl'; }
-});
-document.getElementById('installUpdate').closest('form').addEventListener('submit', event => {
-  if (event.submitter && event.submitter.id !== 'installUpdate') return;
-  progress.style.display = 'block'; showStatus({percent:2,message:'Starter opdateringen…',result:'running'});
-  setTimeout(pollStatus, 250);
-});
-document.getElementById('restartLater').addEventListener('click', async () => { const response = await fetch('/api/update-status', {cache:'no-store'}); const status = await response.json(); restartChoice.style.display = 'none'; localStorage.setItem('kiosk-restart-later', status.updated_at || '1'); });
-function restartCountdown(action, button, label) {
-  let seconds = 5; button.disabled = true; label.textContent = `Genstarter om ${seconds} sekunder…`;
-  const timer = setInterval(async () => { seconds -= 1; label.textContent = `Genstarter om ${seconds} sekunder…`; if (seconds <= 0) { clearInterval(timer); await fetch('/action', {method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','X-Warden-CSRF':document.querySelector('meta[name="warden-csrf"]').content},body:'do=' + encodeURIComponent(action)}); } }, 1000);
-}
-document.getElementById('restartWarden').addEventListener('click', event => restartCountdown('restart_warden', event.currentTarget, document.getElementById('restartCountdown')));
-document.getElementById('restartMachine').addEventListener('click', event => restartCountdown('reboot', event.currentTarget, document.getElementById('restartCountdown')));
-pollStatus();
-</script>
-"""
-    body += PAGE_TAIL
-    return body
-
-
-def render_dashboard(conf, message=None, error=None, chart_range=None):
-    health_state = read_file(os.path.join(KIOSK_DIR, "health_state"), "?")
-    health_detail = read_file(os.path.join(KIOSK_DIR, "health_detail"), "")
-    stats = get_stats()
-    history_rows = telemetry_data()
-    live = history_rows[-1] if history_rows else {}
-    charts._L.lang = "en" if conf.get("UI_LANGUAGE", "en") == "en" else "da"
-    num = charts.fmt_unit
-
-    body = PAGE_HEAD.format(title_suffix=" — Status")
-    body += render_page_header("Status", conf, "Driftsstatus, ressourceforbrug og den aktive kiosks helbred.")
-    body += render_nav("/", conf)
-
-    latest = get_cached_latest_version()
-    current = current_version()
-    latest_version = latest.get("latest_version") if isinstance(latest, dict) else None
-    body += '<div class="stack">'
-    if latest_version and version_newer(latest_version, current):
-        body += f"""
-<div class="alert">{icon("bell")}<div style="flex:1"><b>Ny version tilgængelig ({esc(latest_version)})</b><div>Du kører {esc(current)}. Åbn Opdateringer for at installere.</div></div><a class="btn sm light" href="/updates">Åbn Opdateringer</a></div>
-"""
-
-    body += render_message(message, error)
-
-    chrome_label = "Kører" if stats["chrome_running"] else "Stoppet"
-    temp_val = num(stats["cpu_temp"], 0, "°C") if stats["cpu_temp"] is not None else "?"
-    ram_val = num(stats["ram_percent"], 0, "%") if stats["ram_percent"] is not None else "?"
-    disk_val = num(stats["disk_percent"], 0, "%") if stats["disk_percent"] is not None else "?"
-    cpu_val = num(live.get("cpu"), 1, "%") if live.get("cpu") is not None else stats["loadavg"].split(" / ")[0]
-    healthy = health_state == "ON" and stats["chrome_running"]
-    hero_value = "Kører" if healthy else ("Fejl" if health_state == "OFF" or not stats["chrome_running"] else (health_state if health_state not in ("", "?") else "Ukendt"))
-    hero_sub = f'Chrome {chrome_label.lower()} · {health_state if health_state not in ("", "?") else "ukendt"}'
-
-    body += f"""
-<section class="ember-map paper">
-<div class="em-alert" id="emAlert" role="status"></div>
-<div class="em-flow">
-<a href="/server#srv-reserve"><svg class="tower" viewBox="0 0 74 96" aria-hidden="true">
-          <rect class="body" x="8" y="4" width="58" height="88" rx="9"/>
-          <rect class="slot" x="17" y="16" width="40" height="7" rx="2"/>
-          <rect class="slot" x="17" y="28" width="40" height="7" rx="2"/>
-          <rect class="slot" x="17" y="40" width="40" height="7" rx="2"/>
-          <circle class="led" cx="25" cy="76" r="3"/><circle class="led b" cx="37" cy="76" r="3"/><circle class="led c" cx="49" cy="76" r="3"/>
-        </svg><strong>Hovedserver</strong><small id="emHost">Ukendt</small></a>
-<div class="em-wire"></div>
-<a class="em-box" href="/control"><strong>{esc(conf.get('KIOSK_NAME') or 'Kiosk')}</strong><small>{esc(hero_sub)}</small>
-<div class="em-label">CPU <b id="emCpu">{esc(cpu_val)}</b></div><div id="emHistory"></div>
-<div class="em-label">RAM <b id="emRam">{esc(ram_val)}</b></div><meter min="0" max="100" value="{float(stats['ram_percent'] or 0)}"></meter>
-<div class="em-label">Disk <b id="emDisk">{esc(disk_val)}</b></div><meter min="0" max="100" value="{float(stats['disk_percent'] or 0)}"></meter></a>
-<div class="em-wire"></div><div id="emApps"><a href="/server#srv-apps">Docker</a></div>
-</div></section>"""
-    body += '<div class="kpis">'
-    body += (f'<div class="paper kpi fd-kpi-hero"><div class="lbl">{icon("device-tv")}Kiosk</div><div class="val">{esc(hero_value)}</div>'
-             f'<div class="sub">{esc(hero_sub)}</div></div>')
-    body += render_tile("cpu", "CPU", cpu_val, level_for(live.get("cpu"), 80, 95), live.get("cpu"))
-    body += render_tile("box", "RAM", ram_val, level_for(stats["ram_percent"], 70, 90), stats["ram_percent"])
-    body += render_tile("package", "Disk", disk_val, level_for(stats["disk_percent"], 80, 93), stats["disk_percent"])
-    body += render_tile("temperature", "Temperatur", temp_val, level_for(stats["cpu_temp"], 65, 80), stats["cpu_temp"])
-    ha_power_configured = bool(conf.get("HA_TOKEN") and conf.get("HA_POWER_ENTITY"))
-    if ha_power_configured:
-        power_val = num(live.get("ha_power"), 1, "W") if live.get("ha_power") is not None else "?"
-        body += render_tile("bolt", "Effekt", power_val, sub="fra Home Assistant")
-    body += "</div>"
-
-    # Helbred og belastning: server-rendered SVG (charts.py); app.js adds the tooltip and the period switch.
-    chart_range = chart_range if chart_range in charts.RANGE else charts.DEFAULT_RANGE
-    try:
-        pane = chart_pane(chart_range, conf)
-    except Exception as exc:  # a broken history file must never take the Status page down
-        print(f"charts: {exc}", file=sys.stderr)
-        pane = '<div class="kg-empty" style="height:120px">Graferne kunne ikke vises lige nu.</div>'
-    body += charts.render_panel(chart_range, pane)
-
-    chrome_badge = f'<span class="badge {"b-ok" if stats["chrome_running"] else "b-bad"}">{esc(chrome_label)}</span>'
-    body += '<div class="paper flush"><div class="kv-grid">'
-    body += render_kv("world", "IP", esc(stats["ip"]))
-    body += render_kv("clock", "Oppetid", esc(stats["uptime"]))
-    body += render_kv("activity", "GPU", esc(num(live.get("gpu"), 1, "%") if live.get("gpu") is not None else "?"))
-    body += render_kv("gauge", "CPU-frekvens", esc(num(live.get("cpu_mhz"), 0, "MHz") if live.get("cpu_mhz") is not None else "?"))
-    body += render_kv("temperature", "NVMe temperatur", esc(num(live.get("nvme_temp"), 1, "°C") if live.get("nvme_temp") is not None else "?"))
-    body += render_kv("wifi", "Netværk", esc(num(live.get("network_kbps"), 1, "KiB/s") if live.get("network_kbps") is not None else "?"))
-    body += render_kv("device-desktop", "Chrome", chrome_badge)
-    body += render_kv("info-circle", "Model", esc(stats["model"]))
-    body += "</div></div>"
-
-    if health_detail:
-        body += f'<div class="status" style="margin:0">{esc(health_detail)}</div>'
-    body += "</div>"
-
-    body += PAGE_TAIL
-    return body
+def render_dashboard(conf, message=None, error=None):
+    return render_page("/", conf, message, error)
 
 
 def render_control(conf, message=None, error=None):
-    try:
-        subprocess.run([os.path.join(KIOSK_DIR, "chrome-lifecycle.py"), "status"], timeout=4, check=False, capture_output=True)
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-    try:
-        with open(SMARTDASH_STATUS_PATH, encoding="utf-8") as status_file:
-            smartdash = json.load(status_file)
-    except (OSError, ValueError):
-        smartdash = {}
-    profile = current_power_profile()
-    has_diagnostics = os.path.isdir(DIAGNOSTICS_DIR) and any(name.endswith(".zip") for name in os.listdir(DIAGNOSTICS_DIR))
-    try:
-        state = json.loads(read_file(WARDEN_STATE_PATH, '{"state":"UNKNOWN"}'))
-    except ValueError:
-        state = {"state": "UNKNOWN"}
-    try:
-        self_test = json.loads(read_file(SELF_TEST_PATH, '{}'))
-    except ValueError:
-        self_test = {}
-    try:
-        display_result = subprocess.run([os.path.join(KIOSK_DIR, "warden-state.sh"), "status"], capture_output=True, text=True, timeout=5)
-        display_status = json.loads(display_result.stdout).get("display", {})
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        display_status = {}
-    try:
-        capabilities = json.loads(read_file(CAPABILITIES_PATH, '{}'))
-    except ValueError:
-        capabilities = {}
-    try:
-        profile_script = os.path.join(KIOSK_DIR, "profile-manager.py")
-        profile_data = json.loads(subprocess.run([profile_script, "list"], capture_output=True, text=True, timeout=3).stdout)
-        profiles = profile_data.get("profiles", [])
-        profile_automation = profile_data.get("automation", {})
-        active_profile = subprocess.run([profile_script, "status"], capture_output=True, text=True, timeout=3).stdout.strip()
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        profiles, active_profile, profile_automation = [], "", {}
-    try:
-        touch_output = subprocess.run(["xinput", "list"], capture_output=True, text=True, timeout=3).stdout
-        touch_line = next((line.strip() for line in touch_output.splitlines() if "touch" in line.lower()), "")
-        touch_name = re.sub(r".*↳\s*|\s+id=\d+.*", "", touch_line).strip() or "Ikke registreret"
-        touch_id = re.search(r"id=(\d+)", touch_line)
-        touch_props = subprocess.run(["xinput", "list-props", touch_id.group(1)], capture_output=True, text=True, timeout=3).stdout if touch_id else ""
-        matrix = re.search(r"Coordinate Transformation Matrix[^:]*:\s*(.+)", touch_props)
-        touch_calibration = calibration_label(matrix.group(1)) if matrix else "Standard/ukendt"
-    except (OSError, subprocess.TimeoutExpired):
-        touch_name = "Ikke registreret"
-        touch_calibration = "Ukendt"
-    if not shutil.which("xprintidle"):
-        last_input = "Ikke installeret (xprintidle)"
-    else:
-        try:
-            idle_ms = int(subprocess.run(["xprintidle"], capture_output=True, text=True, timeout=3).stdout.strip())
-            last_input = f"{idle_ms // 1000} sek. siden"
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            last_input = "Ukendt"
-    options = "".join(
-        f'<option value="{key}"{" selected" if key == profile else ""}>{label}</option>'
-        for key, label in POWER_PROFILES.items()
-    )
-    body = PAGE_HEAD.format(title_suffix=" — Kiosk")
-    active_profile_url = next((item.get("url", "") for item in profiles if item.get("name") == active_profile), "")
-    body += render_page_header(
-        "Kiosk", conf, "Styr skærm, profiler, hardware og kioskens driftsfunktioner.",
-        f'<button type="button" class="primary" id="restartWardenManual">{icon("shield-check")}Genstart Kiosk Warden</button>',
-    )
-    body += render_nav("/control", conf) + render_message(message, error)
-    body += f'<p class="status" style="margin:-12px 0 16px">Aktiv visning: <strong>{esc(active_profile_url or "Ingen profil")}</strong></p>'
-    body += '<div class="countdown" id="manualRestartCountdown" style="margin:-8px 0 12px"></div>'
-
-    def action(do, label, ico, cls="", confirm_text=""):
-        onsubmit = f' onsubmit="return confirm(\'{confirm_text}\');"' if confirm_text else ""
-        cls_attr = f' class="{cls}"' if cls else ""
-        return f'<form method="post" action="/action"{onsubmit}><input type="hidden" name="do" value="{do}"><button{cls_attr} type="submit">{icon(ico)}{label}</button></form>'
-
-    def profile_row(item):
-        name = item.get("name", "")
-        on = name == active_profile
-        return (
-            f'<div class="list-row"><span class="fd-dot {"c-ok" if on else "c-off"}"></span>'
-            f'<div style="min-width:0;flex:1"><b>{esc(name or "Profil")}</b> <span class="badge b-gray">{esc(item.get("zoom", 100))}%</span>'
-            f'<div class="xs dim" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{esc(item.get("url", ""))}</div></div>'
-            f'<form method="post" action="/profile-switch"><input type="hidden" name="name" value="{esc(name)}"><button class="{"light" if on else ""}" type="submit">{"Aktiv" if on else "Skift"}</button></form>'
-            f'<form method="post" action="/profile-remove"><input type="hidden" name="name" value="{esc(name)}"><button class="subtle icon-only" type="submit" title="Fjern profil" aria-label="Fjern profil">{icon("trash")}</button></form></div>'
-        )
-
-    tabs = [
-        ("tab-drift", "Drift", "activity"),
-        ("tab-skaerm", "Skærm og hardware", "device-desktop"),
-        ("tab-profiler", "Profiler", "device-tv"),
-        ("tab-strom", "Strøm og Smartdash", "bolt"),
-        ("tab-maskine", "Maskine", "power"),
-    ]
-    body += '<div class="tabs" role="tablist" data-tabs="control">' + "".join(
-        f'<button type="button" role="tab" id="{tid}-btn" aria-controls="{tid}" aria-selected="false">{icon(ico)}{label}</button>' for tid, label, ico in tabs
-    ) + "</div>"
-    body += f"""
-<section class="tab-panel" id="tab-drift" role="tabpanel" aria-labelledby="tab-drift-btn"><div class="tab-cols"><div>
-<fieldset><legend>Kiosktilstand og diagnostik</legend>
-  <div class="grid g3"><div class="tile"><span>Tilstandsmaskine</span><strong>{esc(state.get('state', 'UNKNOWN'))}</strong></div><div class="tile"><span>Seneste selvtest</span><strong>{esc(self_test.get('result', '—'))}</strong></div><div class="tile"><span>Wake-tid</span><strong>{esc(str(self_test.get('wake_time_ms', '—')) + (' ms' if self_test.get('wake_time_ms') is not None else ''))}</strong></div></div>
-  <p class="status">Selvtesten gennemfører en rigtig OFF→ON-cyklus og kontrollerer backend/DPMS, opløsning, Chrome-side, renderer/layout og serviceporte.</p>
-  <div class="row">{action("self_test", "Kør OFF→ON-test", "player-play", "primary")}{action("recover", "Trinvis recovery", "first-aid-kit")}{action("diagnostics", "Lav sikker diagnostik-ZIP", "package")}{f'<a class="btn subtle" href="/diagnostics/latest.zip">{icon("download")}Download seneste ZIP</a>' if has_diagnostics else ''}</div>
-</fieldset>
-</div><div>
-<fieldset><legend>Kiosk og Warden</legend><div class="row">
-  {action("reload", "Genindlæs side", "refresh")}
-  {action("restart_chrome", "Genstart Chrome", "rotate-clockwise")}
-  {action("backup", "Backup config", "archive")}
-</div></fieldset>
-</div></div></section>
-
-<section class="tab-panel" id="tab-skaerm" role="tabpanel" aria-labelledby="tab-skaerm-btn" hidden><div class="tab-cols"><div>
-<fieldset><legend>Skærm og touch</legend><div class="grid">
-  <div class="tile"><span>Aktiv skærm</span><strong>{esc(display_status.get('output', '—'))}</strong></div>
-  <div class="tile"><span>Opløsning</span><strong>{esc(str(display_status.get('width', '—')) + '×' + str(display_status.get('height', '—')))}</strong></div>
-  <div class="tile"><span>Refresh rate</span><strong>{esc(str(display_status.get('refresh_hz', '—')) + ' Hz')}</strong></div>
-  <div class="tile"><span>Touchscreen</span><strong>{esc(touch_name)}</strong></div>
-  <div class="tile"><span>Kalibrering</span><strong>{esc(touch_calibration)}</strong></div>
-  <div class="tile"><span>Seneste input</span><strong>{esc(last_input)}</strong></div>
-  <div class="tile"><span>Backend</span><strong>{esc(display_status.get('backend', '—'))}</strong></div>
-</div></fieldset>
-</div><div>
-<fieldset><legend>Hardware capabilities</legend><div class="grid">
-  <div class="tile"><span>Touch wake</span><strong>{esc(touch_guardian_label(capabilities))}</strong></div>
-  <div class="tile"><span>Lysstyrke</span><strong>{esc(capabilities.get('display',{}).get('brightness_backend') or 'Ikke tilgængelig')}</strong></div>
-  <div class="tile"><span>Lyssensor</span><strong>{'Understøttet' if capabilities.get('sensors',{}).get('illuminance') else 'Ikke tilgængelig'}</strong></div>
-  <div class="tile"><span>Mikrofon</span><strong>{'Understøttet' if capabilities.get('audio',{}).get('microphone') else 'Ikke tilgængelig'}</strong></div>
-  <div class="tile"><span>Batteri</span><strong>{'Understøttet' if capabilities.get('sensors',{}).get('battery') else 'Ikke tilgængelig'}</strong></div>
-</div><div class="row"><form method="post" action="/action"><input type="hidden" name="do" value="probe_capabilities"><button type="submit">{icon("zoom-scan")}Kontroller hardware igen</button></form></div></fieldset>
-</div></div></section>
-
-<section class="tab-panel" id="tab-profiler" role="tabpanel" aria-labelledby="tab-profiler-btn" hidden><div class="tab-cols"><div>
-<fieldset><legend>Kioskprofiler</legend>
-  <p class="status">Hver profil har sin egen URL og zoom. Warden verifierer den valgte URL og bruger den lokale offline-side, hvis dashboardet ikke kan nås.</p>
-  <div>{''.join(profile_row(item) for item in profiles) or '<p class="status">Ingen profiler endnu.</p>'}</div>
-  {''.join(f'<fieldset><legend>{esc(item.get("name","Profil"))}</legend><form method="post" action="/profile-add"><input type="hidden" name="name" value="{esc(item.get("name",""))}"><label>{esc(item.get("name","Profil"))} URL</label><input type="text" name="url" value="{esc(item.get("url",""))}" required><label>Zoom</label><select name="zoom">{render_zoom_options(item.get("zoom",100))}</select><div class="row"><button type="submit">{icon("device-floppy")}Opdatér profil</button></div></form></fieldset>' for item in profiles)}
-  <fieldset><legend>Tilføj profil</legend><form method="post" action="/profile-add"><label>Nyt profilnavn</label><input type="text" name="name" required maxlength="40"><label>URL</label><input type="text" name="url" required placeholder="https://..."><label>Zoom</label><select name="zoom">{render_zoom_options()}</select><div class="row"><button type="submit">{icon("plus")}Tilføj profil</button></div></form></fieldset>
-</fieldset>
-</div><div>
-  <form method="post" action="/profile-automation">
-    <fieldset><legend>Automatisk profilskift</legend>
-      <label><input type="checkbox" name="enabled" value="true"{' checked' if profile_automation.get('enabled') else ''}> Aktivér automatisk profilskift</label>
-      <label>Automatiktype</label><select name="mode"><option value="cycle"{' selected' if profile_automation.get('mode','cycle') == 'cycle' else ''}>Cycle mode</option><option value="schedule"{' selected' if profile_automation.get('mode') == 'schedule' else ''}>Bestemte tidspunkter</option></select>
-      <label>Skift hvert antal minutter (cycle mode)</label><input type="number" name="cycle_minutes" min="1" max="1440" value="{esc(profile_automation.get('cycle_minutes',15))}" required>
-      <label>Profiler i cycle mode</label><div class="choice-grid">{''.join(f'<label><input type="checkbox" name="cycle_profile" value="{esc(item.get("name",""))}"{" checked" if item.get("name") in profile_automation.get("cycle_profiles",[]) else ""}> {esc(item.get("name","Profil"))}</label>' for item in profiles)}</div>
-      <p class="status">Vælg mindst to profiler, når cycle mode er aktiv.</p>
-      <label>Tidsplan (én linje pr. skift: TT:MM=Profilnavn)</label><textarea name="schedule" rows="6" placeholder="07:00=Morgen&#10;18:00=Aften">{esc(chr(10).join(f'{entry.get("time","")}={entry.get("profile","")}' for entry in profile_automation.get('schedule',[])))}</textarea>
-      <p class="status">Cycle følger profilernes rækkefølge. Tidsplanen gentages hver dag og bruger maskinens lokale tid.</p>
-      <div class="row"><button class="primary" type="submit">Gem automatisk profilskift</button></div>
-    </fieldset>
-  </form>
-</div></div></section>
-
-<section class="tab-panel" id="tab-strom" role="tabpanel" aria-labelledby="tab-strom-btn" hidden><div class="tab-cols"><div>
-<fieldset><legend>Strømprofil</legend>
-  <p class="status">Strømbesparelse bruger mindst strøm. Balanceret og Ydelse giver gradvist mere CPU-kraft.</p>
-  <form method="post" action="/power-profile"><label>Aktiv profil</label><select name="profile">{options}</select><div class="row"><button class="primary" type="submit">Skift strømprofil</button></div></form>
-</fieldset>
-</div><div>
-<fieldset><legend>Smartdash-forbindelse</legend>
-  <p class="status">Pause og genoptagelse af <strong>animationer, livekameraer og rendering virker kun, når kiosken viser HA Smartdash</strong>. Skærmens almindelige tænd/sluk via DPMS virker fortsat med andre dashboards, men Warden kan ikke stoppe deres interne animationer eller mediearbejde. HA Smartdash registreres automatisk via Chromes lokale debug-port og kan også styres fra Home Assistant gennem MQTT-entityen Smartdash Rendering.</p>
-  <div class="grid g3" style="margin-top:12px"><div class="tile"><span>Automatisk registrering</span><strong id="smartdashDetected">{'Forbundet' if smartdash.get('supported') else ('Afhængighed mangler' if smartdash.get('error') == 'missing_dependency' else 'Kontakt fejlede' if smartdash.get('error') else 'Ikke registreret')}</strong></div><div class="tile"><span>Tilstand</span><strong id="smartdashState">{esc(smartdash.get('state') or '—')}</strong></div><div class="tile"><span>Build</span><strong id="smartdashBuild">{esc(smartdash.get('release') or smartdash.get('build') or '—')}</strong></div></div>
-  {f'<p class="status" id="smartdashErrorDetail">{esc(smartdash.get("error_message"))}</p>' if smartdash.get('error') else '<p class="status" id="smartdashErrorDetail" style="display:none"></p>'}
-  <div class="row"><button type="button" id="refreshSmartdash">{icon("refresh")}Kontroller igen</button></div>
-</fieldset>
-</div></div></section>
-
-<section class="tab-panel" id="tab-maskine" role="tabpanel" aria-labelledby="tab-maskine-btn" hidden><div class="tab-cols"><div>
-<fieldset><legend>Maskine</legend>
-  <p class="status">Spørger om bekræftelse før genstart eller sluk.</p>
-  <div class="row">
-  {action("reboot", "Genstart maskine", "refresh", "danger", "Genstarte maskinen nu?")}
-  {action("shutdown", "Sluk maskine", "power", "danger", "Slukke maskinen nu?")}
-</div></fieldset>
-</div><div></div></div></section>
-<script>
-document.getElementById('refreshSmartdash').addEventListener('click', async () => {{
-  const response = await fetch('/api/smartdash-status', {{cache:'no-store'}});
-  const data = await response.json();
-  const detected = data.supported ? 'Forbundet' : (data.error === 'missing_dependency' ? 'Afhængighed mangler' : (data.error ? 'Kontakt fejlede' : 'Ikke registreret'));
-  document.getElementById('smartdashDetected').textContent = detected;
-  document.getElementById('smartdashState').textContent = data.state || '—';
-  document.getElementById('smartdashBuild').textContent = data.release || data.build || '—';
-  const detail = document.getElementById('smartdashErrorDetail');
-  if (data.error_message) {{ detail.textContent = data.error_message; detail.style.display = ''; }} else {{ detail.style.display = 'none'; }}
-}});
-document.getElementById('restartWardenManual').addEventListener('click', event => {{
-  let seconds = 5; const button = event.currentTarget; const label = document.getElementById('manualRestartCountdown'); button.disabled = true; label.textContent = `Genstarter om ${{seconds}} sekunder…`;
-  const timer = setInterval(async () => {{ seconds -= 1; label.textContent = `Genstarter om ${{seconds}} sekunder…`; if (seconds <= 0) {{ clearInterval(timer); await fetch('/action', {{method:'POST',headers:{{'Content-Type':'application/x-www-form-urlencoded','X-Warden-CSRF':document.querySelector('meta[name="warden-csrf"]').content}},body:'do=restart_warden'}}); label.textContent = 'Kiosk Warden genstarter…'; }} }}, 1000);
-}});
-</script>"""
-    return body + PAGE_TAIL
-
-
-def render_offline():
-    return PAGE_HEAD.format(title_suffix=" — Offline") + """
-<div class="narrow"><fieldset><legend>Kiosk dashboard unavailable</legend>
-<h1>Kiosk Warden</h1><p>The configured dashboard cannot be reached. Warden is
-still running locally and will return automatically when the dashboard is
-healthy again.</p><p class="status">Check network, DNS, the dashboard service,
-or open Warden from another device for diagnostics.</p></fieldset></div>
-<script>setTimeout(()=>location.reload(),30000)</script>""" + PAGE_TAIL
-
-
-def render_ha_fieldset(conf):
-    """Optional Home Assistant connection section on Connections.
-
-    HA_POWER_ENTITY is always a real <select> populated from HA's own
-    entity list once a token is saved - never a free-text field the user
-    has to guess an entity_id into.
-    """
-    ha_url = conf.get("HA_URL", "")
-    has_token = bool(conf.get("HA_TOKEN"))
-    current_entity = conf.get("HA_POWER_ENTITY", "")
-
-    link = ""
-    if ha_url:
-        link = (
-            f'<div class="sub"><a href="{esc(ha_url.rstrip("/"))}/profile/security" '
-            f'target="_blank" rel="noopener">Opret et Long-Lived Access Token i Home Assistant →</a></div>'
-        )
-
-    if has_token:
-        candidates = ha_client.list_entities(
-            ha_url, conf.get("HA_TOKEN", ""), domain="sensor", device_classes=("power", "energy")
-        )
-        known_ids = {item["entity_id"] for item in candidates}
-        if current_entity and current_entity not in known_ids:
-            candidates.append({"entity_id": current_entity, "name": current_entity})
-        if candidates:
-            options = "".join(
-                f'<option value="{esc(item["entity_id"])}"'
-                f'{" selected" if item["entity_id"] == current_entity else ""}>'
-                f'{esc(item["name"])} ({esc(item["entity_id"])})</option>'
-                for item in candidates
-            )
-            entity_field = f'<label>Strøm/energi-måler</label><select name="HA_POWER_ENTITY">{options}</select>'
-        else:
-            entity_field = '<div class="sub">Ingen strøm- eller energi-målere fundet i Home Assistant.</div>'
-    else:
-        entity_field = '<div class="sub">Gem og test forbindelsen ovenfor for at vælge måleren.</div>'
-
-    return f"""
-<form method="post" action="/save-ha">
-  <fieldset>
-    <legend>Home Assistant</legend>
-    <div class="sub">Valgfrit. Lader Kiosk Warden vise et strøm/energi-tal fra Home Assistant på Oversigt-siden.</div>
-    <label>Home Assistant URL</label>
-    <input type="text" name="HA_URL" value="{esc(ha_url)}" placeholder="http://homeassistant.local:8123">
-    {link}
-    <label>Long-Lived Access Token (tomt ved gem = behold nuværende; tømmes, hvis adressen ændres)</label>
-    <input type="password" name="HA_TOKEN" placeholder="••••••••">
-    {entity_field}
-    <div class="row"><button class="primary" type="submit">{icon("device-floppy")}Gem og test forbindelse</button></div>
-  </fieldset>
-</form>
-<form method="post" action="/test-ha"><div class="row" style="margin:0 0 16px"><button type="submit">{icon("plug")}Test Home Assistant-forbindelse</button></div></form>
-"""
-
-
-def render_mqtt(conf, message=None, error=None):
-    body = PAGE_HEAD.format(title_suffix=" — Forbindelser")
-    body += render_page_header("Forbindelser", conf, "Opsæt MQTT og den valgfrie forbindelse til Home Assistant.")
-    body += render_nav("/mqtt", conf) + render_message(message, error)
-    topic = f'home/kiosk/{conf.get("KIOSK_ID", "kiosk")}'
-    body += f"""
-<div class="tab-cols"><div>
-<form method="post" action="/save-mqtt">
-  <fieldset>
-    <legend>Broker</legend>
-    <label>Broker host/IP</label>
-    <input type="text" name="MQTT_HOST" value="{esc(conf.get('MQTT_HOST',''))}" required>
-    <label>Broker port</label>
-    <input type="number" name="MQTT_PORT" value="{esc(conf.get('MQTT_PORT',''))}" required>
-    <label>Brugernavn</label>
-    <input type="text" name="MQTT_USER" value="{esc(conf.get('MQTT_USER',''))}">
-    <label>Password (tomt = behold nuværende; tømmes, hvis adressen ændres)</label>
-    <input type="password" name="MQTT_PASS" placeholder="••••••••">
-    <label>Stats-interval (sekunder)</label>
-    <input type="number" name="STATS_INTERVAL" value="{esc(conf.get('STATS_INTERVAL',''))}" required>
-    <div class="row"><button class="primary" type="submit">{icon("device-floppy")}Gem og genstart MQTT</button></div>
-  </fieldset>
-</form>
-<form method="post" action="/test-mqtt"><div class="row" style="margin:0 0 16px"><button type="submit">{icon("plug")}Test MQTT-forbindelse</button></div></form>
-</div><div>
-  <fieldset>
-    <legend>Home Assistant</legend>
-    <p class="status">Kiosk-id bestemmer topic'et og bruges af MQTT discovery.</p>
-    <div class="grid g2" style="margin-top:12px"><div class="tile"><span>Base topic</span><strong>{esc(topic)}</strong></div><div class="tile"><span>Kiosk-id</span><strong>{esc(conf.get('KIOSK_ID', 'kiosk'))}</strong></div></div>
-  </fieldset>
-{render_ha_fieldset(conf)}
-</div></div>
-"""
-    return body + PAGE_TAIL
-
-
-def render_settings(conf, message=None, error=None):
-    body = PAGE_HEAD.format(title_suffix=" — System")
-    body += render_page_header("System", conf, "Tilpas identitet, lokale porte, skærm, login og strømfunktioner.")
-    body += render_nav("/settings", conf)
-    body += render_message(message, error)
-
-    body += '<div class="tab-cols"><div>'
-    body += f"""
-<form method="post" action="/save">
-  <fieldset>
-    <legend>Kiosk</legend>
-    <label>Navn på kiosken</label>
-    <input type="text" name="KIOSK_NAME" value="{esc(conf.get('KIOSK_NAME',''))}" required>
-    <label>Kiosk-id (a-z 0-9 _, bruges i MQTT-topics)</label>
-    <input type="text" name="KIOSK_ID" value="{esc(conf.get('KIOSK_ID',''))}" required>
-    <label>Base topic (bruges af MQTT og Home Assistant)</label>
-    <input type="text" name="BASE_TOPIC" value="{esc(conf.get('BASE_TOPIC',''))}" required>
-    <label>Web-UI port</label>
-    <input type="number" name="KIOSK_WEBUI_PORT" min="1024" max="65535" value="{esc(conf.get('KIOSK_WEBUI_PORT', BIND_PORT))}" required>
-    <div class="status">Når porten ændres, genstarter kun Web-UI'en, og browseren viderestilles automatisk.</div>
-    <label>VNC port</label><input type="number" name="KIOSK_VNC_PORT" min="1024" max="65535" value="{esc(conf.get('KIOSK_VNC_PORT', '5900'))}" required>
-    <label>noVNC port</label><input type="number" name="KIOSK_NOVNC_PORT" min="1024" max="65535" value="{esc(conf.get('KIOSK_NOVNC_PORT', '6080'))}" required>
-    <div class="status">Alle tre lokale serviceporte konfliktkontrolleres før de gemmes.</div>
-    <label>Skærm-backend</label><select name="KIOSK_SCREEN_BACKEND">{''.join(f'<option value="{item}"{" selected" if conf.get("KIOSK_SCREEN_BACKEND", "auto") == item else ""}>{item}</option>' for item in ('auto','gnome-x11','cinnamon-x11','x11','wayland-wlopm','wayland-kde','raspberry-pi','ddc','cec'))}</select>
-    <label><input type="checkbox" name="KIOSK_TOUCH_WAKE" value="true"{' checked' if conf.get('KIOSK_TOUCH_WAKE','true') == 'true' else ''}> Sikker touch-to-wake</label>
-    <label><input type="checkbox" name="KIOSK_AUTO_BRIGHTNESS" value="true"{' checked' if conf.get('KIOSK_AUTO_BRIGHTNESS') == 'true' else ''}> Automatisk lysstyrke, når både skærm og lyssensor understøttes</label>
-    <label>Minimum lysstyrke (%)</label><input type="number" name="KIOSK_BRIGHTNESS_MIN" min="1" max="100" value="{esc(conf.get('KIOSK_BRIGHTNESS_MIN','15'))}">
-    <label>Maksimum lysstyrke (%)</label><input type="number" name="KIOSK_BRIGHTNESS_MAX" min="1" max="100" value="{esc(conf.get('KIOSK_BRIGHTNESS_MAX','100'))}">
-    <label>Brugerfladesprog</label>
-    <select name="UI_LANGUAGE"><option value="en"{' selected' if conf.get('UI_LANGUAGE', 'en') == 'en' else ''}>English</option><option value="da"{' selected' if conf.get('UI_LANGUAGE') == 'da' else ''}>Dansk</option></select>
-    <label>Automatisk logud efter 12 timer</label>
-    <select name="WEBUI_AUTO_LOGOUT"><option value="true"{' selected' if conf.get('WEBUI_AUTO_LOGOUT', 'true') == 'true' else ''}>Til</option><option value="false"{' selected' if conf.get('WEBUI_AUTO_LOGOUT') == 'false' else ''}>Fra</option></select>
-    <div class="row"><button class="primary" type="submit">{icon("device-floppy")}Gem og genstart</button></div>
-  </fieldset>
-</form>
-</div><div>
-{render_look_panel()}
-<form method="post" action="/change-password">
-  <fieldset>
-    <legend>Skift administrator-login</legend>
-    <label>Brugernavn</label>
-    <input type="text" name="username" value="{esc(conf.get('WEBUI_USERNAME', 'admin'))}" required minlength="3" maxlength="40" autocomplete="username">
-    <label>Nuværende password</label>
-    <input type="password" name="current_password" required autocomplete="current-password">
-    <label>Nyt password (min. 8 tegn)</label>
-    <input type="password" name="password" required minlength="8">
-    <label>Gentag nyt password</label>
-    <input type="password" name="password2" required minlength="8">
-    <div class="row"><button type="submit">{icon("key")}Skift password</button></div>
-  </fieldset>
-</form>
-
-<div class="status">VNC-passworden styres automatisk af Kiosk Warden-login og skal ikke indtastes.</div>
-
-"""
-    body += render_kontrolrum_card(conf)
-    body += "</div></div>"
-    body += PAGE_TAIL
-    return body
-
-
-def render_kontrolrum_card(conf):
-    if SSO is None:
-        return ""
-    info = SSO.status()
-    username = conf.get("WEBUI_USERNAME") or "admin"
-    ticked = SSO.user_allowed(username)
-    if info["enabled"]:
-        state = f"Slået til. Nøgle {esc(info['fingerprint'])}…"
-    elif not info["readable"]:
-        state = "Indstillingerne kan ikke læses. Lav en ny SSO-nøgle."
-    else:
-        state = "Slået fra. Lav en SSO-nøgle, og sæt den ind i Kontrolrum."
-    used = info["last_used"]
-    used_text = "Ikke brugt endnu."
-    if used:
-        stamp = time.strftime("%d-%m-%Y %H:%M", time.localtime(used.get("at", 0)))
-        used_text = f"Senest brugt {esc(stamp)} fra {esc(used.get('ip', ''))} som {esc(used.get('user', ''))}."
-    rejected = ""
-    if info["rejected_ip"]:
-        stamp = time.strftime("%d-%m-%Y %H:%M", time.localtime(info["rejected_at"] or 0))
-        rejected = f'<div class="msg error">Seneste afviste forsøg {esc(stamp)} fra {esc(info["rejected_ip"])} ({esc(info["rejected_text"])}).</div>'
-    missing = ""
-    if info["enabled"] and not info["peers"]:
-        missing = '<div class="msg error">Skriv Kontrolrums IP-adresse herunder. Indtil da afvises alle login fra Kontrolrum.</div>'
-    off_form = ""
-    if info["enabled"]:
-        off_form = """<form method="post" action="/kontrolrum/off" onsubmit="return confirm('Slå login fra Kontrolrum fra? Nøglen slettes.')"><div class="row"><button type="submit">Slå fra</button></div></form>"""
-    key_label = "Ny nøgle" if info["enabled"] else "Lav SSO-nøgle"
-    key_confirm = ' onsubmit="return confirm(\'Lav en ny nøgle? Den gamle holder op med at virke med det samme.\')"' if info["enabled"] else ""
-    return f"""
-<fieldset id="kontrolrum">
-  <legend>Login fra Kontrolrum</legend>
-  <div class="status">Kontrolrum logger ind med en nøgle i stedet for et password. Det virker kun fra Kontrolrums egen adresse.</div>
-  <div class="status">{state}</div>
-  <div class="status">{used_text}</div>
-  {rejected}{missing}
-  <form method="post" action="/kontrolrum/key"{key_confirm}><div class="row"><button type="submit">{key_label}</button></div></form>
-  {off_form}
-  <form method="post" action="/kontrolrum/peers">
-    <label>Kontrolrums IP-adresse</label>
-    <input type="text" name="ips" value="{esc(', '.join(info['peers']))}" maxlength="400" autocomplete="off" spellcheck="false" placeholder="fx 192.168.1.28">
-    <div class="row"><button type="submit">Gem adresse</button></div>
-  </form>
-  <form method="post" action="/kontrolrum/user">
-    <label><input type="checkbox" name="allowed" value="true"{' checked' if ticked else ''}> {esc(username)} må logges ind fra Kontrolrum</label>
-    <div class="row"><button type="submit">Gem</button></div>
-  </form>
-</fieldset>
-"""
-
-
-def render_kontrolrum_key(conf, key):
-    body = PAGE_HEAD.format(title_suffix=" — Kontrolrum")
-    body += render_page_header("Login fra Kontrolrum", conf, "Sæt nøglen ind under Automatisk login på Kiosk Warden-tjenesten i Kontrolrum.")
-    body += render_nav("/settings")
-    body += f"""
-<div class="narrow">
-  <div class="msg error">Kopiér nøglen nu. Den vises kun denne ene gang.</div>
-  <fieldset><legend>SSO-nøgle</legend><code style="overflow-wrap:anywhere">{esc(key)}</code></fieldset>
-  <div class="row"><a href="/settings#kontrolrum">Færdig</a></div>
-</div>
-"""
-    body += PAGE_TAIL
-    return body
-
-
-def render_port_change(conf, new_port):
-    body = PAGE_HEAD.format(title_suffix=" — Web-UI port")
-    body += f"""
-<div class="narrow">
-  <div class="row" style="margin:0 0 16px">{render_logo(30)}<b style="font-size:17px">Kiosk Warden</b></div>
-  <fieldset>
-    <legend>Web-UI porten er ændret</legend>
-    <p>Forbinder til den nye adresse…</p>
-    <p class="status"><a id="newWebuiUrl" href="#">Fortsæt manuelt</a></p>
-  </fieldset>
-</div>
-<script>
-  const target = `${{location.protocol}}//${{location.hostname}}:{int(new_port)}/settings`;
-  document.getElementById('newWebuiUrl').href = target;
-  setTimeout(() => location.replace(target), 3500);
-</script>
-"""
-    body += PAGE_TAIL
-    return body
+    return render_page("/control", conf, message, error)
 
 
 def render_vnc(conf, message=None, error=None, active=None):
-    body = PAGE_HEAD.format(title_suffix=" — Fjernstyring")
-    body += render_page_header("Fjernstyring", conf, "Åbn en midlertidig fjernsession til kioskens aktuelle skærm.")
-    active = vnc_is_active() if active is None else active
-    body += render_nav("/vnc", conf)
-    body += render_message(message, error)
-    if active:
-        body += f"""
-<div class="row">
-  <button class="primary" type="button" onclick="document.getElementById('vncframe').requestFullscreen()">{icon("maximize")}Fuld skærm</button>
-  <button type="button" onclick="reloadFrame()">{icon("refresh")}Genopfrisk forbindelse</button>
-  <form method="post" action="/vnc/stop" style="display:inline">
-    <button class="danger" type="submit">{icon("player-stop")}Stop VNC</button>
-  </form>
-</div>
-<div class="vnc-frame">
-  <iframe id="vncframe" allowfullscreen></iframe>
-</div>
-<div class="status">VNC er aktiv og lukker automatisk, når siden lukkes.</div>
-<script>
-  const vncPassword = "{esc(vnc_password_from_conf(conf))}";
-  function vncUrl() {{
-    const host = encodeURIComponent(location.hostname);
-    const port = {int(conf.get("KIOSK_NOVNC_PORT", "6080"))};
-    return 'http://' + host + ':' + port + '/vnc.html?autoconnect=true&resize=scale&reconnect=true&host=' + host + '&port=' + port + '&_=' + Date.now() + '#password=' + encodeURIComponent(vncPassword);
-  }}
-  function reloadFrame() {{
-    document.getElementById('vncframe').src = vncUrl();
-  }}
-  async function startFrame() {{
-    for (let attempt = 0; attempt < 24; attempt++) {{
-      try {{
-        const response = await fetch('/vnc/status', {{cache: 'no-store'}});
-        if ((await response.json()).ready) break;
-      }} catch (error) {{}}
-      await new Promise(resolve => setTimeout(resolve, 250));
-    }}
-    reloadFrame();
-  }}
-  function heartbeat() {{
-    fetch('/vnc/heartbeat', {{method: 'POST', cache: 'no-store', keepalive: true, headers: {{'X-Warden-CSRF': document.querySelector('meta[name="warden-csrf"]').content}}}});
-  }}
-  heartbeat();
-  setInterval(heartbeat, 1000);
-  startFrame();
-</script>
-"""
-    else:
-        body += f"""
-<div class="row">
-  <form method="post" action="/vnc/start" style="display:inline">
-    <button class="primary" type="submit">{icon("player-play")}Start VNC</button>
-  </form>
-</div>
-<div class="vnc-empty">
-  <div>{icon("device-desktop")}<div class="status">VNC er slukket. Tryk på Start VNC for at forbinde.</div></div>
-</div>
-"""
-    body += PAGE_TAIL
-    return body
+    return render_page("/vnc", conf, message, error, active=active)
 
 
-def render_server(conf):
-    body = PAGE_HEAD.format(title_suffix=" — Server") + render_page_header("Server", conf, machine.DESCRIPTION) + render_nav("/server", conf)
-    return body + machine.render_body(conf) + PAGE_TAIL
+def render_apps(conf):
+    return render_page("/apps", conf)
+
+
+def render_reserve(conf):
+    return render_page("/reserve", conf)
+
+
+def render_machine(conf, chart_range=None):
+    return render_page("/machine", conf, chart_range=chart_range)
+
+
+def render_settings(conf, message=None, error=None):
+    return render_page("/settings", conf, message, error)
+
+
+def render_mqtt(conf, message=None, error=None):
+    return render_page("/mqtt", conf, message, error)
+
+
+def render_updates(conf, message=None, error=None):
+    return render_page("/updates", conf, message, error)
+
+
+def render_kontrolrum_key(conf, key):
+    return render_page("/settings", conf, key=key)
+
+
+def render_kontrolrum_card(conf):
+    page_settings.bind(SV)
+    return page_settings.render_kontrolrum_card(conf)
+
+
+def render_port_change(conf, new_port):
+    page_settings.bind(SV)
+    return ui_shell.bare("Web-UI port", page_settings.render_port_change(conf, new_port))
+
+
+def render_login(conf, next_path="/", error=None, username="", remember=True):
+    page_settings.bind(SV)
+    return ui_shell.bare("Log ind", page_settings.render_login(conf, next_path, error, username, remember))
+
+
+def render_first_run(message=None, error=None, username="admin"):
+    page_settings.bind(SV)
+    return ui_shell.bare("Opsætning", page_settings.render_first_run(message, error, username))
+
+
+def render_offline():
+    page_settings.bind(SV)
+    return ui_shell.bare("Offline", page_settings.render_offline())
+
+
+# ---------- Overblik ----------
+def screen_state():
+    """"on", "off" or "unknown"."""
+    return {"ON": "on", "OFF": "off"}.get(read_file(os.path.join(KIOSK_DIR, "screen_state"), "").upper(), "unknown")
+
+
+def profile_data():
+    """Profile names and the active one, read from profiles.json (no process per poll)."""
+    try:
+        with open(PROFILES_PATH, encoding="utf-8") as handle:
+            items = [item for item in json.load(handle).get("profiles", []) if isinstance(item, dict) and item.get("name")]
+    except (OSError, ValueError, AttributeError):
+        return [], None
+    active = read_file(os.path.join(KIOSK_DIR, "active_profile"), "")
+    current = next((item for item in items if item["name"] == active), items[0] if items else None)
+    return [item["name"] for item in items], current and {"name": current["name"], "url": current.get("url", "")}
+
+
+def uptime_seconds():
+    try:
+        with open("/proc/uptime", encoding="utf-8") as handle:
+            return int(float(handle.read().split()[0]))
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def last_day(now):
+    """What the kiosk did the last 24 hours, and the newest events."""
+    since = now - 86400
+    try:
+        _, events = history_stores()
+        items = events.read()
+        covered = charts.coverage([t for t, _ in chart_records("24t", now)], since, now)
+        day = {"from": since, "to": now,
+               **{kind: charts.state_spans(items, kind, since, now, covered) for kind in ("health", "chrome", "screen")}}
+        newest = [{key: item[key] for key in ("t", "kind", "value", "step") if key in item} for item in items if item["t"] >= since]
+        return day, newest[-12:][::-1]
+    except Exception as exc:  # a broken history file must never take the page down
+        print(f"history: {exc}", file=sys.stderr)
+        return None, []
+
+
+def overview_data():
+    samples = telemetry_data()
+    live = samples[-1] if samples else {}
+    try:
+        usage = shutil.disk_usage(HOME)
+        disk_free, disk_total = usage.free, usage.total
+    except OSError:
+        disk_free = disk_total = None
+    profiles, profile = profile_data()
+    day, events = last_day(int(time.time()))
+    return {
+        "samples": samples[-12:], "health": read_file(os.path.join(KIOSK_DIR, "health_state"), "?"),
+        "chrome": chrome_is_running(), "screen": screen_state(), "profile": profile, "profiles": profiles,
+        "cpu": [sample.get("cpu") for sample in samples[-60:]],
+        "stats": {"cpu": live.get("cpu"), "ram": read_ram_percent(), "disk": read_disk_percent(), "temp": read_cpu_temp(),
+                  "uptime_s": uptime_seconds(), "disk_free": disk_free, "disk_total": disk_total, "ip": read_ip()},
+        "update": _update_available(), "version": current_version(), "day": day, "events": events,
+    }
+
+
+# ---------- the screen: picture and direct control ----------
+CDP_PORT = 9222
+SHOT_SECONDS = 10
+_shot = {"at": 0.0, "data": None}
+_shot_lock = threading.Lock()
+
+
+def _shot_from_chrome():
+    """A JPEG of the kiosk page through Chrome's debug port, at most 960 pixels wide."""
+    try:
+        import websocket  # python3-websocket, like chrome-lifecycle.py
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"http://127.0.0.1:{CDP_PORT}/json/list", timeout=2) as reply:
+            pages = [item for item in json.load(reply) if item.get("type") == "page" and item.get("webSocketDebuggerUrl")]
+        if not pages:
+            return None
+        connection = websocket.create_connection(pages[0]["webSocketDebuggerUrl"], timeout=4, suppress_origin=True)
+        try:
+            def call(number, method, params=None):
+                connection.send(json.dumps({"id": number, "method": method, "params": params or {}}))
+                while True:
+                    answer = json.loads(connection.recv())
+                    if answer.get("id") == number:
+                        return answer["result"]
+
+            view = call(1, "Page.getLayoutMetrics")["cssVisualViewport"]
+            width, height = view["clientWidth"], view["clientHeight"]
+            clip = {"x": view.get("pageX", 0), "y": view.get("pageY", 0), "width": width, "height": height,
+                    "scale": min(1.0, 960 / width)}
+            return base64.b64decode(call(2, "Page.captureScreenshot", {"format": "jpeg", "quality": 60, "clip": clip})["data"])
+        finally:
+            connection.close()
+    except Exception:  # no module, no Chrome, no page: try the display instead
+        return None
+
+
+def _shot_from_display():
+    try:
+        result = subprocess.run(["import", "-window", "root", "-resize", "960x>", "-quality", "60", "jpg:-"], capture_output=True,
+                                timeout=8, env={**os.environ, "DISPLAY": os.environ.get("DISPLAY") or ":0"})
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout if result.returncode == 0 and result.stdout else None
+
+
+def grab_screen():
+    """(image bytes, None) or (None, why not). Kept in memory for a few seconds, never stored.
+    Looking at the screen never turns it on."""
+    if screen_state() == "off":
+        return None, "Skærmen er slukket."
+    with _shot_lock:
+        if time.monotonic() - _shot["at"] >= SHOT_SECONDS:
+            _shot.update(data=_shot_from_chrome() or _shot_from_display(), at=time.monotonic())
+        data = _shot["data"]
+    return (data, None) if data else (None, "Skærmbilledet kan ikke hentes lige nu.")
+
+
+KIOSK_PLAIN_VERBS = ("screen_on", "screen_off", "keyboard_on", "keyboard_off", "reload", "hard_reload")
+KIOSK_LEVEL_VERBS = ("brightness", "volume", "microphone")
+KIOSK_CHOICES = {"zoom": (50, 75, 90, 100, 110, 125, 150, 175, 200),
+                 "window_mode": ("Kiosk", "Fullscreen", "Windowed", "Maximized"), "theme": ("Dark", "Light", "Auto")}
+KIOSK_STATE_SECONDS = 3
+_kiosk_state = {"at": 0.0, "value": None, "dir": None}
+_kiosk_lock = threading.Lock()
+
+
+def _kiosk_script(*args, timeout):
+    """(output, None) or (None, error) from "mqtt-control.sh state|do"."""
+    script = os.path.join(KIOSK_DIR, "mqtt-control.sh")
+    # An older script ignores the arguments and would start a second MQTT listener.
+    if "do_action" not in read_file(script, ""):
+        return None, "Skærmen kan ikke styres fra webfladen på denne maskine."
+    try:
+        result = subprocess.run([script, *args], capture_output=True, text=True, timeout=timeout, start_new_session=True)
+    except subprocess.TimeoutExpired:
+        return None, "Maskinen svarede ikke i tide."
+    except OSError:
+        return None, "Skærmen kan ikke styres fra webfladen på denne maskine."
+    if result.returncode != 0:
+        lines = result.stderr.strip().splitlines()
+        return None, (lines[-1][:300] if lines else "Det lykkedes ikke.")
+    return result.stdout, None
+
+
+def kiosk_state(fresh=False):
+    """GET /api/kiosk: {"ok": true, "state": {...}} or {"ok": false, "error": ...}."""
+    with _kiosk_lock:
+        if fresh or _kiosk_state["dir"] != KIOSK_DIR or time.monotonic() - _kiosk_state["at"] >= KIOSK_STATE_SECONDS:
+            output, error = _kiosk_script("state", timeout=8)
+            value = {"ok": False, "error": error}
+            if output is not None:
+                try:
+                    state = json.loads(output)
+                    value = {"ok": True, "state": state} if isinstance(state, dict) and "screen" in state else value
+                except ValueError:
+                    pass
+            _kiosk_state.update(value=value, at=time.monotonic(), dir=KIOSK_DIR)
+        return _kiosk_state["value"]
+
+
+def kiosk_arguments(request):
+    """The script arguments for {"do": verb, "value": ...}, or None when it is not allowed."""
+    if not isinstance(request, dict):
+        return None
+    verb, value = request.get("do"), request.get("value")
+    if verb in KIOSK_PLAIN_VERBS:
+        return (verb,) if value is None else None
+    if verb in KIOSK_LEVEL_VERBS:
+        return (verb, str(value)) if type(value) is int and 0 <= value <= 100 else None
+    if verb in KIOSK_CHOICES:
+        choices = KIOSK_CHOICES[verb]
+        return (verb, str(value)) if type(value) is type(choices[0]) and value in choices else None
+    if verb == "url":
+        return (verb, value) if isinstance(value, str) and len(value) <= 2000 and re.fullmatch(PROFILE_URL_RE, value) else None
+    return None
+
+
+def kiosk_do(request):
+    """POST /api/kiosk: (answer, http status)."""
+    args = kiosk_arguments(request)
+    if args is None:
+        return {"ok": False, "error": "Ukendt handling."}, 400
+    output, error = _kiosk_script("do", *args, timeout=90)
+    state = kiosk_state(fresh=True)
+    if output is None:
+        return {"ok": False, "error": error}, 200
+    return {"ok": True, "state": state.get("state")}, 200
+
+
+def manifest():
+    return {"name": "Kiosk Warden", "short_name": "Warden", "start_url": "/", "scope": "/", "display": "standalone",
+            "background_color": "#10151b", "theme_color": "#10151b",
+            "icons": [{"src": f"/icon-{size}.png", "sizes": f"{size}x{size}", "type": "image/png"} for size in (192, 512)]}
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -2495,6 +1552,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _wants_json(self):
+        """True for KW.action(): the same POST routes answer with JSON instead of a page."""
+        return self.command == "POST" and self.headers.get("X-Warden-Json") == "1"
+
+    def _done(self, render, *args, status=200, **texts):
+        if self._wants_json():
+            answer = {"ok": not texts.get("error"), "message": texts.get("message"), "error": texts.get("error")}
+            if texts.get("error"):
+                answer["field"] = page_settings.error_field(texts["error"])
+            return self._send_json(answer, status)
+        return self._send_html(render(*args, **texts), status)
+
+    def _send_bytes(self, data, content_type, cache="no-store"):
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Cache-Control", cache)
+        self._security_headers()
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def _redirect(self, location, cookie=None):
         if "\r" in location or "\n" in location:
             location = "/"
@@ -2518,6 +1596,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _authenticated(self, conf):
         return bool(conf.get("WEBUI_PASSWORD_HASH")) and valid_session(self._session_token(), conf, self.client_address[0])
 
+    def _done_redirect(self, location, cookie=None):
+        if self._wants_json():
+            return self._send_json({"ok": True}, cookie=cookie)
+        return self._redirect(location, cookie)
+
     def _login_redirect(self, requested="/"):
         return self._redirect("/login?" + urllib.parse.urlencode({"next": safe_next(requested)}))
 
@@ -2526,6 +1609,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         if parsed.path == "/icon.svg":
             return self._serve_icon()
+        if parsed.path == "/manifest.webmanifest":
+            return self._send_bytes(json.dumps(manifest()).encode(), "application/manifest+json", "public, max-age=86400")
+        if parsed.path in ui_icons.PNG:
+            return self._send_bytes(ui_icons.PNG[parsed.path], "image/png", "public, max-age=86400")
         if parsed.path in STATIC_ASSETS:
             return self._serve_static(parsed.path)
         if parsed.path == "/offline":
@@ -2568,8 +1655,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if parsed.path == "/api/update-status":
             return self._send_json(update_status())
         if parsed.path == "/api/overview":
-            return self._send_json({"samples": telemetry_data()[-12:], "health": read_file(os.path.join(KIOSK_DIR, "health_state"), "?"),
-                                    "chrome": chrome_is_running()})
+            return self._send_json(overview_data())
+        if parsed.path == "/api/kiosk":
+            return self._send_json(kiosk_state())
+        if parsed.path == "/api/control":
+            part = urllib.parse.parse_qs(parsed.query).get("part", [""])[0]
+            return self._send_json(ui_shell.page_screen.data(SV, part))
+        if parsed.path == "/api/screen.jpg":
+            data, reason = grab_screen()
+            if data is None:
+                return self._send_json({"ok": False, "reason": reason})
+            return self._send_bytes(data, "image/png" if data.startswith(b"\x89PNG") else "image/jpeg")
         if parsed.path == "/api/telemetry":
             return self._send_json(telemetry_data())
         if parsed.path == "/api/charts":
@@ -2581,7 +1677,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 return self._send_json({"supported": False})
         if parsed.path == "/server":
-            return self._send_html(render_server(conf))
+            return self._redirect("/apps")
+        if parsed.path == "/apps":
+            return self._send_html(render_apps(conf))
+        if parsed.path == "/reserve":
+            return self._send_html(render_reserve(conf))
+        if parsed.path == "/machine":
+            return self._send_html(render_machine(conf, chart_range=self._chart_range(parsed)))
         if parsed.path.startswith("/api/server"):
             return self._send_json(*machine.api_get(parsed.path, urllib.parse.parse_qs(parsed.query)))
         if parsed.path == "/vnc":
@@ -2595,7 +1697,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if parsed.path == "/mqtt":
             return self._send_html(render_mqtt(conf))
         if parsed.path in ("/", ""):
-            return self._send_html(render_dashboard(conf, chart_range=self._chart_range(parsed)))
+            return self._send_html(render_dashboard(conf))
         self.send_response(404)
         self.end_headers()
 
@@ -2633,24 +1735,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def _kontrolrum_settings(self, path, fields, conf):
         if SSO is None:
-            return self._send_html(render_settings(conf, error="Login fra Kontrolrum er ikke tilgængeligt."), status=503)
+            return self._done(render_settings, conf, error="Login fra Kontrolrum er ikke tilgængeligt.", status=503)
         try:
             if path == "/kontrolrum/key":
                 return self._send_html(render_kontrolrum_key(conf, SSO.create_key(conf.get("WEBUI_USERNAME") or "admin")))
             if path == "/kontrolrum/off":
                 SSO.disable()
-                return self._send_html(render_settings(conf, message="Login fra Kontrolrum er slået fra."))
+                return self._done(render_settings, conf, message="Login fra Kontrolrum er slået fra.")
             if path == "/kontrolrum/peers":
                 good, bad = kontrolrum_sso.parse_peers(fields.get("ips", [""])[0][:400])
                 if bad:
-                    return self._send_html(render_settings(conf, error="Kunne ikke læse: " + ", ".join(bad[:3])))
+                    return self._done(render_settings, conf, error="Kunne ikke læse: " + ", ".join(bad[:3]))
                 SSO.set_peers(good)
-                return self._send_html(render_settings(conf, message="Kontrolrums adresse er gemt."))
+                return self._done(render_settings, conf, message="Kontrolrums adresse er gemt.")
             SSO.set_user(conf.get("WEBUI_USERNAME") or "admin", fields.get("allowed", [""])[0] == "true")
-            return self._send_html(render_settings(conf, message="Gemt."))
+            return self._done(render_settings, conf, message="Gemt.")
         except (OSError, ValueError) as error:
             detail = str(error) if isinstance(error, ValueError) else "Indstillingen kunne ikke gemmes."
-            return self._send_html(render_settings(conf, error=detail))
+            return self._done(render_settings, conf, error=detail)
 
     def do_POST(self):
         parsed = urllib.parse.urlsplit(self.path)
@@ -2672,9 +1774,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             pw = fields.get("password", [""])[0]
             pw2 = fields.get("password2", [""])[0]
             if not re.fullmatch(r"[A-Za-z0-9._-]{3,40}", username):
-                return self._send_html(render_first_run(error="Brugernavn skal være 3–40 tegn og kun bruge bogstaver, tal, punktum, bindestreg eller underscore."))
+                return self._send_html(render_first_run(error="Brugernavn skal være 3–40 tegn og kun bruge bogstaver, tal, punktum, bindestreg eller underscore.", username=username))
             if len(pw) < 8 or pw != pw2:
-                return self._send_html(render_first_run(error="Password skal være mindst 8 tegn og matche i begge felter."))
+                return self._send_html(render_first_run(error="Adgangskoden skal være mindst 8 tegn og matche i begge felter.", username=username))
             conf["WEBUI_USERNAME"] = username
             conf["WEBUI_PASSWORD_HASH"] = hash_password(pw)
             write_conf(conf)
@@ -2698,7 +1800,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             username_ok = hmac.compare_digest(username.encode(), expected_username.encode())
             password_ok = verify_password(password, conf.get("WEBUI_PASSWORD_HASH", ""))
             if not username_ok or not password_ok:
-                return self._send_html(render_login(conf, next_path, "Forkert brugernavn eller password."), status=401)
+                remember = fields.get("remember", ["false"])[0] == "true"
+                return self._send_html(render_login(conf, next_path, "Forkert brugernavn eller adgangskode.", username, remember), status=401)
             clear_login_failures(client_ip)
             remember = fields.get("remember", ["false"])[0] == "true"
             duration = REMEMBER_TTL if remember or conf.get("WEBUI_AUTO_LOGOUT", "true") == "false" else SESSION_TTL
@@ -2715,6 +1818,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         if parsed.path in ("/kontrolrum/key", "/kontrolrum/off", "/kontrolrum/peers", "/kontrolrum/user"):
             return self._kontrolrum_settings(parsed.path, fields, conf)
+
+        if parsed.path == "/api/kiosk":
+            try:
+                request = json.loads(raw or "null")
+            except ValueError:
+                request = None
+            return self._send_json(*kiosk_do(request))
 
         if parsed.path == "/api/server/action":
             return self._send_json(*machine.api_action(raw))
@@ -2733,7 +1843,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if parsed.path == "/save":
             err = validate_settings(fields)
             if err:
-                return self._send_html(render_settings(conf, error=err))
+                return self._done(render_settings, conf, error=err)
             previous_conf = dict(conf)
             old_webui_port = int(conf.get("KIOSK_WEBUI_PORT", BIND_PORT))
             for key in ["KIOSK_NAME", "KIOSK_ID", "BASE_TOPIC", "MQTT_HOST", "MQTT_USER", "MQTT_PORT", "STATS_INTERVAL", "KIOSK_WEBUI_PORT", "KIOSK_VNC_PORT", "KIOSK_NOVNC_PORT", "KIOSK_SCREEN_BACKEND", "KIOSK_BRIGHTNESS_MIN", "KIOSK_BRIGHTNESS_MAX"]:
@@ -2771,20 +1881,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if result.returncode != 0:
                     conf["KIOSK_WEBUI_PORT"] = str(old_webui_port)
                     write_conf(conf)
-                    return self._send_html(render_settings(conf, error=result.stderr.strip() or "Kunne ikke genstarte Web-UI."))
+                    return self._done(render_settings, conf, error=result.stderr.strip() or "Kunne ikke genstarte Web-UI.")
+                if self._wants_json():
+                    return self._send_json({"ok": True, "port": new_webui_port})
                 return self._send_html(render_port_change(conf, new_webui_port))
-            return self._redirect("/settings")
+            return self._done_redirect("/settings")
 
         if parsed.path == "/save-mqtt":
             host = fields.get("MQTT_HOST", [""])[0].strip()
             port = fields.get("MQTT_PORT", [""])[0].strip()
             interval = fields.get("STATS_INTERVAL", [""])[0].strip()
             if not host:
-                return self._send_html(render_mqtt(conf, error="MQTT host må ikke være tom."))
+                return self._done(render_mqtt, conf, error="MQTT-serverens adresse må ikke være tom.")
             if not port.isdigit() or not 1 <= int(port) <= 65535:
-                return self._send_html(render_mqtt(conf, error="MQTT porten skal være mellem 1 og 65535."))
+                return self._done(render_mqtt, conf, error="MQTT-porten skal være mellem 1 og 65535.")
             if not interval.isdigit() or int(interval) < 1:
-                return self._send_html(render_mqtt(conf, error="Stats-interval skal være mindst 1 sekund."))
+                return self._done(render_mqtt, conf, error="Målingerne skal sendes mindst hvert sekund (1 eller mere).")
             password = fields.get("MQTT_PASS", [""])[0]
             if password:
                 conf["MQTT_PASS"] = password
@@ -2797,12 +1909,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             write_conf(conf)
             run("systemctl", "--user", "restart", "kiosk-mqtt-stats.service", "kiosk-mqtt-control.service")
             run(os.path.join(KIOSK_DIR, "mqtt-discovery.sh"))
-            return self._send_html(render_mqtt(read_conf(), message="MQTT-indstillingerne er gemt og services er genstartet."))
+            ok, detail = test_mqtt_connection(conf)
+            if ok:
+                return self._done(render_mqtt, read_conf(), message="MQTT-indstillingerne er gemt, og forbindelsen virker.")
+            return self._done(render_mqtt, read_conf(), error=f"Gemt, men MQTT-forbindelsen fejlede: {detail or 'ingen forbindelse'}")
 
         if parsed.path == "/save-ha":
             ha_url = fields.get("HA_URL", [""])[0].strip()
             if ha_url and not re.match(r"https?://", ha_url, re.I):
-                return self._send_html(render_mqtt(conf, error="Home Assistant URL skal starte med http:// eller https://."))
+                return self._done(render_mqtt, conf, error="Home Assistant URL skal starte med http:// eller https://.")
             token = fields.get("HA_TOKEN", [""])[0]
             if token:
                 conf["HA_TOKEN"] = token
@@ -2815,40 +1930,40 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if conf.get("HA_URL") and conf.get("HA_TOKEN"):
                 ok, msg = ha_client.test_connection(conf["HA_URL"], conf["HA_TOKEN"])
                 if ok:
-                    return self._send_html(render_mqtt(conf, message=f"Home Assistant-forbindelse gemt. {msg}"))
-                return self._send_html(render_mqtt(conf, error=msg))
-            return self._send_html(render_mqtt(conf, message="Home Assistant-forbindelse gemt."))
+                    return self._done(render_mqtt, conf, message=f"Home Assistant-forbindelse gemt. {msg}")
+                return self._done(render_mqtt, conf, error=f"Gemt, men forbindelsen til Home Assistant fejlede: {msg}")
+            return self._done(render_mqtt, conf, message="Home Assistant-forbindelse gemt.")
 
         if parsed.path == "/test-mqtt":
             ok, detail = test_mqtt_connection(conf)
             if ok:
-                return self._send_html(render_mqtt(conf, message="MQTT-forbindelsen virker."))
-            return self._send_html(render_mqtt(conf, error=f"MQTT-forbindelsen fejlede: {detail or 'ingen forbindelse'}"))
+                return self._done(render_mqtt, conf, message="MQTT-forbindelsen virker.")
+            return self._done(render_mqtt, conf, error=f"MQTT-forbindelsen fejlede: {detail or 'ingen forbindelse'}")
 
         if parsed.path == "/test-ha":
             if not conf.get("HA_URL") or not conf.get("HA_TOKEN"):
-                return self._send_html(render_mqtt(conf, error="URL og token skal begge udfyldes."))
+                return self._done(render_mqtt, conf, error="URL og token skal begge udfyldes.")
             ok, detail = ha_client.test_connection(conf["HA_URL"], conf["HA_TOKEN"])
             if ok:
-                return self._send_html(render_mqtt(conf, message=f"Home Assistant-forbindelsen virker. {detail}"))
-            return self._send_html(render_mqtt(conf, error=detail))
+                return self._done(render_mqtt, conf, message=f"Home Assistant-forbindelsen virker. {detail}")
+            return self._done(render_mqtt, conf, error=detail)
 
         if parsed.path == "/change-password":
             username = fields.get("username", [""])[0].strip()
             pw = fields.get("password", [""])[0]
             pw2 = fields.get("password2", [""])[0]
             if not verify_password(fields.get("current_password", [""])[0], conf.get("WEBUI_PASSWORD_HASH", "")):
-                return self._send_html(render_settings(conf, error="Det nuværende password er forkert."))
+                return self._done(render_settings, conf, error="Den nuværende adgangskode er forkert.")
             if not re.fullmatch(r"[A-Za-z0-9._-]{3,40}", username):
-                return self._send_html(render_settings(conf, error="Brugernavn skal være 3–40 tegn og kun bruge bogstaver, tal, punktum, bindestreg eller underscore."))
+                return self._done(render_settings, conf, error="Brugernavn skal være 3–40 tegn og kun bruge bogstaver, tal, punktum, bindestreg eller underscore.")
             if len(pw) < 8 or pw != pw2:
-                return self._send_html(render_settings(conf, error="Password skal være mindst 8 tegn og matche i begge felter."))
+                return self._done(render_settings, conf, error="Adgangskoden skal være mindst 8 tegn og matche i begge felter.")
             conf["WEBUI_USERNAME"] = username
             conf["WEBUI_PASSWORD_HASH"] = hash_password(pw)
             write_conf(conf)
             run("systemctl", "--user", "restart", "kiosk-vnc.service")
             token = create_session(conf)
-            return self._redirect("/settings", self._session_cookie(token))
+            return self._done_redirect("/settings", self._session_cookie(token))
 
         if parsed.path == "/update":
             channel = fields.get("channel", [read_file(UPDATE_CHANNEL_PATH, "stable")])[0]
@@ -2857,8 +1972,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 handle.write(channel + "\n")
             ok, msg = start_self_update(channel)
             if ok:
-                return self._redirect("/updates?started=1")
-            return self._send_html(render_updates(conf, error=msg))
+                return self._done_redirect("/updates?started=1")
+            return self._done(render_updates, conf, error=msg)
 
         if parsed.path == "/update-channel":
             channel = "beta" if fields.get("channel", ["stable"])[0] == "beta" else "stable"
@@ -2871,34 +1986,36 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     _update_cache["checked_at"] = time.time()
                     _update_cache["error"] = None
             except Exception as exc:
-                return self._send_html(render_updates(conf, error=f"Kanalen blev gemt, men update-tjek fejlede: {exc}"))
-            return self._send_html(render_updates(conf, message=f"Opdateringskanal sat til {channel.title()}."))
+                with _update_lock:
+                    _update_cache["latest"] = None  # it belonged to the other channel
+                return self._done(render_updates, conf, error=f"Kanalen blev gemt, men update-tjek fejlede: {exc}")
+            return self._done(render_updates, conf, message=f"Opdateringskanal sat til {channel.title()}.")
 
         if parsed.path == "/power-profile":
             ok, msg = set_power_profile(fields.get("profile", [""])[0])
             if ok:
                 run(os.path.join(KIOSK_DIR, "mqtt-discovery.sh"))
-                return self._send_html(render_control(conf, message=msg))
-            return self._send_html(render_control(conf, error=msg))
+                return self._done(render_control, conf, message=msg)
+            return self._done(render_control, conf, error=msg)
 
         if parsed.path == "/profile-add":
             name = fields.get("name", [""])[0].strip()
             url = fields.get("url", [""])[0].strip()
             zoom = fields.get("zoom", ["100"])[0].strip()
             if not re.fullmatch(r"[A-Za-z0-9 ÆØÅæøå._-]{1,40}", name) or not re.fullmatch(PROFILE_URL_RE, url) or not zoom.isdigit() or int(zoom) not in {50,75,90,100,110,125,150,175,200}:
-                return self._send_html(render_control(conf, error="Ugyldig profil, URL eller zoom."))
+                return self._done(render_control, conf, error="Ugyldig profil, URL eller zoom.")
             result = subprocess.run([os.path.join(KIOSK_DIR, "profile-manager.py"), "add", name, url, zoom], timeout=10)
             if result.returncode == 0:
                 run(os.path.join(KIOSK_DIR, "mqtt-discovery.sh"))
-            return self._send_html(render_control(read_conf(), message="Kioskprofil gemt." if result.returncode == 0 else None, error="Profilen kunne ikke gemmes." if result.returncode else None))
+            return self._done(render_control, read_conf(), message="Kioskprofil gemt." if result.returncode == 0 else None, error="Profilen kunne ikke gemmes." if result.returncode else None)
 
         if parsed.path == "/profile-remove":
             name = fields.get("name", [""])[0]
             result = subprocess.run([os.path.join(KIOSK_DIR, "profile-manager.py"), "remove", name], timeout=10)
             if result.returncode == 0:
                 run(os.path.join(KIOSK_DIR, "mqtt-discovery.sh"))
-                return self._send_html(render_control(read_conf(), message=f"Profilen {name} er fjernet."))
-            return self._send_html(render_control(conf, error="Den sidste profil eller den valgte profil kunne ikke fjernes."))
+                return self._done(render_control, read_conf(), message=f"Profilen {name} er fjernet.")
+            return self._done(render_control, conf, error="Den sidste profil eller den valgte profil kunne ikke fjernes.")
 
         if parsed.path == "/profile-switch":
             name = fields.get("name", [""])[0]
@@ -2906,8 +2023,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if result.returncode == 0:
                 run("systemctl", "--user", "restart", "kiosk-mqtt-control.service")
                 run(os.path.join(KIOSK_DIR, "mqtt-discovery.sh"))
-                return self._send_html(render_control(read_conf(), message=f"Skiftet til profilen {name}."))
-            return self._send_html(render_control(conf, error="Profilen kunne ikke aktiveres."))
+                return self._done(render_control, read_conf(), message=f"Skiftet til profilen {name}.")
+            return self._done(render_control, conf, error="Profilen kunne ikke aktiveres.")
 
         if parsed.path == "/profile-automation":
             enabled = "true" if fields.get("enabled", ["false"])[0] == "true" else "false"
@@ -2926,21 +2043,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         raise ValueError
                     schedule.append({"time": clock, "profile": profile})
             except (ValueError, TypeError):
-                return self._send_html(render_control(conf, error="Tidsplanen skal bruge formatet TT:MM=Profilnavn."))
+                return self._done(render_control, conf, error="Tidsplanen skal bruge formatet TT:MM=Profilnavn.")
             result = subprocess.run([os.path.join(KIOSK_DIR, "profile-manager.py"), "automation", enabled, mode, minutes, json.dumps(cycle_profiles), json.dumps(schedule)], timeout=10)
             if result.returncode != 0:
-                return self._send_html(render_control(conf, error="Automatisk profilskift kunne ikke gemmes. Kontroller profilnavnene."))
+                return self._done(render_control, conf, error="Automatisk profilskift kunne ikke gemmes. Kontroller profilnavnene.")
             run("systemctl", "--user", "restart", "kiosk-profile-scheduler.service")
-            return self._send_html(render_control(read_conf(), message="Automatisk profilskift er gemt."))
+            return self._done(render_control, read_conf(), message="Automatisk profilskift er gemt.")
 
         if parsed.path == "/vnc/start":
             mark_vnc_activity()
             run("systemctl", "--user", "restart", "kiosk-vnc.service", "kiosk-novnc.service")
-            return self._redirect("/vnc")
+            return self._done_redirect("/vnc")
 
         if parsed.path == "/vnc/stop":
             stop_vnc_services()
-            return self._redirect("/vnc")
+            return self._done_redirect("/vnc")
 
         if parsed.path == "/vnc/heartbeat":
             mark_vnc_activity()
@@ -2952,45 +2069,39 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if parsed.path == "/rollback":
             version = fields.get("version", [""])[0]
             if not re.fullmatch(r"\d+\.\d+\.\d+", version):
-                return self._send_html(render_updates(conf, error="Ugyldig rollback-version."))
+                return self._done(render_updates, conf, error="Ugyldig rollback-version.")
             script = os.path.join(KIOSK_DIR, "self-update.sh")
             result = subprocess.run(["systemd-run", "--user", "--wait", "--pipe", "--collect",
                                      "--unit", f"kiosk-rollback-{int(time.time())}", script, "rollback", version],
                                     capture_output=True, text=True, timeout=90)
             output = (result.stdout or result.stderr).strip()
             if output.startswith("ROLLEDBACK"):
-                return self._send_html(render_updates(conf, message=f"Gendannet til {version}. Siden genstarter…"))
-            return self._send_html(render_updates(conf, error=output or "Rollback fejlede."))
+                return self._done(render_updates, conf, message=f"Gendannet til {version}. Siden genstarter…")
+            return self._done(render_updates, conf, error=output or "Rollback fejlede.")
 
         if parsed.path == "/action":
             action = fields.get("do", [""])[0]
             if action == "reload":
                 chrome_focus_and_key("F5")
             elif action == "restart_chrome":
-                run("systemctl", "--user", "restart", "kiosk-chrome.service")
+                return self._outcome(["systemctl", "--user", "restart", "kiosk-chrome.service"], 60,
+                                     "Browseren genstartes.", "Browseren kunne ikke genstartes.")
             elif action == "backup":
-                run(os.path.join(KIOSK_DIR, "backup-kiosk.sh"), timeout=30)
+                return self._outcome([os.path.join(KIOSK_DIR, "backup-kiosk.sh")], 30,
+                                     "Kopien af indstillingerne er gemt.", "Kopien kunne ikke gemmes.")
             elif action == "self_test":
-                result = subprocess.run([os.path.join(KIOSK_DIR, "kiosk-self-test.sh")], capture_output=True, text=True, timeout=120)
-                if result.returncode == 0:
-                    return self._send_html(render_control(conf, message="OFF→ON-test bestået."))
-                return self._send_html(render_control(conf, error="OFF→ON-test fejlede. Se testresultatet og diagnostikpakken."))
+                return self._outcome([os.path.join(KIOSK_DIR, "kiosk-self-test.sh")], 120,
+                                     "Testen gik godt: skærmen kunne vågne.", "Testen fejlede. Se hvad der ikke virkede herunder.")
             elif action == "recover":
-                result = subprocess.run([os.path.join(KIOSK_DIR, "warden-state.sh"), "recover", "WebUI command"], capture_output=True, text=True, timeout=90)
-                if result.returncode == 0:
-                    return self._send_html(render_control(conf, message="Trinvis recovery blev godkendt."))
-                return self._send_html(render_control(conf, error="Recovery kunne ikke godkende kiosken."))
+                return self._outcome([os.path.join(KIOSK_DIR, "warden-state.sh"), "recover", "WebUI command"], 90,
+                                     "Skærmen blev rettet og svarer igen.", "Fejlen kunne ikke rettes.")
             elif action == "diagnostics":
-                result = subprocess.run([os.path.join(KIOSK_DIR, "create-diagnostics.sh")], capture_output=True, text=True, timeout=45)
-                if result.returncode == 0:
-                    return self._send_html(render_control(conf, message="Diagnostikpakken er klar til download."))
-                return self._send_html(render_control(conf, error="Diagnostikpakken kunne ikke oprettes."))
+                return self._outcome([os.path.join(KIOSK_DIR, "create-diagnostics.sh")], 45,
+                                     "Fejloplysningerne er samlet.", "Fejloplysningerne kunne ikke samles.")
             elif action == "probe_capabilities":
-                result = subprocess.run([os.path.join(KIOSK_DIR, "capability-probe.py")], capture_output=True, text=True, timeout=20)
-                if result.returncode == 0:
-                    run(os.path.join(KIOSK_DIR, "mqtt-discovery.sh"))
-                    return self._send_html(render_control(conf, message="Hardware-capabilities er opdateret."))
-                return self._send_html(render_control(conf, error="Hardware-proben fejlede."))
+                return self._outcome([os.path.join(KIOSK_DIR, "capability-probe.py")], 20,
+                                     "Maskinen er undersøgt igen.", "Maskinen kunne ikke undersøges.",
+                                     after=os.path.join(KIOSK_DIR, "mqtt-discovery.sh"))
             elif action == "restart_warden":
                 unit = f"kiosk-warden-restart-{int(time.time())}"
                 subprocess.run(["systemd-run", "--user", "--collect", "--on-active=1s", "--unit", unit,
@@ -3002,14 +2113,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                 "kiosk-profile-scheduler.service",
                                 "kiosk-chrome.service", "kiosk-webui.service"],
                                timeout=10, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return self._done(render_control, conf, message="Styringen genstarter om et øjeblik.")
             elif action == "reboot":
                 run_bg("sudo", "/sbin/reboot")
             elif action == "shutdown":
                 run_bg("sudo", "/sbin/poweroff")
-            return self._redirect("/control")
+            return self._done_redirect("/control")
 
         self.send_response(404)
         self.end_headers()
+
+    def _outcome(self, command, timeout, good, bad, after=None):
+        """Run one of the screen page's actions and say how it went."""
+        try:
+            done = subprocess.run(command, capture_output=True, text=True, timeout=timeout).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            done = False
+        if done and after:
+            run(after)
+        return self._done(render_control, read_conf(), **({"message": good} if done else {"error": bad}))
 
     def _serve_icon(self):
         if os.path.exists(ICON_PATH):

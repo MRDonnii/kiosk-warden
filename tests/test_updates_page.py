@@ -41,120 +41,91 @@ class UpdatesPageTest(unittest.TestCase):
             conf = {"KIOSK_NAME": "Test kiosk"}
             updates = SERVER.render_updates(conf)
             settings = SERVER.render_settings(conf)
-            self.assertIn("<span>Opdateringer</span>", updates)
-            self.assertIn("Seneste på Stable", updates)
-            self.assertIn('value="beta"', updates)
-            self.assertIn("Dedicated update page", updates)
-            self.assertIn("Gendan tidligere version", updates)
-            self.assertIn("Komplet changelog", updates)
-            self.assertIn("Tjek for updates", updates)
-            self.assertIn("updateProgressFill", updates)
-            self.assertIn("Genstart Kiosk Warden", updates)
-            self.assertIn("Genstart maskinen", updates)
-            self.assertIn("restart_warden", updates)
-            self.assertIn("Genstarter om ${seconds} sekunder", updates)
+            self.assertIn('<a href="/updates" aria-current="page">Opdateringer</a>', updates)
+            for text in ("Nyeste udgave", 'value="beta"', "Dedicated update page", "Tidligere udgave", "Alle ændringer",
+                         "Søg efter opdatering", 'id="updateProgressFill"', "Genstart Kiosk Warden", "Genstart maskinen",
+                         'data-restart="restart_warden"'):
+                self.assertIn(text, updates)
             self.assertNotIn("Release-kanal og installation", settings)
             self.assertNotIn("Gendan tidligere version", settings)
 
-    def test_control_page_owns_operations_and_power_profile(self):
+    def test_control_page_owns_the_screen_and_not_the_machine(self):
         conf = {"KIOSK_NAME": "Test kiosk", "KIOSK_ID": "test"}
-        original = SERVER.current_power_profile
-        SERVER.current_power_profile = lambda: "power-saver"
-        try:
-            control = SERVER.render_control(conf)
-            dashboard = SERVER.render_dashboard(conf)
-        finally:
-            SERVER.current_power_profile = original
-        self.assertIn("<span>Kiosk</span>", control)
-        self.assertIn("Strømbesparelse", control)
-        self.assertIn('id="restartWardenManual"', control)
-        self.assertIn("Genstart Kiosk Warden", control)
-        self.assertIn("Genstart maskine", control)
-        self.assertNotIn("Skærmbillede", control)
+        control = SERVER.render_control(conf)
+        dashboard = SERVER.render_dashboard(conf)
+        machine = SERVER.render_machine(conf)
+        script = SERVER.STATIC_ASSETS["/static/page-screen.js"][1].decode()
+        self.assertIn('data-key="screen"', control)
+        for tab in ("tab-nu", "tab-profiler", "tab-skaerm", "tab-drift"):
+            self.assertIn(f'id="{tab}"', control)
+        self.assertIn('href="/vnc"', control)
+        for ident in ("restartWardenManual", "skTest", "skRecover", "skDiag", "skBackup"):
+            self.assertIn(ident, script)
+        for route in ("/api/control", "/profile-add", "/profile-remove", "/profile-switch", "/profile-automation",
+                      "/power-profile", "/api/smartdash-status", "/diagnostics/latest.zip"):
+            self.assertIn(route, script)
+        self.assertNotIn("Genstart maskine", control)
         self.assertNotIn("/screenshot.jpg", control)
         self.assertNotIn("Hurtige handlinger", dashboard)
         self.assertNotIn("/screenshot.jpg", dashboard)
-        self.assertIn('id="kgPanel"', dashboard)
-        self.assertIn('id="kg-tl-24t"', dashboard)
-        self.assertIn("Flere målinger (netværk, CPU-frekvens, disk)", dashboard)
-        self.assertNotIn("<canvas", dashboard)
-        self.assertIn("Smartdash-forbindelse", control)
-        self.assertIn("refreshSmartdash", control)
-        self.assertIn("animationer, livekameraer og rendering virker kun", control)
+        self.assertIn('id="kgPanel"', machine)
+        self.assertIn('id="kg-tl-24t"', machine)
+        self.assertIn("Flere målinger (netværk, CPU-frekvens, disk)", machine)
+        self.assertNotIn("<canvas", machine)
+        self.assertIn("kan animationer og kameraer kun sættes på pause, hvis skærmen viser HA Smartdash", script)
 
-    def test_search_in_top_bar_in_both_menu_placements(self):
-        """The search (Ctrl K) also shows with the menu at the top (Fleetdeck),
-        finds every page in the menu, and the phone gets a search button."""
-        conf = dict(SERVER.DEFAULTS, KIOSK_NAME="Test kiosk", KIOSK_ID="test")
-        nav = SERVER.render_nav("/", conf)
-        search = nav[nav.index('<label class="fd-search">'):]
-        search = search[:search.index("</label>")]
-        self.assertNotIn("top-hide", search)
-        self.assertNotIn("only-desktop", search)
-        self.assertLess(nav.index('class="fd-topnav'), nav.index('<label class="fd-search">'))
-        for path, label, *_ in SERVER._nav_items():
-            self.assertIn(f'<a href="{path}" role="option"', search)
-            self.assertIn(f"<span>{label}</span>", search)
-        self.assertIn('href="/settings#udseende" role="option"', search)
-        self.assertIn('data-keywords="Opsætning version', search)
-        self.assertIn('data-search-open aria-label="Søg"', nav)
-        css, js = SERVER.ui_assets.APP_CSS, SERVER.ui_assets.APP_JS
-        self.assertIn("[data-nav='top'] .fd-search { flex: 0 1 300px;", css)
-        self.assertIn(".search-open .fd-search { display: flex;", css)
+    def test_search_finds_every_page(self):
+        """The search (Ctrl K) finds every page in the menu and the appearance settings."""
+        page = SERVER.render_dashboard(dict(SERVER.DEFAULTS, KIOSK_NAME="Test kiosk", KIOSK_ID="test"))
+        search = page[page.index('id="kwFind"'):]
+        search = search[:search.index("</dialog>")]
+        for entry in SERVER.ui_shell.PAGES:
+            self.assertIn(f'<a href="{entry["path"]}" data-keywords=', search)
+            self.assertIn(f'<span>{entry["label"]}</span>', search)
+        self.assertIn('href="/settings#udseende"', search)
+        self.assertIn('data-find aria-label="Søg"', page)
+        js = SERVER.STATIC_ASSETS["/static/app.js"][1].decode()
         self.assertIn("words.every(", js)
-        self.assertIn("event.key === 'ArrowDown'", js)
-        self.assertIn("[data-search-open]", js)
+        self.assertIn("e.key==='ArrowDown'", js)
 
     def test_navigation_is_structured_and_bilingual(self):
         conf = dict(SERVER.DEFAULTS, KIOSK_NAME="Test kiosk", KIOSK_ID="test")
-        nav = SERVER.render_nav("/mqtt")
-        side = nav[nav.index('class="fd-navbar"'):]
-        side = side[:side.index("</nav>")]
-        expected = [f"<span>{label}</span>" for label in ("Status", "Kiosk", "Fjernstyring", "Forbindelser", "Opdateringer", "System")]
-        self.assertEqual(sorted(side.index(label) for label in expected), [side.index(label) for label in expected])
-        self.assertIn('href="/mqtt" data-active', side)
-        self.assertIn('href="/logout"', nav)
-        self.assertNotIn('href="/logout"', side)
-
         connections_da = SERVER.render_mqtt(conf)
         system_da = SERVER.render_settings(conf)
+        side = connections_da[connections_da.index('<nav class="kw-nav"'):]
+        side = side[:side.index("</nav>")]
+        expected = [f"<span>{label}</span>" for label in ("Overblik", "Skærm", "Apps", "Reserve", "Maskine", "Indstillinger")]
+        self.assertEqual(sorted(side.index(label) for label in expected), [side.index(label) for label in expected])
+        self.assertIn('data-key="settings" title="Indstillinger" aria-current="page"', side)
+        self.assertIn('href="/logout"', connections_da)
+        self.assertNotIn('href="/logout"', side)
+
         self.assertIn("Opsæt MQTT og den valgfrie forbindelse til Home Assistant.", connections_da)
         self.assertIn('action="/save-ha"', connections_da)
         self.assertNotIn('action="/save-ha"', system_da)
-        self.assertIn("Tilpas identitet, lokale porte, skærm, login og strømfunktioner.", system_da)
+        self.assertIn("Udseendet gemmes i denne browser. Alt andet gælder for hele maskinen.", system_da)
 
         connections_en = SERVER.localize_html(connections_da, "en")
         system_en = SERVER.localize_html(system_da, "en")
-        self.assertIn("<span>Connections</span>", connections_en)
+        self.assertIn(">Connections</a>", connections_en)
         self.assertIn("Configure MQTT and the optional Home Assistant connection.", connections_en)
-        self.assertIn("Configure identity, local ports, display, login, and power features.", system_en)
+        self.assertIn("The appearance is saved in this browser. Everything else applies to the whole machine.", system_en)
 
-    def test_fleetdeck_design_assets_and_appearance(self):
-        css = SERVER.ui_assets.APP_CSS
-        self.assertNotIn("border-left", css)
-        self.assertIn("[data-skin='aurora']", css)
+    def test_design_assets_and_appearance(self):
+        css = SERVER.STATIC_ASSETS["/static/app.css"][1].decode()
         self.assertIn("/static/inter.woff2", css)
-        self.assertEqual(SERVER.ui_assets.INTER_WOFF2[:4], b"wOF2")
-        for path in ("/static/app.css", "/static/app.js", "/static/inter.woff2"):
+        self.assertEqual(SERVER.STATIC_ASSETS["/static/inter.woff2"][1][:4], b"wOF2")
+        for path in ("/static/app.css", "/static/app.js"):
             self.assertIn(path, SERVER.STATIC_ASSETS)
-        # Glød (dark, top menu) is the default until another look is saved in the browser.
-        self.assertIn("g('kw-skin','ember')", SERVER.PAGE_HEAD)
-        self.assertIn("g('kw-theme','dark')", SERVER.PAGE_HEAD)
-        self.assertIn("g('kw-nav','top')", SERVER.PAGE_HEAD)
         settings = SERVER.render_settings(dict(SERVER.DEFAULTS, KIOSK_NAME="Test kiosk"))
         self.assertIn('id="udseende"', settings)
-        self.assertIn('data-look="preset" data-value="b"', settings)
-        self.assertNotIn("🏠", SERVER.render_nav("/"))
-
-    def test_profile_zoom_options_have_no_literal_separators(self):
-        options = SERVER.render_zoom_options(100)
-        self.assertNotIn("</option>'<option", options)
-        self.assertIn('<option value="90">90%</option><option value="100" selected>100%</option>', options)
+        self.assertIn('data-kw-theme="gloed"', settings)
+        self.assertNotIn("🏠", settings)
 
     def test_touch_guardian_reports_the_actual_unavailable_reason(self):
-        self.assertEqual(SERVER.touch_guardian_label({"touch": {"guardian": True, "guardian_reason": "ready"}}), "Klar")
-        self.assertEqual(SERVER.touch_guardian_label({"touch": {"guardian_reason": "permission_denied"}}), "Mangler adgang til touch-enheden")
-        self.assertEqual(SERVER.touch_guardian_label({"touch": {"guardian_reason": "event_device_missing"}}), "Touch-enheden er frakoblet")
+        self.assertEqual(SERVER.ui_shell.page_screen.touch_guardian_label({"touch": {"guardian": True, "guardian_reason": "ready"}}), "Klar")
+        self.assertEqual(SERVER.ui_shell.page_screen.touch_guardian_label({"touch": {"guardian_reason": "permission_denied"}}), "Mangler adgang til touch-enheden")
+        self.assertEqual(SERVER.ui_shell.page_screen.touch_guardian_label({"touch": {"guardian_reason": "event_device_missing"}}), "Touch-enheden er frakoblet")
         probe = (ROOT / "scripts" / "capability-probe.py").read_text()
         for reason in ("touch_not_detected", "event_device_missing", "evtest_missing", "permission_denied", "ready"):
             self.assertIn(reason, probe)
@@ -212,11 +183,11 @@ class UpdatesPageTest(unittest.TestCase):
         settings = SERVER.localize_html(SERVER.render_settings(conf), "en")
         control = SERVER.localize_html(SERVER.render_control(conf), "en")
         self.assertEqual("en", SERVER.DEFAULTS["UI_LANGUAGE"])
-        self.assertIn("Interface language", settings)
+        self.assertIn(">Language</label>", settings)
         self.assertIn('value="da"', settings)
-        self.assertIn("Power profile", control)
-        self.assertIn("Restart Kiosk Warden", control)
-        self.assertNotIn("Strømprofil", control)
+        self.assertIn("Troubleshooting", control)
+        self.assertIn("Restart browser", control)
+        self.assertNotIn("Fejlfinding", control)
         self.assertIn('lang="da"', SERVER.localize_html(settings, "da"))
 
     def test_screen_wake_is_idempotent_and_screen_off_does_not_freeze(self):
@@ -251,7 +222,6 @@ class UpdatesPageTest(unittest.TestCase):
         self.assertNotIn("Page.setWebLifecycleState", lifecycle)
         self.assertIn('"active", "idle", "status"', lifecycle)
         self.assertIn('window.BeastPower.setState', lifecycle)
-        self.assertIn("animationer, livekameraer og rendering virker kun", SERVER.render_control({"KIOSK_NAME": "Test kiosk"}))
 
     def test_health_check_does_not_capture_or_store_screenshots(self):
         health = (ROOT / "scripts" / "health-check.sh").read_text()
@@ -401,19 +371,20 @@ class UpdatesPageTest(unittest.TestCase):
         self.assertIn("ExecStartPre=%h/kiosk/sync-vnc-password.sh", service)
         self.assertIn("x11vnc -storepasswd", sync_script)
         self.assertEqual("abcdef12", SERVER.vnc_password_from_conf(conf))
-        self.assertIn("#password=", vnc_page)
-        self.assertIn("VNC er aktiv og lukker automatisk", vnc_page)
-        self.assertIn("Stop VNC", vnc_page)
+        script = SERVER.STATIC_ASSETS["/static/page-screen.js"][1].decode()
+        self.assertIn('data-key="abcdef12"', vnc_page)
+        self.assertIn("#password=", script)
+        self.assertIn("Fjernskærmen lukker selv", vnc_page)
+        self.assertIn("Stop fjernskærm", vnc_page)
         self.assertIn('action="/vnc/stop"', vnc_page)
-        self.assertIn("Start VNC", vnc_off)
+        self.assertIn("Start fjernskærm", vnc_off)
         self.assertIn('action="/vnc/start"', vnc_off)
-        self.assertIn("/vnc/heartbeat", vnc_page)
-        self.assertIn("/vnc/status", vnc_page)
-        self.assertNotIn("sendBeacon", vnc_page)
-        self.assertNotIn("beforeunload", vnc_page)
-        self.assertNotIn("pagehide", vnc_page)
-        self.assertIn("VNC er slukket", vnc_off)
-        self.assertNotIn("#password=", vnc_off)
+        self.assertIn("/vnc/heartbeat", script)
+        self.assertIn("/vnc/status", script)
+        for leaving in ("sendBeacon", "beforeunload", "pagehide"):
+            self.assertNotIn(leaving, script + vnc_page)
+        self.assertIn("Fjernskærmen er slukket", vnc_off)
+        self.assertNotIn("data-key=\"abcdef12", vnc_off)
         installer = (ROOT / "install.sh").read_text()
         server = (ROOT / "webui" / "server.py").read_text()
         self.assertNotIn("ask VNC_PASSWORD", installer)
@@ -444,15 +415,14 @@ class UpdatesPageTest(unittest.TestCase):
     def test_touch_calibration_is_presented_as_a_readable_state(self):
         identity = "1.000000, 0.000000, 0.000000, 0.000000, 1.000000, 0.000000, 0.000000, 0.000000, 1.000000"
         custom = "0.000000, -1.000000, 1.000000, 1.000000, 0.000000, 0.000000, 0.000000, 0.000000, 1.000000"
-        self.assertEqual("Standard", SERVER.calibration_label(identity))
-        self.assertEqual("Tilpasset", SERVER.calibration_label(custom))
-        self.assertEqual("Standard/ukendt", SERVER.calibration_label("not a matrix"))
+        self.assertEqual("Standard", SERVER.ui_shell.page_screen.calibration_label(identity))
+        self.assertEqual("Tilpasset", SERVER.ui_shell.page_screen.calibration_label(custom))
+        self.assertEqual("Standard/ukendt", SERVER.ui_shell.page_screen.calibration_label("not a matrix"))
 
     def test_login_submits_with_enter_and_vnc_has_start_action(self):
         login = SERVER.render_login({"KIOSK_NAME": "Test kiosk"})
         server = (ROOT / "webui" / "server.py").read_text()
-        self.assertIn("event.key === 'Enter'", login)
-        self.assertIn("this.requestSubmit()", login)
+        self.assertIn('<button class="btn primary big wide" type="submit">', login)
         self.assertIn('parsed.path == "/vnc/start"', server)
         self.assertIn('"kiosk-vnc.service", "kiosk-novnc.service"', server)
         self.assertNotIn('warden-state.sh"), "on"', server)
@@ -499,21 +469,12 @@ class UpdatesPageTest(unittest.TestCase):
         manager = (ROOT / "scripts" / "profile-manager.py").read_text()
         scheduler = (ROOT / "scripts" / "profile-scheduler.py").read_text()
         service = (ROOT / "systemd" / "kiosk-profile-scheduler.service").read_text()
-        # The page lists profiles through profile-manager.py, so give it its own kiosk folder with two profiles.
-        with tempfile.TemporaryDirectory() as tmp:
-            kiosk = pathlib.Path(tmp) / "kiosk"
-            kiosk.mkdir()
-            (kiosk / "profile-manager.py").symlink_to(ROOT / "scripts" / "profile-manager.py")
-            (kiosk / "profiles.json").write_text(json.dumps({"profiles": [{"name": "Dag", "url": "http://example.test/", "zoom": 100},
-                                                                          {"name": "Nat", "url": "http://example.test/night", "zoom": 75}]}))
-            with mock.patch.object(SERVER, "KIOSK_DIR", str(kiosk)), mock.patch.dict(os.environ, HOME=tmp):
-                control = SERVER.render_control(dict(SERVER.DEFAULTS, KIOSK_NAME="Test", KIOSK_ID="test"))
-        self.assertIn('action="/profile-automation"', control)
-        self.assertIn("Cycle mode", control)
-        self.assertIn("Bestemte tidspunkter", control)
-        self.assertIn('name="cycle_profile" value="Nat"', control)
-        self.assertIn("Vælg mindst to profiler", control)
-        self.assertIn("Automatic profile switching", SERVER.localize_html(control, "en"))
+        # The page fills in the rows itself; what it sends must still be what the server reads.
+        script = SERVER.STATIC_ASSETS["/static/page-screen.js"][1].decode()
+        for field in ("'enabled'", "'mode'", "'cycle_minutes'", "'cycle_profile'", "'schedule'"):
+            self.assertRegex(script, r"body\.(set|append)\(" + field)
+        self.assertIn("r.time+'='+r.profile", script)
+        self.assertIn("join('\\n')", script)
         self.assertIn('action=="automation"', manager)
         self.assertIn('"cycle_profiles"', manager)
         self.assertIn('action=="switch"', manager)
@@ -587,7 +548,7 @@ class UpdatesPageTest(unittest.TestCase):
     def test_kiosk_url_is_owned_only_by_profiles(self):
         control = SERVER.render_control(dict(SERVER.DEFAULTS, KIOSK_NAME="Test kiosk", KIOSK_ID="test"))
         settings = SERVER.render_settings(dict(SERVER.DEFAULTS, KIOSK_NAME="Test kiosk", KIOSK_ID="test"))
-        self.assertIn("Aktiv visning", control)
+        self.assertIn('id="tab-profiler"', control)
         self.assertNotIn('name="KIOSK_URL"', settings)
         self.assertNotIn("value=\"http://homeassistant.local:8123\" readonly", settings)
         fields = {
@@ -607,19 +568,18 @@ class UpdatesPageTest(unittest.TestCase):
         }
         self.assertIsNone(SERVER.validate_settings(fields))
         fields["BASE_TOPIC"] = ["bad topic"]
-        self.assertIn("Base topic", SERVER.validate_settings(fields))
+        self.assertIn("MQTT-stien", SERVER.validate_settings(fields))
 
     def test_base_topic_save_keeps_custom_value(self):
         server = (ROOT / "webui" / "server.py").read_text()
         self.assertIn('"BASE_TOPIC", "MQTT_HOST"', server)
         self.assertIn("if not conf.get(\"BASE_TOPIC\"):", server)
 
-    def test_redirected_updates_page_resumes_progress_polling(self):
-        page = SERVER.render_updates({"KIOSK_NAME": "Test kiosk"})
-        self.assertIn("function ensureStatusPolling()", page)
-        self.assertIn("if (!pollTimer) pollTimer = setInterval(pollStatus, 800);", page)
-        self.assertIn("if (status.result === 'running') { ensureStatusPolling(); return; }", page)
-        self.assertNotIn("pollTimer = setInterval(pollStatus, 800); setTimeout", page)
+    def test_update_progress_survives_a_reload_and_a_restarting_web_server(self):
+        js = SERVER.STATIC_ASSETS["/static/page-settings.js"][1].decode()
+        self.assertIn("track=kept('kw-upd')", js)
+        self.assertIn("if(s.result==='running')", js)
+        self.assertIn("Kiosk Warden genstarter. Siden venter", js)
 
     def test_real_login_page_replaces_basic_auth_and_uses_session_cookie(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -681,8 +641,8 @@ class UpdatesPageTest(unittest.TestCase):
     def test_connection_checks_and_post_security_are_shipped(self):
         connections = SERVER.render_mqtt(dict(SERVER.DEFAULTS, KIOSK_NAME="Test", KIOSK_ID="test"))
         source = (ROOT / "webui" / "server.py").read_text()
-        self.assertIn('action="/test-mqtt"', connections)
-        self.assertIn('action="/test-ha"', connections)
+        # "Gem og test" is one action; the separate test routes stay for old clients.
+        self.assertEqual(connections.count("Gem og test</span>"), 2)
         self.assertIn('parsed.path == "/test-mqtt"', source)
         self.assertIn('parsed.path == "/test-ha"', source)
         self.assertIn("MAX_POST_BYTES", source)
@@ -719,9 +679,8 @@ class UpdatesPageTest(unittest.TestCase):
         conf = dict(SERVER.DEFAULTS, KIOSK_NAME="Test kiosk", KIOSK_ID="test")
         settings = SERVER.render_settings(conf)
         mqtt = SERVER.render_mqtt(conf)
-        nav = SERVER.render_nav("/mqtt")
         server = (ROOT / "webui" / "server.py").read_text()
-        self.assertIn('href="/mqtt"', nav)
+        self.assertIn('href="/mqtt"', settings)
         self.assertIn("/mqtt", mqtt)
         self.assertIn('name="MQTT_HOST"', mqtt)
         self.assertIn('name="MQTT_PORT"', mqtt)
@@ -751,7 +710,7 @@ class UpdatesPageTest(unittest.TestCase):
             self.assertIn('id="installUpdate" disabled', page)
             self.assertNotIn("Ny version klar", page)
             self.assertIn("/static/app.css", page)
-            self.assertIn("button:disabled", SERVER.ui_assets.APP_CSS)
+            self.assertIn("button:disabled", SERVER.STATIC_ASSETS["/static/app.css"][1].decode())
 
     def test_completed_status_from_an_old_version_is_hidden(self):
         with tempfile.TemporaryDirectory() as tmp:

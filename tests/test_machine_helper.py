@@ -191,19 +191,52 @@ save()
 '''
 
 FAKE_SYSTEMCTL = r'''
-import json, os, sys
+import json, os, signal, sys, time
 FAKE = os.environ["FAKE"]
 with open(os.path.join(FAKE, "calls.jsonl"), "a") as fh:
     fh.write(json.dumps(["systemctl"] + sys.argv[1:]) + "\n")
-units = json.load(open(os.path.join(FAKE, "units.json"))) if os.path.exists(os.path.join(FAKE, "units.json")) else {}
-if sys.argv[1] == "show":
-    u = units.get(sys.argv[2], {"LoadState": "not-found"})
-    print("\n".join(f"{k}={v}" for k, v in u.items()))
-elif sys.argv[1] in ("start", "restart") and units.get(sys.argv[2], {}).get("Fail"):
-    print("Job for " + sys.argv[2] + " failed"); sys.exit(1)
-elif sys.argv[1] == "disable" and sys.argv[2] in units:
-    units[sys.argv[2]]["UnitFileState"] = "disabled"
-    json.dump(units, open(os.path.join(FAKE, "units.json"), "w"))
+path = os.path.join(FAKE, "units.json")
+units = json.load(open(path)) if os.path.exists(path) else {}
+verb = sys.argv[1]
+unit = next((a for a in sys.argv[2:] if not a.startswith("-")), "")
+u = units.get(unit)
+
+def save():
+    json.dump(units, open(path + ".tmp", "w")); os.replace(path + ".tmp", path)
+
+if verb == "show":
+    # "Slow": so many looks before a stopping unit is really stopped.
+    if u and u.get("ActiveState") == "deactivating" and "Slow" in u:
+        u["Slow"] -= 1
+        if u["Slow"] <= 0:
+            u["ActiveState"] = "inactive"
+        save()
+    if u and u.get("Crashing") and u.get("ActiveState") == "active":  # Restart=always brings it back every time
+        u["NRestarts"] += 1
+        save()
+    print("\n".join(f"{k}={v}" for k, v in (u or {"LoadState": "not-found", "ActiveState": "inactive"}).items()))
+elif verb in ("start", "restart") and u:
+    if u.get("Takes"):
+        time.sleep(u["Takes"])
+        units = json.load(open(path))  # others may have written meanwhile
+        u = units[unit]
+    if u.get("Fail"):
+        print("Job for " + unit + " failed"); sys.exit(1)
+    u["ActiveState"] = "failed" if u.get("Dies") else "inactive" if u.get("Type") == "oneshot" else "active"
+    save()
+elif verb == "stop":
+    pid = os.path.join(FAKE, unit + ".pid")
+    if os.path.exists(pid):
+        try:
+            os.killpg(int(open(pid).read()), signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    if u:
+        u["ActiveState"] = "deactivating" if "Slow" in u and u.get("ActiveState") == "active" else "inactive"
+        save()
+elif verb == "disable" and u:
+    u["UnitFileState"] = "disabled"
+    save()
 '''
 
 FAKE_SYSTEMD_RUN = r'''
@@ -218,7 +251,12 @@ delay = os.path.join(FAKE, "systemd-run-delay")
 if os.path.exists(delay):
     import time
     time.sleep(float(open(delay).read()))
-subprocess.run(rest, stdout=subprocess.DEVNULL)
+if os.path.exists(os.path.join(FAKE, "background")):  # like the real one: the answer comes before the work is done
+    unit = next(a.split("=", 1)[1] for a in sys.argv if a.startswith("--unit="))
+    child = subprocess.Popen(rest, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    open(os.path.join(FAKE, unit + ".service.pid"), "w").write(str(child.pid))
+else:
+    subprocess.run(rest, stdout=subprocess.DEVNULL)
 '''
 
 WRAPPER = r'''
@@ -264,7 +302,7 @@ class Machine(unittest.TestCase):
         self.patch = {"CONFIG": str(self.t / "etc" / "machine.json"), "APPS": str(self.t / "etc" / "apps"),
                       "CATALOG": str(self.t / "share" / "apps.json"), "DATA": str(self.data), "STATE": str(self.t / "state" / "kw"),
                       "STANDBY": str(self.t / "etc" / "none.json"), "DEV_ROOT": str(self.t), "ROOT_UID": os.getuid(),
-                      "VERIFY_SECONDS": 0.2, "QUEUE_TIMEOUT": 60, "HELPER": str(self.wrapper),
+                      "VERIFY_SECONDS": 0.2, "POLL": 0.02, "ANSWER_SECONDS": 0.5, "STOP_SECONDS": 3, "QUEUE_TIMEOUT": 60, "HELPER": str(self.wrapper),
                       "ENV": {"PATH": str(self.t / "bin"), "FAKE": str(self.fake), "LC_ALL": "C.UTF-8"}}
         self.write_paths()
         self.config({})
@@ -381,7 +419,7 @@ class InstallTest(Machine):
         self.assertEqual(app["env"], {"GREETING": "hej", "API_TOKEN": None})
         self.assertNotIn("s3cret-value", json.dumps(listed))
         self.assertNotIn("s3cret-value", json.dumps(self.ok("app", "get", "web")))
-        self.assertEqual(listed["version"], 7)
+        self.assertEqual(listed["version"], 8)
 
     def test_names_and_images_that_look_like_flags_are_refused(self):
         for app_id in ("-rf", "--privileged", "a", "Web", "../x", "x/y", "web_old", "x" * 40, "web;id"):
@@ -484,7 +522,7 @@ class CatalogTest(Machine):
         catalog = m.load_catalog()
         self.assertEqual(set(catalog), {"homeassistant", "zigbee2mqtt", "mosquitto"})
         raw = {a["id"]: a for a in json.loads(CATALOG.read_text())["apps"]}
-        conf = {"locked": {"aihub-reserve"}, "keep": ["aihub-reserve:*"], "allow_custom": True, "host_paths": []}
+        conf = {"locked": {"aihub-reserve"}, "keep": ["aihub-reserve:*"], "allow_custom": True, "host_paths": [], "reserve": {}}
         for app_id, entry in catalog.items():
             self.assertTrue(entry["note"] and entry["description"], app_id)
             self.assertEqual(len(entry["host_mounts"]), len(raw[app_id].get("host_mounts", [])), app_id)
@@ -996,7 +1034,7 @@ class StandbyTest(Machine):
         self.assertTrue(self.container("b-app")["State"]["Running"])
         self.assertEqual(self.ok("apps", "standby", "stop")["done"], ["late.service", "b-app", "vm.service", "a-app"])
         self.assertEqual(self.unit_calls(), [["start", "vm.service"], ["start", "late.service"],
-                                             ["stop", "late.service"], ["stop", "vm.service"]])
+                                             ["stop", "--no-block", "late.service"], ["stop", "--no-block", "vm.service"]])
         listed = self.ok("list")
         self.assertEqual([(u["unit"], u["name"], u["order"]) for u in listed["standby_services"]],
                          [("vm.service", "VM", 15), ("late.service", "late.service", 30)])

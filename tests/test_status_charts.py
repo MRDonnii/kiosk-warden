@@ -157,6 +157,7 @@ class ChartMathTests(unittest.TestCase):
 
     def test_axis_steps(self):
         self.assertEqual(charts.nice_step(70), 20)
+        self.assertEqual(charts.y_domain([{"t": 0, "a": (48, 48, 48)}], ["a"])[:2], (47, 49))  # a flat line still has an axis
         self.assertEqual(charts.y_domain([{"t": 0, "a": (43, 41, 48)}, {"t": 1, "a": (61, 60, 63)}], ["a"]), (40, 65, 5))
         ticks = charts.x_ticks(NOW - 86400, NOW, "24t")
         self.assertEqual(len(ticks), 6)
@@ -228,13 +229,13 @@ class DashboardTests(unittest.TestCase):
 
     def test_status_page_has_the_new_charts_and_no_canvas(self):
         conf = {"KIOSK_NAME": "Test", "UI_LANGUAGE": "da"}
-        page = SERVER.render_dashboard(conf, chart_range="7d")
+        page = SERVER.render_machine(conf, chart_range="7d")
         self.assertIn('id="kgPanel" data-range="7d"', page)
         self.assertIn('data-kg-range="7d" data-refresh="300" aria-pressed="true"', page)
         self.assertNotIn("<canvas", page)
         self.assertNotIn("drawChart", page)
         self.assertNotIn("kg-pow-", page)  # no Effekt without Home Assistant
-        self.assertLess(page.index('id="kgPanel"'), page.index('class="kv-grid"'))
+        self.assertLess(page.index('id="kgPanel"'), page.index('id="srv-services"'))
 
     def test_state_changes_are_logged_once(self):
         pathlib.Path(self.tmp.name, "health_state").write_text("ON\n")
@@ -255,8 +256,8 @@ class DashboardTests(unittest.TestCase):
 
     def test_english_labels_do_not_get_translated_twice(self):
         conf = {"KIOSK_NAME": "Test", "UI_LANGUAGE": "en"}
-        page = SERVER.localize_html(SERVER.render_dashboard(conf), "en")
-        panel = page[page.index('id="kgPanel"'):page.index('class="kv-grid"')]
+        page = SERVER.localize_html(SERVER.render_machine(conf), "en")
+        panel = page[page.index('id="kgPanel"'):page.index('id="srv-services"')]
         for danish in ("Belastning", "Genopretn", "Skærm", "Vis som tabel", "Tidspunkt", "målinger"):
             self.assertNotIn(danish, panel)
         self.assertNotIn("Temperaturee", panel)

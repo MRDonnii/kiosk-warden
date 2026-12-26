@@ -15,6 +15,8 @@ ERROR_FILE="$HOME/kiosk/errors"
 CHROME_LIFECYCLE="$HOME/kiosk/chrome-lifecycle.py"
 UPDATE_CHANNEL_FILE="$HOME/kiosk/update_channel"
 POWER_PROFILE_FILE="$HOME/kiosk/power_profile"
+# 1 in "mqtt-control.sh do": the functions then report failures. The listener ignores their exit codes.
+DO_MODE=0
 
 kiosk_output() {
   xrandr --query 2>/dev/null | awk '/ connected/ {print $1; exit}'
@@ -129,7 +131,7 @@ PY
 
 set_kiosk_url() {
   local url="$1"
-  python3 - "$url" <<'PY' >/dev/null 2>&1 || return 0
+  python3 - "$url" <<'PY' >/dev/null 2>&1 || return 1
 import re, sys
 raise SystemExit(0 if re.fullmatch(r"https?://[^\s\"'\\]+", sys.argv[1]) else 1)
 PY
@@ -146,9 +148,11 @@ for item in profiles:
         print(item["name"])
         break
 PY
-)" || return 0
+)" || return 1
   if [[ -n "$profile" ]]; then
-    "$HOME/kiosk/profile-manager.py" switch "$profile" >/dev/null 2>&1 || return 0
+    "$HOME/kiosk/profile-manager.py" switch "$profile" >/dev/null 2>&1 || return 1
+  elif (( DO_MODE )); then
+    return 3
   fi
   source "$HOME/kiosk/kiosk.conf"
   publish_state url "$KIOSK_URL"
@@ -178,7 +182,9 @@ set_zoom() {
   printf '%s%%\n' "$zoom" > "$ZOOM_FILE"
   publish_state page_zoom "${zoom}%"
   focus_chrome
-  xdotool key ctrl+0 || true
+  if ! xdotool key ctrl+0; then
+    (( DO_MODE )) && return 1
+  fi
   case "$zoom" in
     50) keys=5; key="ctrl+minus" ;;
     75) keys=3; key="ctrl+minus" ;;
@@ -196,17 +202,25 @@ set_zoom() {
 }
 
 screen_on() {
-  "$HOME/kiosk/warden-state.sh" on || true
+  local rc=0 state="ON"
+  "$HOME/kiosk/warden-state.sh" on || rc=1
   publish_smartdash_state
-  publish_state screen "ON"
+  # A failed "do" must not tell Home Assistant that the screen changed.
+  (( DO_MODE && rc )) && state="$(cat "$SCREEN_FILE" 2>/dev/null || echo ON)"
+  publish_state screen "$state"
   publish_state warden_state "$(cat "$HOME/kiosk/warden_state" 2>/dev/null || echo UNKNOWN)"
+  return "$rc"
 }
 
 screen_off() {
-  "$HOME/kiosk/warden-state.sh" off || true
+  local rc=0 state="OFF"
+  "$HOME/kiosk/warden-state.sh" off || rc=1
   publish_smartdash_state
-  publish_state screen "OFF"
+  # A failed "do" must not tell Home Assistant that the screen changed.
+  (( DO_MODE && rc )) && state="$(cat "$SCREEN_FILE" 2>/dev/null || echo ON)"
+  publish_state screen "$state"
   publish_state warden_state "$(cat "$HOME/kiosk/warden_state" 2>/dev/null || echo UNKNOWN)"
+  return "$rc"
 }
 
 # On-screen keyboard (Claude AI, 2026-11-21): Chrome runs fullscreen under Openbox, which stacks a fullscreen window
@@ -265,12 +279,14 @@ keyboard_off() {
 
 set_theme() {
   local theme="$1"
+  local rc=0
   case "$theme" in
-    Dark|dark) theme="Dark"; gsettings set org.gnome.desktop.interface color-scheme prefer-dark || true ;;
-    Light|light) theme="Light"; gsettings set org.gnome.desktop.interface color-scheme prefer-light || true ;;
-    Auto|auto) theme="Auto"; gsettings reset org.gnome.desktop.interface color-scheme || true ;;
+    Dark|dark) theme="Dark"; gsettings set org.gnome.desktop.interface color-scheme prefer-dark || rc=1 ;;
+    Light|light) theme="Light"; gsettings set org.gnome.desktop.interface color-scheme prefer-light || rc=1 ;;
+    Auto|auto) theme="Auto"; gsettings reset org.gnome.desktop.interface color-scheme || rc=1 ;;
     *) return 0 ;;
   esac
+  (( DO_MODE && rc )) && return 1
   printf '%s\n' "$theme" > "$THEME_FILE"
   publish_state theme "$theme"
 }
@@ -280,9 +296,13 @@ set_volume() {
   volume="${volume%%%}"
   if ! [[ "$volume" =~ ^[0-9]+$ ]]; then return 0; fi
   if (( volume > 100 )); then volume=100; fi
+  local rc=0
   if command -v pactl >/dev/null 2>&1; then
-    pactl set-sink-volume @DEFAULT_SINK@ "${volume}%" >/dev/null 2>&1 || true
+    pactl set-sink-volume @DEFAULT_SINK@ "${volume}%" >/dev/null 2>&1 || rc=1
+  else
+    rc=1
   fi
+  (( DO_MODE && rc )) && return 1
   printf '%s\n' "$volume" > "$HOME/kiosk/volume"
   publish_state volume "$volume"
 }
@@ -290,14 +310,14 @@ set_volume() {
 set_brightness() {
   local value="${1%%%}"
   [[ "$value" =~ ^[0-9]+$ ]] || return 0
-  value="$($HOME/kiosk/hardware-control.py brightness-set "$value" 2>/dev/null)" || return 0
+  value="$($HOME/kiosk/hardware-control.py brightness-set "$value" 2>/dev/null)" || return 1
   publish_state brightness "$value"
 }
 
 set_microphone() {
   local value="${1%%%}"
   [[ "$value" =~ ^[0-9]+$ ]] || return 0
-  value="$($HOME/kiosk/hardware-control.py microphone-set "$value" 2>/dev/null)" || return 0
+  value="$($HOME/kiosk/hardware-control.py microphone-set "$value" 2>/dev/null)" || return 1
   publish_state microphone "$value"
 }
 
@@ -392,6 +412,140 @@ listen_topic() {
     sleep 5
   done
 }
+
+# --- Direct control without MQTT: "mqtt-control.sh do <verb> [value]" and "mqtt-control.sh state". -----------------
+
+fail() { printf '%s\n' "$1" >&2; exit 1; }
+
+screen_is_off() { [[ "$(cat "$SCREEN_FILE" 2>/dev/null)" == OFF ]]; }
+
+# One-shot calls publish in the background: a missing or dead broker must neither delay nor fail the action.
+use_background_publish() {
+  : "${BASE_TOPIC:=kiosk}"
+  mqtt_pub() {
+    [[ -n "${MQTT_HOST:-}" ]] || return 0
+    local args=(-h "$MQTT_HOST" -p "${MQTT_PORT:-1883}" -t "$1" -m "$2" "${@:3}")
+    [[ -n "${MQTT_USER:-}" ]] && args+=(-u "$MQTT_USER")
+    [[ -n "${MQTT_PASS:-}" ]] && args+=(-P "$MQTT_PASS")
+    timeout 5 mosquitto_pub "${args[@]}" </dev/null >/dev/null 2>&1 &
+  }
+  # Nothing started from here may hold on to the caller's pipes or make it wait for Chrome.
+  restart_kiosk() {
+    systemctl --user restart --no-block kiosk-chrome.service >/dev/null 2>&1 ||
+      { "$HOME/kiosk/start-kiosk.sh" </dev/null >/dev/null 2>&1 & }
+  }
+}
+
+reload_page() {
+  local mode="$1" key="$2"
+  "$CHROME_LIFECYCLE" "$mode" >/dev/null 2>&1 && return 0
+  # A key press would wake a sleeping screen.
+  screen_is_off && return 1
+  focus_chrome
+  xdotool key "$key"
+}
+
+do_action() {
+  local verb="${1:-}" value="${2:-}" rc=0
+  case "$verb" in
+    screen_on|screen_off|keyboard_on|keyboard_off|reload|hard_reload)
+      (( $# == 1 )) || fail "Handlingen tager ingen værdi." ;;
+    brightness|volume|microphone)
+      value="${value%\%}"
+      (( $# == 2 )) && [[ "$value" =~ ^[0-9]{1,3}$ ]] && (( 10#$value <= 100 )) || fail "Værdien skal være et helt tal fra 0 til 100."
+      value=$(( 10#$value )) ;;
+    zoom)
+      value="${value%\%}"
+      (( $# == 2 )) && [[ "$value" =~ ^(50|75|90|100|110|125|150|175|200)$ ]] || fail "Zoom skal være 50, 75, 90, 100, 110, 125, 150, 175 eller 200." ;;
+    url)
+      (( $# == 2 )) && (( ${#value} <= 2000 )) && [[ "$value" =~ ^https?://[^[:space:]\"\'\\\$\`]+$ ]] || fail "Adressen skal starte med http:// eller https:// og må ikke indeholde mellemrum, ' \" \$ \` eller \\." ;;
+    window_mode)
+      (( $# == 2 )) && [[ "$value" =~ ^(Kiosk|Fullscreen|Windowed|Maximized)$ ]] || fail "Vinduestilstanden skal være Kiosk, Fullscreen eller Windowed." ;;
+    theme)
+      (( $# == 2 )) && [[ "$value" =~ ^(Dark|Light|Auto)$ ]] || fail "Temaet skal være Dark, Light eller Auto." ;;
+    *) fail "Ukendt handling." ;;
+  esac
+
+  DO_MODE=1
+  use_background_publish
+  case "$verb" in
+    screen_on) screen_on >/dev/null 2>&1 || fail "Skærmen kunne ikke tændes." ;;
+    screen_off) screen_off >/dev/null 2>&1 || fail "Skærmen kunne ikke slukkes." ;;
+    brightness) set_brightness "$value" >/dev/null 2>&1 || fail "Lysstyrken kunne ikke ændres." ;;
+    volume)
+      [[ "$(jq -r '.audio.output' "$HOME/kiosk/capabilities.json" 2>/dev/null)" != false ]] || fail "Maskinen har ingen lydudgang."
+      set_volume "$value" >/dev/null 2>&1 || fail "Lydstyrken kunne ikke ændres." ;;
+    microphone) set_microphone "$value" >/dev/null 2>&1 || fail "Mikrofonen kunne ikke justeres." ;;
+    keyboard_on)
+      has_keyboard || fail "Maskinen har intet skærmtastatur."
+      keyboard_on >/dev/null 2>&1 || fail "Tastaturet kunne ikke vises." ;;
+    keyboard_off) keyboard_off >/dev/null 2>&1 || fail "Tastaturet kunne ikke skjules." ;;
+    zoom)
+      # The zoom is set with key presses, which would wake a sleeping screen.
+      screen_is_off && fail "Tænd skærmen, før zoom ændres."
+      set_zoom "$value" >/dev/null 2>&1 || fail "Zoom kunne ikke ændres." ;;
+    url)
+      set_kiosk_url "$value" >/dev/null 2>&1 || rc=$?
+      (( rc != 3 )) || fail "Adressen hører ikke til nogen kioskprofil."
+      (( rc == 0 )) || fail "Siden kunne ikke skiftes." ;;
+    window_mode) set_window_mode "$value" >/dev/null 2>&1 || fail "Vinduestilstanden kunne ikke ændres." ;;
+    theme) set_theme "$value" >/dev/null 2>&1 || fail "Temaet kunne ikke ændres." ;;
+    reload) reload_page reload F5 >/dev/null 2>&1 || fail "Siden kunne ikke genindlæses." ;;
+    hard_reload) reload_page hard-reload ctrl+F5 >/dev/null 2>&1 || fail "Siden kunne ikke genindlæses." ;;
+  esac
+  exit 0
+}
+
+has_keyboard() { command -v onboard >/dev/null 2>&1 || command -v gnome-extensions >/dev/null 2>&1; }
+
+file_value() { cat "$HOME/kiosk/$1" 2>/dev/null || printf '%s' "${2:-}"; }
+
+# State files and capabilities.json only (plus quick reads of sysfs and PulseAudio). Never touches the display.
+print_state() {
+  local caps="$HOME/kiosk/capabilities.json" has_light has_output has_mic backend
+  local screen=unknown brightness="" volume="" microphone="" keyboard=null zoom url
+  IFS=$'\t' read -r has_light has_output has_mic backend < <(jq -r '[.display.brightness, .audio.output, .audio.microphone, .display.brightness_backend] | map(tostring) | @tsv' "$caps" 2>/dev/null)
+  case "$(file_value screen_state)" in ON) screen=on ;; OFF) screen=off ;; esac
+  if [[ "${has_light:-}" == true ]]; then
+    if [[ "${backend:-}" == ddc ]]; then
+      # DDC is slow: use the value hardware-control.py remembered, else fetch it for the next call.
+      brightness="$(file_value brightness)"
+      if [[ -z "$brightness" && "$screen" != off ]]; then
+        timeout 10 "$HOME/kiosk/hardware-control.py" brightness-get </dev/null >/dev/null 2>&1 &
+      fi
+    else
+      brightness="$(timeout 1 "$HOME/kiosk/hardware-control.py" brightness-get 2>/dev/null)" || brightness=""
+    fi
+  fi
+  if [[ "${has_output:-}" != false ]] && command -v pactl >/dev/null 2>&1; then
+    volume="$(file_value volume)"
+    [[ -n "$volume" ]] || volume="$(timeout 1 pactl get-sink-volume @DEFAULT_SINK@ 2>/dev/null | grep -om1 '[0-9]*%' | tr -d %)"
+  fi
+  if [[ "${has_mic:-}" == true ]]; then
+    microphone="$(timeout 1 "$HOME/kiosk/hardware-control.py" microphone-get 2>/dev/null)" || microphone=""
+  fi
+  if has_keyboard; then
+    keyboard=false
+    [[ "$(file_value keyboard_state)" != ON ]] || keyboard=true
+  fi
+  zoom="$(file_value page_zoom 100)"
+  url="$(source "$HOME/kiosk/kiosk.conf" >/dev/null 2>&1; printf '%s' "${KIOSK_URL:-}")"
+  jq -cn --arg screen "$screen" --arg brightness "$brightness" --arg volume "$volume" --arg microphone "$microphone" \
+    --argjson keyboard "$keyboard" --arg zoom "${zoom%\%}" --arg url "$url" \
+    --arg window_mode "$(file_value window_mode Kiosk)" --arg theme "$(file_value theme Dark)" --arg profile "$(file_value active_profile)" \
+    'def num: if test("^[0-9]+$") then tonumber else null end;
+     {screen:$screen, brightness:($brightness|num), volume:($volume|num), microphone:($microphone|num), keyboard:$keyboard,
+      zoom:(($zoom|num) // 100), url:$url, window_mode:$window_mode, theme:$theme,
+      profile:(if $profile == "" then null else $profile end)}'
+}
+
+if (( $# > 0 )); then
+  case "$1" in
+    do) shift; do_action "$@" ;;
+    state) (( $# == 1 )) && { print_state; exit; }; fail "Brug: mqtt-control.sh state" ;;
+    *) fail "Brug: mqtt-control.sh [do <handling> [værdi] | state]" ;;
+  esac
+fi
 
 source "$HOME/kiosk/kiosk.conf"
 mqtt_persistent_start control

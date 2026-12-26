@@ -13,6 +13,13 @@
 # A service with a web page can have "web_port" (a number) there; the Docker page then shows it with a button that opens it.
 # "standby_services" ([{unit, name, order}]) start and stop with the standby apps; the boot unit disables and stops them, so
 # they never start by themselves. With "main_down_file" set, standby only starts when that file is fresh and says "down": true.
+# "reserve" ({app id or standby unit: {...}}, all optional) tells when each of them is ready and works:
+#   copy_file, copy_max_hours   the status file a copy script writes {"v":1,"state":"ok|skipped|failed","at":N,"ok_at":N,"text":""}
+#                               (seconds; ok_at is the age of the data, 0 = no usable copy) and when a copy is too old (26)
+#   main_address                "host:port" of the same thing on the main server; the standby never starts while it answers
+#   ready_address, ready_seconds  a service must answer there within that time (300); without an address: must stay up that long (15)
+#   test_unit                   a oneshot unit made by root that tests the copy without touching the network
+#   path                        a folder whose disk needs min_free_gb free
 set -euo pipefail
 
 HELPER=/usr/local/sbin/kiosk-warden-machine

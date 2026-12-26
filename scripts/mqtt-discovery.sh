@@ -82,6 +82,18 @@ binary_sensor_entity() {
   publish_config binary_sensor health "$payload"
 }
 
+# Only on machines with a reserve; mqtt-stats.sh keeps the marker file and the state.
+reserve_entity() {
+  [[ -e "$HOME/kiosk/reserve_sensor" ]] || return 0
+  local payload
+  payload="$(jq -cn --arg name "Reserven kræver opmærksomhed" --arg uniq "${KIOSK_ID}_reserve" --arg stat "$BASE_TOPIC/reserve/status" \
+    --arg av "$BASE_TOPIC/online/status" --argjson dev "$device_json" \
+    '{name:$name, unique_id:$uniq, state_topic:$stat, value_template:"{{ value_json.state }}", json_attributes_topic:$stat,
+      json_attributes_template:"{{ {\"text\": value_json.text} | tojson }}", payload_on:"ON", payload_off:"OFF", device_class:"problem",
+      availability_topic:$av, payload_available:"online", payload_not_available:"offline", device:$dev}')"
+  publish_config binary_sensor reserve "$payload"
+}
+
 smartdash_connection_entity() {
   local payload
   payload="$(jq -cn --arg name "Smartdash Connection" --arg uniq "${KIOSK_ID}_smartdash_connection" \
@@ -200,6 +212,7 @@ sensor backup_path "Backup Path" "diagnostic/backup_path" "" "mdi:folder-zip" ""
 
 light_entity
 binary_sensor_entity
+reserve_entity
 smartdash_connection_entity
 smartdash_rendering_switch
 update_entity

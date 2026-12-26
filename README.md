@@ -8,13 +8,14 @@ Chrome URL, completed document, renderer state, and dashboard width have been
 verified. Recovery proceeds through resize,
 renderer resume, reload, and finally a Chrome restart.
 
-The Control page can run a real OFF→ON acceptance test and create a sanitized
+The Screen page can run a real OFF→ON acceptance test and create a sanitized
 diagnostics ZIP. Updates run the same test and restore their pre-update snapshot
 if it does not pass before the deadline.
 
 Choose display control with `KIOSK_SCREEN_BACKEND`: `auto` (recommended),
 `gnome-x11`, `cinnamon-x11`, `x11`, `raspberry-pi`, `ddc`, or `cec`. Local
-WebUI, VNC, and noVNC ports are configurable in Settings and conflict-checked.
+WebUI, VNC, and noVNC ports are configurable under Settings → This machine and
+conflict-checked.
 Browser cleanup is restricted to Wardens dedicated `~/.config/chrome-kiosk`
 profile. Diagnostics never include `kiosk.conf` and redact common password,
 token, and Authorization patterns.
@@ -143,7 +144,7 @@ http://localhost:8080         — from the kiosk machine
 http://<kiosk-ip>:8080        — from any device on the same network (phone, laptop)
 ```
 
-The port can be changed later under **Settings → Web UI port**. Warden checks
+The port can be changed later under **Settings → This machine → Advanced: ports**. Warden checks
 that the new port is valid and free, restarts only the Web UI after returning
 the confirmation page, and redirects the browser to the new address. If a host
 firewall is enabled, the new TCP port must also be allowed there.
@@ -158,25 +159,23 @@ the administrator password invalidates existing sessions. Every page remains
 protected. Because the port is reachable from your whole LAN,
 don't leave that first-run window open longer than necessary.
 
-From the web UI you can:
+The interface has one menu on every screen size:
 
-- Use English by default or switch the complete interface to Danish from
-  **System → Interface language**. The selection persists across updates.
-- Monitor CPU, RAM, Intel GPU activity, CPU frequency, CPU/NVMe temperatures
-  and network throughput with live status tiles and one-hour history graphs on
-  Overview. Samples are retained in memory for up to six hours.
-- Edit `KIOSK_NAME`, `KIOSK_ID`, `KIOSK_URL`, MQTT host/port/user/password,
-  and the stats interval — saving restarts the affected services and
-  re-publishes Home Assistant discovery automatically.
-- Use the dedicated **Kiosk** page to reload the dashboard, restart Chrome or
-  all Kiosk Warden services, create a config backup, or reboot/shut down the
-  machine. Use **Remote Control** when visual inspection is needed.
-- Switch the machine between **Strømbesparelse**, **Balanceret** and **Ydelse**;
-  the same power-profile control is published to Home Assistant over MQTT.
-- Change the web UI password.
-- Test the configured MQTT and optional Home Assistant connections directly
-  from **Connections**. Authenticated write actions are protected by a
-  session-bound CSRF token and oversized requests are rejected.
+| Page | What is there |
+|---|---|
+| **Overview** | How things are right now, a picture of the screen and the most used controls |
+| **Screen** | On/off, brightness, volume, keyboard, zoom, temporary page, profiles, remote control and troubleshooting. Works without MQTT and Home Assistant |
+| **Apps** | Docker apps and containers, when the server part is set up |
+| **Standby** | Take over for a main server and give back, when a standby is set up |
+| **Machine** | Measurements and graphs, services, disks, USB, ports, tasks, power profile, restart and shut down |
+| **Settings** | Appearance, this machine, connections, updates and access |
+
+Five colour themes (Nattevagt, Søkort, Lyng, Kridt and Glød) come in light,
+dark or like the device; the choice is kept in the browser. English is the
+default, and **Settings → This machine → Language** switches the whole interface
+to Danish. MQTT and the optional Home Assistant connection are saved and tested
+in one step under **Settings → Connections**. Authenticated write actions are
+protected by a session-bound CSRF token and oversized requests are rejected.
 
 If you'd rather keep it off the network entirely, set `KIOSK_WEBUI_HOST=127.0.0.1`
 as an `Environment=` line in `~/.config/systemd/user/kiosk-webui.service`
@@ -189,7 +188,7 @@ the browser with `noVNC` + `websockify`:
 
 - Raw VNC (for a normal VNC client like TigerVNC/RealVNC): `<kiosk-ip>:5900`
 - Browser-based (noVNC): `http://<kiosk-ip>:6080/vnc.html`
-- Or just click **Fjernstyring (VNC)** on the web UI dashboard, which embeds
+- Or use remote control on the **Screen** page of the web UI, which embeds
   the same viewer with a fullscreen button — you can click directly on the
   kiosk's screen from your phone or laptop.
 
@@ -198,9 +197,8 @@ WebUI embeds noVNC with that password, so you do not have to enter a separate
 VNC password. VNC can connect while the physical display is OFF because
 `x11vnc` keeps polling the framebuffer with DPMS handling disabled.
 
-VNC is disabled by default. The Remote Control page starts both services only
-when you press **Start VNC** and switches the same button to **Stop VNC** while
-they are active. A short heartbeat timeout stops only the two VNC services
+VNC is disabled by default. Remote control on the Screen page starts both services only
+when you ask for it and can be stopped again from the same place. A short heartbeat timeout stops only the two VNC services
 after the viewer closes; it never changes the kiosk, Chrome, or screen state.
 Services: `kiosk-vnc.service` (x11vnc) and `kiosk-novnc.service` (the web
 bridge on port 6080). Changing the WebUI login password also updates the VNC
@@ -208,11 +206,11 @@ password.
 
 ## Updating
 
-Open **⬇️ Updates** in the web UI to check for and install a release —
-it pulls the latest commit, replaces the scripts/web UI/systemd units in
-place, and restarts the affected services. The current version (short
-commit hash) is shown right above the button; release notes are on the
-**Nyheder** tab (rendered from `CHANGELOG.md`).
+**Settings → Updates** shows the installed and the newest version, searches and
+installs, with a choice between stable and test releases. The progress stays
+visible while the web page restarts, and afterwards it offers to restart Kiosk
+Warden or the machine. Earlier versions can be restored from the local
+snapshots, and the changelog is on the same page.
 
 It also shows up in Home Assistant: a `update.kiosk_..._update` entity
 reports `installed_version`/`latest_version` (checked every 30 minutes) and
@@ -312,7 +310,7 @@ webui/      the web UI (Python 3 stdlib, no pip installs), installed to ~/kiosk/
 systemd/    user service units, installed to ~/.config/systemd/user/
 install.sh  the installer above
 icon.svg    logo used as favicon and desktop-shortcut icon
-CHANGELOG.md  shown in the web UI's Nyheder tab
+CHANGELOG.md  shown under Settings → Updates
 kiosk.conf.example  reference for the config file the installer generates
 ```
 
