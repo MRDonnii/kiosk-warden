@@ -4,12 +4,14 @@ dialogs that take over and hand back step by step. Everything comes from list.re
 list.standby (SERVER.md 3.3-3.6); the root helper decides, the page only shows and asks.
 It is used on a phone in the middle of a breakdown, so an old picture is never shown as news."""
 
-from ui_base import verdict
+from ui_base import ICONS, verdict
+
+ICONS.update({"eye": '<path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0-4 0"/><path d="M21 12c-2.4 4-5.4 6-9 6s-6.6-2-9-6c2.4-4 5.4-6 9-6s6.6 2 9 6"/>'})
 
 
 def render(ctx):
     return (f'<div id="rsVerdict">{verdict("", "Henter reservens tilstand…")}</div>'
-            '<div id="rsNotes"></div><div id="rsItems"></div><div id="rsFacts"></div>'
+            '<div id="rsNotes"></div><div id="rsWatch"></div><div id="rsItems"></div><div id="rsFacts"></div>'
             '<div id="rsAi"></div><div id="rsHistory"></div>'
             '<noscript><p>Siden kræver JavaScript.</p></noscript>')
 
@@ -18,6 +20,28 @@ CSS = r"""
 /* the verdict says it here, with the button that fixes it */
 #kwDanger{display:none}
 #rsVerdict.danger .verdict{background:var(--bad-soft);border-left:4px solid var(--bad);border-radius:0 8px 8px 0;padding:16px}
+/* who watches the main server: this machine - main server - the witness, in the overview's boxes and wires */
+.wit{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px 22px;margin-top:14px}
+.wit-line{display:grid;grid-template-columns:180px minmax(60px,1fr) 180px minmax(60px,1fr) 180px;align-items:stretch;position:relative}
+.wit-node{--c:var(--line2);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:3px;padding:12px 8px;border:2px solid var(--c);border-radius:10px;min-width:0;overflow-wrap:anywhere}
+.wit-node>svg.i{width:26px;height:26px;stroke-width:1.5}
+.wit-node b{font-size:15px}
+.wit-node small{display:block;font-size:12.5px;color:var(--ink2);line-height:1.35}
+.wit .ok{--c:var(--ok)}.wit .warn,.wit .unk{--c:var(--warn)}.wit .bad{--c:var(--bad)}.wit .act{--c:var(--accent)}
+.wit-node.unk,.wit-node.off{border-style:dashed}
+.wit-link{--c:var(--line2);position:relative;min-height:56px}
+.wit-wire{position:absolute;left:0;right:0;top:50%;height:3px;margin-top:-1.5px;background:var(--c)}
+.wit-link.unk .wit-wire,.wit-link.warn .wit-wire{background:repeating-linear-gradient(90deg,var(--c) 0 9px,transparent 0 15px)}
+.wit-link.off .wit-wire{background:repeating-linear-gradient(90deg,var(--c) 0 4px,transparent 0 9px)}
+.wit-link.bad .wit-wire{background:linear-gradient(90deg,var(--c) calc(50% - 14px),transparent 0,transparent calc(50% + 14px),var(--c) 0)}
+.wit-cut{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:var(--c);display:grid}
+.wit-cut svg.i{width:22px;height:22px;stroke-width:2.6}
+.wit-lbl{position:absolute;left:0;right:0;top:calc(50% + 12px);text-align:center;font-size:12px;color:var(--ink2);line-height:1.3}
+.wit-tie{--c:var(--line2);grid-column:1/-1;height:22px;margin:0 90px;border:solid var(--c);border-width:0 3px 3px;border-radius:0 0 3px 3px}
+.wit-tie.unk,.wit-tie.warn{border-style:dashed}
+.wit-agree{display:flex;justify-content:center;margin-top:-13px;position:relative}
+.wit-agree .state{background:var(--panel);padding:0 12px;font-weight:650;font-size:13.5px;text-align:center}
+.wit-text{margin:12px 0 0;text-align:center;overflow-wrap:anywhere}
 .rs-grid{display:grid;grid-template-columns:30px minmax(150px,1.5fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) 40px;gap:4px 14px;align-items:center}
 .rs-head{font-size:12px;color:var(--ink2);padding:8px 2px 6px;border-bottom:1px solid var(--line)}
 .rs-row{padding:9px 2px;border-bottom:1px solid var(--line);min-height:56px}
@@ -41,6 +65,19 @@ CSS = r"""
 .rs-hist small{display:block;font-size:12.5px;color:var(--ink2);overflow-wrap:anywhere}
 .rs-more summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600;font-size:13.5px}
 @media (max-width:860px){
+ .wit{padding:14px 12px}
+ .wit-line{display:block;padding-left:22px}
+ .wit-node{display:grid;grid-template-columns:28px minmax(0,1fr);justify-items:start;text-align:left;column-gap:12px;row-gap:1px;padding:10px 12px}
+ .wit-node>svg.i{grid-row:1/span 4;align-self:center}
+ .wit-link{min-height:46px}
+ .wit-wire{left:29px;right:auto;top:0;bottom:0;width:3px;height:auto;margin:0}
+ .wit-link.unk .wit-wire,.wit-link.warn .wit-wire{background:repeating-linear-gradient(var(--c) 0 8px,transparent 0 13px)}
+ .wit-link.off .wit-wire{background:repeating-linear-gradient(var(--c) 0 4px,transparent 0 9px)}
+ .wit-link.bad .wit-wire{background:linear-gradient(var(--c) calc(50% - 12px),transparent 0,transparent calc(50% + 12px),var(--c) 0)}
+ .wit-cut{left:30.5px}
+ .wit-lbl{left:56px;top:50%;transform:translateY(-50%);text-align:left}
+ .wit-tie{position:absolute;left:0;top:40px;bottom:40px;width:22px;height:auto;margin:0;border-width:3px 0 3px 3px;border-radius:3px 0 0 3px}
+ .wit-agree{margin-top:12px}
  .rs-head{display:none}
  .rs-grid{grid-template-columns:28px minmax(0,1fr) minmax(0,1fr) 44px;align-items:start}
  .rs-ord{grid-column:1;grid-row:1;margin-top:8px}
@@ -78,7 +115,8 @@ function facts(d){
     busy:!!(run&&run.state==='running'),
     running:items.filter(function(i){return i.running}),
     testing:res&&res.testing||null,
-    ai:use&&use.ok&&use.standby||null};
+    ai:use&&use.ok&&use.standby||null,
+    witness:res&&res.witness||null};
 }
 function blocked(item){return list(item.problems).filter(function(p){return p.level==='block'})[0]||null}
 function warnings(item){return list(item.problems).filter(function(p){return p.level==='warn'})}
@@ -103,6 +141,10 @@ function handedBack(f){
   if(f.main.since&&f.main.since>run.finished)return false;
   return Date.now()/1000-run.finished<(f.main.state==='unset'?3600:86400);
 }
+
+/* The witness only adds a sentence to the verdict; it never locks a button. */
+function doubt(f){return f.witness&&f.witness.state!=='ok'?' '+say(f.witness.text):''}
+function itemsReady(f){return f.items.length>0&&f.items.every(function(i){return i.ready})}
 
 function judge(f){
   var sv=f.sv,res=f.res,run=f.run,n=f.running.length,all=f.items.length,main=f.main.state;
@@ -129,13 +171,15 @@ function judge(f){
   if(n){
     var text=t('{0} af {1} kører her og må ikke køre to steder på én gang.',n,all);
     if(main==='unknown')text+=' '+t('Vi ved ikke, om hovedserveren kører.');
-    return {code:'running',kind:n<all||main==='unknown'?'warn':'act',title:n<all?t('Reserven kører delvist'):t('Reserven kører'),text:text};
+    return {code:'running',kind:n<all||main==='unknown'?'warn':'act',title:n<all?t('Reserven kører delvist'):t('Reserven kører'),text:text+doubt(f)};
   }
   if(handedBack(f))return {code:'handedback',kind:'warn',title:t('Reserven er stoppet. Start hovedserveren nu'),text:t('Intet fra reserven kører her mere. Hovedserveren har ikke meldt sig endnu.')};
   if(main==='down')return {code:'down',kind:'bad',title:t('Hovedserveren er nede'),
-    text:(f.main.since?t('Den har ikke svaret siden {0}.',KW.clock(f.main.since))+' ':'')+(res.ready===true?t('Reserven er klar, men gør intet, før du trykker.'):t('Der mangler noget, se herunder. Reserven gør intet, før du trykker.'))};
+    text:(f.main.since?t('Den har ikke svaret siden {0}.',KW.clock(f.main.since))+' ':'')+(itemsReady(f)?t('Reserven er klar, men gør intet, før du trykker.'):t('Der mangler noget, se herunder. Reserven gør intet, før du trykker.'))+doubt(f)};
   if(main==='unknown')return {code:'unknown',kind:'unk',title:t('Vi ved ikke, om hovedserveren kører'),
-    text:(f.main.checked?t('Sidste melding om den kom {0}.',KW.clock(f.main.checked)):t('Der er ingen melding om den.'))+' '+t('Den kan godt køre, så overtagelse er spærret.')+(res.ready===false?' '+t('Reserven har også mangler.'):'')};
+    text:(f.main.checked?t('Sidste melding om den kom {0}.',KW.clock(f.main.checked)):t('Der er ingen melding om den.'))+' '+t('Den kan godt køre, så overtagelse er spærret.')+(itemsReady(f)?'':' '+t('Reserven har også mangler.'))};
+  if(itemsReady(f)&&res.ready===false&&f.witness)return {code:'witness',kind:'warn',title:t('Reserven kræver opmærksomhed'),
+    text:say(f.witness.text)+' '+t('Tingene her er klar til at tage over.')};
   if(res.ready===true)return {code:'ready',kind:'ok',title:t('Reserven er klar'),
     text:main==='up'?t('Hovedserveren svarer. Går den ned, kan denne maskine tage over.'):t('Intet holder øje med hovedserveren. Se selv efter, før du overtager.')};
   return {code:'notready',kind:'warn',title:t('Reserven er ikke klar'),
@@ -166,7 +210,7 @@ function actions(f,v){
     case 'running':return [back(t('Giv tilbage…'),'primary big'),f.running.length<f.items.length&&!lockTake(f)?take(t('Overtag resten…')):null];
     case 'handedback':return [follow(t('Se trinene'))];
     case 'down':return [take(t('Overtag…'))];
-    case 'unknown':case 'ready':case 'notready':return [take(t('Overtag…'))];
+    case 'unknown':case 'ready':case 'notready':case 'witness':return [take(t('Overtag…'))];
     default:return [];
   }
 }
@@ -198,10 +242,48 @@ function notes(f){
       el('a',{class:'btn primary',href:'/apps'},t('Gå til Apps'))));
     if(v.code==='running')out.push(banner('bad',t('Start ikke noget på hovedserveren endnu'),
       t('Kommer den tilbage, skal reserven stoppes her først. "Giv tilbage" gør det i den rigtige rækkefølge. Ændringer lavet på reserven følger ikke med tilbage.')));
-    if(run&&(run.state==='failed'||run.state==='interrupted')&&(v.code==='ready'||v.code==='notready'||v.code==='unknown'))out.push(banner('warn',
+    if(run&&(run.state==='failed'||run.state==='interrupted')&&(v.code==='ready'||v.code==='notready'||v.code==='unknown'||v.code==='witness'))out.push(banner('warn',
       run.what==='takeover'?t('Seneste overtagelse gik ikke igennem'):t('Seneste tilbagelevering gik ikke igennem'),say(run.error),
       button(t('Se trinene'),'',null,function(){openRun(run.what)})));
     return out;
+  });
+}
+
+/* ---------- who watches the main server (only with a witness) ---------- */
+function node(kind,ico,name,state,lines){
+  return el('div',{class:'wit-node '+kind},KW.icon(ico),el('b',null,name),KW.state(kind,state),lines.map(function(x){return x?el('small',null,x):null}));
+}
+function wire(kind,label){
+  return el('div',{class:'wit-link '+kind},el('div',{class:'wit-wire'}),kind==='bad'?el('span',{class:'wit-cut'},KW.icon('x')):null,
+    el('div',{class:'wit-lbl'},label));
+}
+var REACH={up:['ok','Får svar'],down:['bad','Intet svar'],unset:['off','Tjekker ikke']};
+function watchBox(f){
+  var w=f.witness,m=f.main,lost=f.lost;
+  /* The verdict above may already say the witness's sentence; once is enough. */
+  var told=!!w&&String(judge(f).text||'').indexOf(say(w.text))>=0;
+  var key=[w,m,lost,told,itemsReady(f),f.running.length,f.items.length,Math.floor(Date.now()/10000)];
+  KW.region($('rsWatch'),w?key:'none',function(){
+    if(!w)return null;
+    var checked=function(at){return at?t('Tjekkede {0}',KW.ago(at)):''};
+    var reach=function(state){var r=!lost&&REACH[state]||['unk','Ved ikke'];return wire(r[0],t(r[1]))};
+    var me=f.running.length?['act',t('Reserven kører')]:!f.items.length?['off',t('Ingen reserve')]:itemsReady(f)?['ok',t('Står klar')]:['warn',t('Mangler noget')];
+    var main=w.state==='disagree'?['warn',t('De er uenige')]:m.state==='up'?['ok',t('Svarer')]:m.state==='down'?['bad',t('Nede')]:m.state==='unset'?['off',t('Overvåges ikke')]:['unk',t('Ukendt')];
+    var seen={ok:['ok',t('Enig')],disagree:['warn',t('Uenig')],unsure:['unk',t('I tvivl')],silent:['bad',t('Svarer ikke')],config:['warn',t('Sat forkert op')]}[w.state]||['unk',t('Ukendt')];
+    var tie={ok:['ok',t('De to er enige')],disagree:['warn',t('De to er uenige')],unsure:['unk',t('Kan ikke sammenlignes')],
+      silent:['bad',t('Intet svar fra dommeren')],config:['warn',t('Dommeren er sat forkert op')]}[w.state]||['unk',t('Ukendt')];
+    if(lost)me=main=seen=tie=['unk',t('Ukendt lige nu.')];
+    return KW.section(t('Vagten om hovedserveren'),{note:t('Dommeren er kun til oplysning. Reserven tager aldrig over af sig selv.')},
+      el('div',{class:'wit'},
+        el('div',{class:'wit-line'},
+          node(me[0],'cpu',t('Denne maskine'),me[1],[m.state==='unset'?'':checked(m.checked)]),
+          reach(m.state),
+          node(main[0],'server',m.name||t('Hovedserveren'),main[1],[]),
+          reach(w.state==='silent'||w.state==='config'?'unknown':w.main),
+          node(seen[0],'eye',w.name,seen[1],[t('Dommer'),checked(w.checked)]),
+          el('div',{class:'wit-tie '+tie[0],'aria-hidden':'true'})),
+        el('div',{class:'wit-agree'},KW.state(tie[0],tie[1])),
+        told?null:el('p',{class:'wit-text'},say(w.text))));
   });
 }
 
@@ -398,6 +480,7 @@ function ask(what){
   var body=[what==='takeover'?banner('warn',t('Tænd ikke hovedserverens tjenester, mens reserven kører'),t('Samme ting må ikke køre to steder. Ændringer lavet på reserven følger ikke med tilbage.'))
     :banner('warn',t('Start ikke noget på hovedserveren endnu'),t('Vent, til trinnet "Reserven er helt stoppet" er grønt. Ændringer lavet på reserven følger ikke med tilbage.')),
     preview(what,f.items)];
+  if(what==='takeover'&&f.witness&&f.witness.state==='disagree')body.unshift(banner('warn',t('Dommeren er uenig'),say(f.witness.text)));
   var check=function(label){
     var input=el('input',{type:'checkbox'});
     boxes.push(input);input.addEventListener('change',ready);
@@ -540,7 +623,7 @@ function historyBox(f){
 function paint(){
   if(!latest)return;
   var f=latest=facts(latest.d);
-  verdictBox(f);notes(f);itemsBox(f);factsBox(f);aiBox(f);historyBox(f);
+  verdictBox(f);notes(f);watchBox(f);itemsBox(f);factsBox(f);aiBox(f);historyBox(f);
   if(dlg){if(dlg.ask)dlg.ask.ready();else paintRun(f)}
 }
 KW.store.on(function(d){
@@ -634,6 +717,25 @@ EN = {
     "Intet holder øje med den. Se selv efter, før du overtager.": "Nothing watches it. Check it yourself before you take over.",
     "Ukendt. Sidste melding {0} er for gammel.": "Unknown. The last word, {0}, is too old.", "Ukendt. Der er ingen melding.": "Unknown. There is no word.",
     "Forudsætninger": "What it rests on", "Hovedserveren": "Main server", "Ukendt lige nu.": "Unknown right now.", "Plads": "Space", "{0} GB fri": "{0} GB free",
+    "Reserven kræver opmærksomhed": "The standby needs attention", "Tingene her er klar til at tage over.": "The things here are ready to take over.",
+    "Vagten om hovedserveren": "Who watches the main server",
+    "Dommeren er kun til oplysning. Reserven tager aldrig over af sig selv.": "The witness is only information. The standby never takes over by itself.",
+    "Tjekkede {0}": "Checked {0}", "Får svar": "Gets an answer", "Intet svar": "No answer", "Tjekker ikke": "Does not check", "Ved ikke": "Does not know",
+    "Ingen reserve": "No standby", "Står klar": "Standing by", "Mangler noget": "Missing something", "De er uenige": "They disagree",
+    "Nede": "Down", "Overvåges ikke": "Not watched", "Enig": "Agrees", "Uenig": "Disagrees", "I tvivl": "In doubt",
+    "Sat forkert op": "Set up wrongly", "De to er enige": "The two agree", "De to er uenige": "The two disagree",
+    "Kan ikke sammenlignes": "Cannot be compared", "Intet svar fra dommeren": "No answer from the witness",
+    "Dommeren er sat forkert op": "The witness is set up wrongly", "Dommer": "Witness", "Dommeren er uenig": "The witness disagrees",
+    "Opsætningen af dommeren er ikke gyldig. Ret den i machine.json.": "The setup of the witness is not valid. Fix it in machine.json.",
+    "{0} svarer ikke, så den holder måske ikke øje.": "{0} is not answering, so it may not be watching.",
+    "{0} kan ikke nå routeren, så dens vurdering tæller ikke.": "{0} cannot reach the router, so its judgement does not count.",
+    "{0} har ikke tjekket hovedserveren for nylig.": "{0} has not checked the main server lately.",
+    "{0} ved ikke, om hovedserveren kører.": "{0} does not know whether the main server is running.",
+    "{0} kan ikke sammenlignes med denne maskine, som ikke selv ved, om hovedserveren kører.": "{0} cannot be compared with this machine, which does not know itself whether the main server is running.",
+    "{0} er enig: hovedserveren svarer.": "{0} agrees: the main server is answering.",
+    "{0} er enig: hovedserveren er nede.": "{0} agrees: the main server is down.",
+    "{0} mener, at hovedserveren er nede, men denne maskine får svar fra den.": "{0} thinks the main server is down, but this machine gets an answer from it.",
+    "{0} får svar fra hovedserveren, men det gør denne maskine ikke.": "{0} gets an answer from the main server, but this machine does not.",
     "AI-reserven svarer ikke": "The AI standby is not answering", "AI-reserven har overtaget": "The AI standby has taken over",
     "AI-reserven er klar": "The AI standby is ready", "AI-reserven er ikke klar": "The AI standby is not ready",
     "Ukendt, om den er klar": "Unknown whether it is ready",

@@ -419,7 +419,7 @@ class InstallTest(Machine):
         self.assertEqual(app["env"], {"GREETING": "hej", "API_TOKEN": None})
         self.assertNotIn("s3cret-value", json.dumps(listed))
         self.assertNotIn("s3cret-value", json.dumps(self.ok("app", "get", "web")))
-        self.assertEqual(listed["version"], 8)
+        self.assertEqual(listed["version"], 9)
 
     def test_names_and_images_that_look_like_flags_are_refused(self):
         for app_id in ("-rf", "--privileged", "a", "Web", "../x", "x/y", "web_old", "x" * 40, "web;id"):

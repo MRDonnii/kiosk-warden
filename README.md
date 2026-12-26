@@ -181,6 +181,34 @@ If you'd rather keep it off the network entirely, set `KIOSK_WEBUI_HOST=127.0.0.
 as an `Environment=` line in `~/.config/systemd/user/kiosk-webui.service`
 and run `systemctl --user restart kiosk-webui.service`.
 
+### A witness for the standby (optional)
+
+A second small machine in the house, such as a Raspberry Pi, can watch the main
+server on its own. The Standby page then shows it as a box of its own: whether
+it answers and whether it agrees with this machine. It is information only:
+Kiosk Warden never takes over by itself, and a silent or disagreeing witness
+never blocks taking over or handing back. It does make the standby "need
+attention" until it is sorted out.
+
+Add one key to `/etc/kiosk-warden/machine.json`:
+
+```json
+"reserve_witness": {"name": "Raspberry Pi", "address": "192.0.2.12:8790"}
+```
+
+The witness is your own program. It must answer `GET /` on that address with
+JSON of at most 4 KB:
+
+```json
+{"v": 1, "main": "up", "since": 1767225000, "checked": 1767225600, "network": true, "version": "1"}
+```
+
+`main` is `up`, `down` or `unknown`, `checked` is when it last looked (older
+than 60 seconds counts as doubt), `since` is when the current state began and
+`network` says whether it can reach the router. Redirects and proxies are not
+used, it has about two seconds to answer, and the answer is kept for a few
+seconds.
+
 ## Remote control (VNC)
 
 The installer sets up `x11vnc` (shares the live X11 session) and bridges it to

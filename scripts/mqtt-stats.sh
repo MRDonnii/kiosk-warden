@@ -101,6 +101,7 @@ check_reserve() {
       fi
       state="$(jq -c '{state: (if .danger or .ready != true then "ON" else "OFF" end),
         text: ([(if .danger then "Hovedserveren svarer, mens reserven kører. Stop reserven nu." else empty end),
+                (.witness // empty | select(.state != "ok") | .text),
                 (.items[] | .name as $n | .problems[] | select(.level != "note") | $n + ": " + .text)] | join(" ") | .[:800])}' <<<"$reply" 2>/dev/null || true)" ;;
     false)
       [[ -e "$RESERVE_MARK" ]] || return 0

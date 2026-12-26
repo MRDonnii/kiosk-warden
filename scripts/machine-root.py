@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Kiosk Warden "Server", root part. helper-version: 8
+"""Kiosk Warden "Server", root part. helper-version: 9
 
 setup-machine.sh installs this file as /usr/local/sbin/kiosk-warden-machine (owned by root) and lets the kiosk user run it
 without a password. The web UI asks it for things; it must never become a way to get root on the machine. Therefore:
@@ -42,11 +42,16 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import traceback
 import urllib.request
 
-HELPER_VERSION = 8
+HELPER_VERSION = 9
+WITNESS_SECONDS = 2.0  # everything about asking the witness, with the retry
+WITNESS_BYTES = 4096
+WITNESS_CACHE_SECONDS = 8
+WITNESS_MAX_AGE = 60  # an older "checked" from the witness says nothing about now
 HELPER = "/usr/local/sbin/kiosk-warden-machine"
 SOURCE = "https://raw.githubusercontent.com/MRDonnii/kiosk-warden/refs/tags/v{}/"
 CONFIG = "/etc/kiosk-warden/machine.json"
@@ -333,6 +338,19 @@ def load_reserve(raw):
     return found
 
 
+def load_witness(raw):
+    """"reserve_witness": None when not set, else {name, address}; anything wrong adds "bad", which is shown."""
+    row = raw.get("reserve_witness")
+    if row is None:
+        return None
+    row = row if isinstance(row, dict) else {"bad": True}
+    name, address = row.get("name"), row.get("address")
+    named = isinstance(name, str) and 0 < len(name) <= 40 and name.isprintable() and bool(name.strip())
+    fine = named and set(row) == {"name", "address"} and isinstance(address, str) and ADDRESS.fullmatch(address) and \
+        0 < int(address.rsplit(":", 1)[1]) < 65536
+    return {"name": name, "address": address} if fine else {"name": name if named else "Dommeren", "bad": True}
+
+
 def load_conf():
     raw = trusted_json(CONFIG)
     strings = lambda key: [str(v) for v in raw.get(key) or [] if isinstance(v, str)] if isinstance(raw.get(key), list) else []
@@ -349,7 +367,7 @@ def load_conf():
             "min_free_gb": float(min_free) if isinstance(min_free, (int, float)) and not isinstance(min_free, bool) and min_free >= 0 else 5.0,
             "allow_custom": raw.get("allow_custom", True) is not False,
             "custom_host_network": raw.get("custom_host_network") is True,
-            "host_paths": host_paths, "reserve": load_reserve(raw),
+            "host_paths": host_paths, "reserve": load_reserve(raw), "witness": load_witness(raw),
             "main_down_file": down if isinstance(down, str) and down.startswith("/") else ""}
 
 
@@ -2154,8 +2172,90 @@ def test_run(conf, name):
     return {"passed": not code, "seconds": seconds}
 
 
+# The witness: another small machine that watches the main server by itself. What it says is only shown; nothing here
+# starts, stops or blocks anything on it, and its answer is data from a stranger.
+
+def witness_reply(data):
+    """The known fields of an answer, or None when one of them is missing or wrong."""
+    stamp = lambda value: number(value) and 0 <= value <= time.time() + 300
+    if not isinstance(data, dict) or type(data.get("v")) is not int or data["v"] != 1 or data.get("main") not in ("up", "down", "unknown") \
+            or not isinstance(data.get("network"), bool) or not stamp(data.get("checked")):
+        return None
+    return {"v": 1, "main": data["main"], "network": data["network"], "checked": int(data["checked"]),
+            "since": int(data["since"]) if stamp(data.get("since")) else None}
+
+
+def fetch_witness(address):
+    """GET / with one retry. http.client follows no redirect and uses no proxy."""
+    host, _, port = address.rpartition(":")
+    for _ in range(2):
+        connection = http.client.HTTPConnection(host, int(port), timeout=WITNESS_SECONDS * 0.45)
+        try:
+            connection.request("GET", "/", headers={"Connection": "close"})
+            response = connection.getresponse()
+            body = response.read(WITNESS_BYTES + 1) if response.status == 200 else b""
+            reply = witness_reply(json.loads(body)) if 0 < len(body) <= WITNESS_BYTES else None
+            if reply:
+                return reply
+        except (OSError, ValueError, http.client.HTTPException, RecursionError):
+            pass
+        finally:
+            connection.close()
+    return None
+
+
+def witness_start(address):
+    """Asks in the background and gives back a function that waits for the answer, never past the deadline.
+    The answer, also no answer, is kept for a few seconds, so an open page does not hammer the witness."""
+    path = os.path.join(STATE, "witness.json")
+    kept = read_json(path)
+    if kept.get("address") == address and number(kept.get("at")) and 0 <= time.time() - kept["at"] < WITNESS_CACHE_SECONDS:
+        return lambda: witness_reply(kept.get("reply"))
+    box, deadline = [], time.monotonic() + WITNESS_SECONDS
+    thread = threading.Thread(target=lambda: box.append(fetch_witness(address)), daemon=True)
+    thread.start()
+
+    def done():
+        thread.join(max(0, deadline - time.monotonic()))
+        reply = box[0] if box else None
+        try:
+            atomic_write(path, json.dumps({"address": address, "at": time.time(), "reply": reply}))
+        except OSError:
+            pass  # without the note it is simply asked again next time
+        return reply
+    return done
+
+
+def witness_view(witness, reply, own):
+    """{name, state, main, since, checked, text}. `own` is what this machine itself knows about the main server."""
+    name = witness["name"]
+    view = {"name": name, "state": "unsure", "main": "unknown", "since": None, "checked": None}
+    say = lambda state, text: {**view, "state": state, "text": text}
+    if witness.get("bad"):
+        return say("config", "Opsætningen af dommeren er ikke gyldig. Ret den i machine.json.")
+    if not reply:
+        return say("silent", f"{name} svarer ikke, så den holder måske ikke øje.")
+    view["checked"] = reply["checked"]
+    if not reply["network"]:
+        return say("unsure", f"{name} kan ikke nå routeren, så dens vurdering tæller ikke.")
+    if time.time() - reply["checked"] > WITNESS_MAX_AGE:
+        return say("unsure", f"{name} har ikke tjekket hovedserveren for nylig.")
+    if reply["main"] == "unknown":
+        return say("unsure", f"{name} ved ikke, om hovedserveren kører.")
+    view.update(main=reply["main"], since=reply["since"])
+    if own not in ("up", "down"):
+        return say("unsure", f"{name} kan ikke sammenlignes med denne maskine, som ikke selv ved, om hovedserveren kører.")
+    if reply["main"] == own:
+        return say("ok", f"{name} er enig: hovedserveren {'svarer' if own == 'up' else 'er nede'}.")
+    if own == "up":
+        return say("disagree", f"{name} mener, at hovedserveren er nede, men denne maskine får svar fra den.")
+    return say("disagree", f"{name} får svar fra hovedserveren, men det gør denne maskine ikke.")
+
+
 def reserve_status(conf, items=None):
     record, main, rows = reserve_record(), main_info(conf), []
+    witness = conf.get("witness")
+    ask = witness_start(witness["address"]) if witness and not witness.get("bad") else lambda: None
     if items is None:
         items = containers() or []
     for item in reserve_rows(conf):
@@ -2177,7 +2277,9 @@ def reserve_status(conf, items=None):
             row.update(state="interrupted", error="Overtagelsen blev afbrudt. Se, hvad der kører, og prøv igen." if row.get("what") == "takeover"
                        else "Tilbageleveringen blev afbrudt. Se, hvad der kører, og prøv igen.")
         row = {k: row.get(k) for k in (*RUN_FIELDS, "unit", "steps")}
-    return {"configured": bool(rows), "ready": all(r["ready"] for r in rows) if rows else None,
+    seen = witness_view(witness, ask(), main["state"]) if witness else None
+    ready = all(r["ready"] for r in rows) and (not seen or seen["state"] == "ok")  # a doubtful witness wants attention
+    return {"configured": bool(rows), "ready": ready if rows else None, "witness": seen,
             "danger": main["state"] == "up" and any(r["running"] for r in rows), "main": main, "items": rows, "run": row,
             "testing": testing.get("id") if testing and held("_test", testing) else None, "history": record["history"][:20]}
 

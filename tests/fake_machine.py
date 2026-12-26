@@ -14,11 +14,15 @@ FAKE_SCENE picks what the reserve looks like (default klar):
   fare          both run at the same time         tilbage       handing back for about 15 s, then the main server is up
   ingenreserve  nothing set up as reserve         ingendocker   Docker is not installed
   ingenhjaelper the root helper is not set up
+  dommertavs    like klar, the witness does not answer
+  dommeruenig   like klar, the witness says the main server is down
+klar and nede have a witness that agrees; the other scenes have none.
 Take over, hand back and test can be pressed and change the state; the clock starts when the page first asks.
 
 Only example data; nothing here is a real machine.
 """
 import fcntl
+import importlib.util
 import json
 import os
 import sys
@@ -28,7 +32,9 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-SCENES = ("klar", "ikkeklar", "nede", "ukendt", "valgfri", "overtager", "fejl", "koerer", "fare", "tilbage", "ingenreserve", "ingendocker", "ingenhjaelper")
+SCENES = ("klar", "ikkeklar", "nede", "ukendt", "valgfri", "overtager", "fejl", "koerer", "fare", "tilbage", "ingenreserve", "ingendocker", "ingenhjaelper",
+          "dommertavs", "dommeruenig")
+_ROOT_HELPER = None
 RUN_SECONDS = 15
 TEST_SECONDS = 5
 MAIN = {"up": False, "down": True, "unknown": None, "unset": None}
@@ -58,7 +64,8 @@ def demo_reserve(scene, now):
                                   {"level": "warn", "code": "test_failed", "text": "Seneste prøve fejlede."}])
     main = {"nede": "down", "overtager": "down", "fejl": "down", "koerer": "down", "tilbage": "down", "ukendt": "unknown", "valgfri": "unset"}.get(scene, "up")
     past = lambda what, hours, state="ok", error=None: {"what": what, "state": state, "by": "web", "started": ago(hours), "finished": ago(hours) + 140, "error": error}
-    return {"scene": scene, "main": main, "main_since": ago(0.2 if main == "down" else 24 * 5), "items": [] if scene == "ingenreserve" else items,
+    witness = {"klar": "agree", "nede": "agree", "dommertavs": "silent", "dommeruenig": "differ"}.get(scene)
+    return {"scene": scene, "witness": witness, "main": main, "main_since": ago(0.2 if main == "down" else 24 * 5), "items": [] if scene == "ingenreserve" else items,
             "run": None, "testing": None, "history": [] if scene == "ingenreserve" else
             [past("giveback", 24 * 9 - 1), past("takeover", 24 * 9), past("takeover", 24 * 30, "failed", "2 af 3 kører. Zigbee startede, men stoppede igen. Se loggen.")]}
 
@@ -119,9 +126,23 @@ def reserve_tick(state, now=None):
     state["list"]["reserve"] = reserve_status(res, now)
 
 
+def witness_view(mode, main, now):
+    """The real helper's judgement of a made-up answer, so the words cannot drift apart."""
+    global _ROOT_HELPER
+    if _ROOT_HELPER is None:
+        spec = importlib.util.spec_from_file_location("kw_root_helper", os.path.join(os.path.dirname(HERE), "scripts", "machine-root.py"))
+        _ROOT_HELPER = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_ROOT_HELPER)
+    said = main if mode == "agree" else "down"
+    reply = None if mode == "silent" else {"main": said, "network": True, "checked": int(now - 12), "since": int(now - 900)}
+    return _ROOT_HELPER.witness_view({"name": "Raspberry Pi"}, reply, main)
+
+
 def reserve_status(res, now):
     items = [{**i, "state": ("active" if i["kind"] == "service" else "running") if i["running"] else "inactive" if i["kind"] == "service" else "created"} for i in res["items"]]
-    return {"configured": bool(items), "ready": all(i["ready"] for i in items) if items else None,
+    witness = witness_view(res["witness"], res["main"], now) if res.get("witness") else None
+    ready = all(i["ready"] for i in items) and (not witness or witness["state"] == "ok")
+    return {"configured": bool(items), "ready": ready if items else None, "witness": witness,
             "danger": res["main"] == "up" and any(i["running"] for i in items),
             "main": {"state": res["main"], "name": "" if res["main"] == "unset" else "Hovedserver",
                      "since": res["main_since"] if res["main"] in ("up", "down") else None,
@@ -195,7 +216,7 @@ def demo_state(scene=None):
     state = {
         "reserve": reserve,
         "list": {
-            "ok": True, "version": 8, "allow_custom": True, "main_down": False,
+            "ok": True, "version": 9, "allow_custom": True, "main_down": False,
             "docker": {"installed": True, "ok": True, "items": items},
             "apps": apps,
             "services": [

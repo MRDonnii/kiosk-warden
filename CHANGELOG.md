@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.1.0 — 2026-12-26
+
+- **A witness for the standby.** A second small machine, such as a Raspberry Pi, can watch the main server too. The Standby page draws it next to the main server and this machine, and says in words whether they agree; the overview mentions it as well. A silent or disagreeing witness asks for your attention but never blocks anything, and Kiosk Warden still never takes over by itself. Set it up with `reserve_witness` in `/etc/kiosk-warden/machine.json`; without it nothing changes.
+- The server part has a new version and updates itself.
+- Change by Claude AI.
+
 ## v2.0.0 — 2026-12-26
 
 - **A new web interface.** One menu on every screen size: Overview, Screen, Apps, Standby, Machine and Settings. Calm pages that say first how things are; what is rarely used is folded away. Anything unknown is shown as unknown, never as fine. Old addresses still work.

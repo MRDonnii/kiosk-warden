@@ -177,6 +177,8 @@ function sentence(f){
   if(main&&main.state==='down'&&f.running.length)return ['act',t('Reserven har taget over'),t('Hovedserveren er væk, og denne maskine kører i stedet. Giv tilbage, før hovedserveren starter igen.'),[link('/reserve',t('Se reserven'),'primary')]];
   if(main&&main.state==='down')return ['bad',t('Hovedserveren svarer ikke'),main.since?t('Den holdt op med at svare {0}. Reserven tager først over, når du trykker.',KW.ago(main.since)):t('Reserven tager først over, når du trykker.'),[link('/reserve',t('Se reserven'),'primary')]];
   if(main&&main.state==='unknown')return ['unk',t('Vi ved ikke, om hovedserveren kører'),t('Vagtposten, der holder øje med den, har ikke meldt noget for nylig. Skærmen her kører som normalt.'),[link('/reserve',t('Se reserven'))]];
+  var w=res&&res.witness;
+  if(w&&w.state!=='ok'&&list(res.items).every(function(i){return i.ready}))return ['warn',t('Reserven kræver opmærksomhed'),KW.say(w.text),[link('/reserve',t('Se reserven'),'primary')]];
   if(res&&res.ready===false)return ['warn',t('Reserven er ikke klar'),t('Alt kører lige nu, men reserven kan ikke tage helt over, hvis hovedserveren går ned.'),[link('/reserve',t('Se hvad der mangler'),'primary')]];
   if(f.failed.length)return ['warn',f.failed.length===1?t('1 ting kræver noget af dig'):t('{0} ting kræver noget af dig',f.failed.length),f.failed.join(', '),[f.failedServices===f.failed.length?link('/machine#srv-services',t('Se tjenester'),'primary'):link('/apps',t('Se apps'),'primary')]];
   if(!f.ov.health||(f.ov.health!=='ON'&&f.screen!=='off'))return ['unk',t('Vi ved ikke, om alt kører'),t('Der er ikke kommet en frisk melding fra skærmen endnu.'),[]];
@@ -230,6 +232,8 @@ function reserveBranch(f){
   if(res.danger)return branch('/reserve','shield-check','bad',name,t('Kører samtidig med hovedserveren'));
   if(f.run&&f.run.state==='running')return branch('/reserve','shield-check','act',name,t(VERB[f.run.what]||'Reserven arbejder'));
   if(f.running.length)return branch('/reserve','shield-check','act',name,f.running.length===1?t('Kører 1 ting lige nu'):t('Kører {0} ting lige nu',f.running.length));
+  var w=res.witness;
+  if(w&&w.state!=='ok'&&list(res.items).every(function(i){return i.ready}))return branch('/reserve','shield-check','warn',name,KW.say(w.text));
   if(res.ready===false){
     var why='';list(res.items).some(function(i){return list(i.problems).some(function(p){if(p.level==='block'||i.ready===false){why=i.name+': '+t(p.text);return true}return false})});
     return branch('/reserve','shield-check','warn',name,why?t('Ikke klar. {0}',why):t('Ikke klar'));
@@ -239,7 +243,8 @@ function reserveBranch(f){
   if(f.main.state==='down')return branch('/reserve','shield-check','act',name,t('Klar. Venter på, at du trykker'));
   if(res.ready!==true)return branch('/reserve','shield-check','unk',name,t('Ukendt'));
   var n=list(res.items).length;
-  return branch('/reserve','shield-check','ok',name,n===1?t('Klar til at tage over, 1 ting'):t('Klar til at tage over, {0} ting',n));
+  var ready=n===1?t('Klar til at tage over, 1 ting'):t('Klar til at tage over, {0} ting',n);
+  return branch('/reserve','shield-check','ok',name,w?ready+'. '+t('{0} er enig',w.name):ready);
 }
 /* Only rebuilt when something in it changed, so the pulse on the wire keeps running. */
 function watch(f){
@@ -458,7 +463,7 @@ EN = {
     "Hovedserveren overvåges ikke": "The main server is not watched",
     "Venter, til vi ved, om hovedserveren kører": "Waiting until we know whether the main server runs",
     "Klar. Venter på, at du trykker": "Ready. Waiting for you to press", "Klar til at tage over, 1 ting": "Ready to take over, 1 thing",
-    "Klar til at tage over, {0} ting": "Ready to take over, {0} things", "Denne maskine": "This machine",
+    "Klar til at tage over, {0} ting": "Ready to take over, {0} things", "Denne maskine": "This machine", "{0} er enig": "{0} agrees",
     "hørt {0}": "heard {0}", "intet svar siden {0}": "no answer since {0}", "intet svar": "no answer",
     "sidste melding {0}": "last report {0}", "ingen melding": "no report", "Hovedserver": "Main server", "Svarer": "Answering",
     "Svarer ikke": "Not answering", "Skærmbilledet kan ikke hentes lige nu.": "The screen picture cannot be fetched right now.",

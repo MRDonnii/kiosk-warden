@@ -1,6 +1,7 @@
 """The reserve in the root helper: is it ready, take over, hand back and test, against the same fake machine as the other tests."""
 import fcntl
 import importlib.util
+import http.server
 import json
 import os
 import pathlib
@@ -224,6 +225,131 @@ class ReadyTest(Reserve):
         self.assertEqual((self.t / "etc" / "apps").stat().st_mode & 0o777, 0o700)
         row = self.ok("list")["docker"]["items"][0]
         self.assertEqual((row["health"], row["restarts"]), (None, 0))
+
+
+class WitnessTest(Reserve):
+    """"reserve_witness": another small machine watches the main server. Its answer is only shown."""
+
+    def witness(self, body=None, status=200, headers=(), slow=0, **fields):
+        """A little web server that answers like a witness; returns the paths it was asked for."""
+        asked = []
+        reply = json.dumps({"v": 1, "main": "down", "since": int(time.time()) - 600, "checked": int(time.time()),
+                            "network": True, "version": "1", **fields}).encode() if body is None else body
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append(self.path)
+                time.sleep(slow)
+                try:
+                    self.send_response(status)
+                    for key, value in headers:
+                        self.send_header(key, value)
+                    self.end_headers()
+                    self.wfile.write(reply)
+                except OSError:
+                    pass
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.point_at(f"127.0.0.1:{server.server_port}")
+        return asked
+
+    def point_at(self, address, name="Pi"):
+        self.write_config(reserve_witness={"name": name, "address": address})
+        (self.t / "state" / "kw" / "witness.json").unlink(missing_ok=True)
+
+    def seen(self):
+        return self.status()["witness"]
+
+    def test_without_the_key_nothing_changes(self):
+        status = self.status()
+        self.assertIsNone(status["witness"])
+        self.assertTrue(status["ready"])
+        self.assertFalse((self.t / "state" / "kw" / "witness.json").exists())
+
+    def test_agrees(self):
+        self.witness()
+        seen = self.seen()
+        self.assertEqual(set(seen), {"name", "state", "main", "since", "checked", "text"})
+        self.assertEqual((seen["state"], seen["main"], seen["name"]), ("ok", "down", "Pi"))
+        self.assertIn("er nede", seen["text"])
+        self.assertTrue(self.status()["ready"])
+        self.main(False)
+        self.witness(main="up")
+        self.assertEqual(self.seen()["state"], "ok")
+
+    def test_disagrees_both_ways_and_blocks_nothing(self):
+        self.witness(main="up")
+        status = self.status()
+        self.assertEqual((status["witness"]["state"], status["witness"]["main"], status["ready"]), ("disagree", "up", False))
+        self.ok("apps", "standby", "start")
+        self.assertEqual(self.running(), ["a-app", "b-app", "vm.service"])
+        self.ok("apps", "standby", "stop")
+        self.assertEqual(self.running(), [])
+        self.main(False)
+        self.witness(main="down")
+        self.assertEqual(self.seen()["state"], "disagree")
+
+    def test_unsure(self):
+        for fields, main, word in (({"main": "unknown"}, "unknown", "ved ikke"), ({"network": False}, "unknown", "routeren"),
+                                   ({"checked": int(time.time()) - 90}, "unknown", "for nylig")):
+            self.witness(**fields)
+            seen = self.seen()
+            self.assertEqual((seen["state"], seen["main"]), ("unsure", main), fields)
+            self.assertIn(word, seen["text"])
+        self.witness()
+        self.main(True, age=900, checked=time.time() - 900)  # this machine does not know itself
+        self.assertEqual((self.seen()["state"], self.seen()["main"]), ("unsure", "down"))
+
+    def test_silent_and_poisoned_answers(self):
+        self.point_at(self.closed())
+        self.assertEqual(self.seen()["state"], "silent")
+        now = int(time.time())
+        good = {"v": 1, "main": "down", "checked": now, "network": True}
+        bad = [b"", b"not json", b"[1]", b"[" * 4000, b" " * 4096 + json.dumps(good).encode(),
+               *(json.dumps({**good, **wrong}).encode() for wrong in
+                 ({"v": 2}, {"v": True}, {"main": "DOWN"}, {"main": None}, {"network": "true"}, {"checked": "now"},
+                  {"checked": float("nan")}, {"checked": now + 3600}, {"checked": True}))]
+        for body in bad:
+            asked = self.witness(body=body)
+            self.assertEqual(self.seen()["state"], "silent", body[:60])
+            self.assertEqual(len(asked), 2, body[:60])  # one retry, no more
+        for status, headers in ((500, ()), (302, [("Location", "/elsewhere")])):
+            asked = self.witness(status=status, headers=headers)
+            self.assertEqual(self.seen()["state"], "silent", status)
+            self.assertEqual(asked, ["/", "/"])  # a redirect is not followed
+        self.witness(since="<script>", extra="x" * 100)
+        self.assertEqual((self.seen()["state"], self.seen()["since"]), ("ok", None))
+
+    def test_a_slow_witness_does_not_make_the_status_slow(self):
+        self.witness(slow=6)
+        began = time.monotonic()
+        self.assertEqual(self.seen()["state"], "silent")
+        self.assertLess(time.monotonic() - began, 4.5)
+
+    def test_the_answer_is_kept_for_a_few_seconds_and_no_proxy_is_used(self):
+        asked = self.witness()
+        with mock.patch.dict(os.environ, http_proxy="http://192.0.2.1:9", HTTP_PROXY="http://192.0.2.1:9"):
+            self.assertEqual([self.seen()["state"] for _ in range(3)], ["ok"] * 3)
+        self.assertEqual(len(asked), 1)
+
+    def test_a_wrong_setup_is_shown_and_breaks_nothing(self):
+        for row in ("pi", {}, {"name": "Pi"}, {"name": "Pi", "address": "192.0.2.12"}, {"name": "Pi", "address": "192.0.2.12:0"},
+                    {"name": "Pi", "address": "192.0.2.12:70000"}, {"name": "Pi", "address": "http://192.0.2.12:80"},
+                    {"name": "x" * 41, "address": "192.0.2.12:80"}, {"name": "a\nb", "address": "192.0.2.12:80"},
+                    {"name": "Pi", "address": "192.0.2.12:80", "path": "/x"}):
+            self.write_config(reserve_witness=row)
+            status = self.status()
+            self.assertEqual((status["witness"]["state"], status["ready"]), ("config", False), row)
+            self.assertNotIn("\n", status["witness"]["name"])
+            self.assertEqual(len(status["items"]), 3)
+        self.ok("apps", "standby", "start")
 
 
 class TakeoverTest(Reserve):
@@ -615,6 +741,7 @@ class SensorTest(unittest.TestCase):
         self.assertIn("Zigbee: Der er ingen brugbar kopi", got["text"])
         self.assertNotIn("Aldrig prøvet", got["text"])
         self.assertIn("Stop reserven nu", self.sensor(real("fare"))[0]["text"])
+        self.assertEqual(self.sensor(real("dommertavs")), [{"state": "ON", "text": "Raspberry Pi svarer ikke, så den holder måske ikke øje."}])
         for silence in ("", "garbage", old):
             self.assertEqual(self.sensor(silence)[0]["state"], "None")
         self.assertEqual(self.sensor(real("ingenreserve")), [])

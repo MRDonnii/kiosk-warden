@@ -52,6 +52,19 @@ def finished(what, clear="ok", state="ok"):
 
 @unittest.skipUnless(shutil.which("node"), "node not installed")
 class VerdictTests(unittest.TestCase):
+    def test_the_witness_adds_words_but_never_locks(self):
+        silent, differ, agree = self.judge([server_data("dommertavs")], [server_data("dommeruenig")], [server_data("klar")])
+        self.assertEqual((silent["kind"], silent["title"]), ("warn", "Reserven kræver opmærksomhed"))
+        self.assertIn("svarer ikke", silent["text"])
+        self.assertIn("nede", differ["text"])
+        self.assertEqual((agree["kind"], agree["title"]), ("ok", "Reserven er klar"))
+        down = server_data("nede")
+        down["server"]["reserve"]["witness"] = server_data("dommeruenig")["server"]["reserve"]["witness"]
+        down["server"]["reserve"]["ready"] = False
+        verdict = self.judge([down])[0]
+        self.assertEqual((verdict["title"], verdict["buttons"]), ("Hovedserveren er nede", ["Overtag…"]))
+        self.assertIn("Reserven er klar", verdict["text"])
+
     def judge(self, *cases):
         script = STAND_IN.replace("/*PAGE*/", page_reserve.JS)
         done = subprocess.run(["node", "-e", script], input=json.dumps(cases), capture_output=True, text=True, timeout=30)

@@ -78,7 +78,7 @@ def install(home, server):
             os.chmod(path, mode)
 
     screen = "off" if scene == "off" else "on"
-    write("version", "2.0.0\n")
+    write("version", "2.1.0\n")
     write("health_state", "OFF\n" if scene == "fault" else "ON\n")
     write("screen_state", screen.upper() + "\n")
     write("active_profile", "Dashboard\n")
@@ -115,6 +115,6 @@ def install(home, server):
     server.read_ip = lambda: "192.168.1.50"
     image = picture()
     server._shot_from_chrome = lambda: image
-    latest = "2.0.1" if os.environ.get("FAKE_UPDATE") else "2.0.0"
+    latest = "2.1.1" if os.environ.get("FAKE_UPDATE") else "2.1.0"
     server.get_cached_latest_version = lambda: {"latest_version": latest, "release_summary": "- Demo", "release_url": ""}
     server.check_latest_version = server.get_cached_latest_version
