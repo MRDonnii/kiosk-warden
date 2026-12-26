@@ -11,6 +11,10 @@ GUARD = ROOT / "scripts" / "display-guard.sh"
 
 GREETER_ONLY = "c2 106 lightdm seat0 900 greeter - no -\n1 1000 donnii - 800 manager - no -\n"
 KIOSK_UP = "2 1000 donnii seat0 901 user - no -\n1 1000 donnii - 800 manager - no -\n"
+# The same running kiosk as older loginctl prints it: systemd 252 has no class column, 255 has state in column 6.
+KIOSK_UP_252 = "2 1000 donnii seat0 tty7\nc1 106 lightdm seat0 tty8\n"
+KIOSK_UP_255 = "2 1000 donnii seat0 tty7 active no -\nc1 106 lightdm seat0 tty8 closing no -\n"
+KIOSK_UP_OLD_PROPS = {"2": ("seat0", "user"), "c1": ("seat0", "greeter")}
 
 
 class Env:
@@ -26,7 +30,13 @@ class Env:
         self.kiosk.mkdir()
         self.calls = self.dir / "calls.log"
         self.set_sessions(sessions)
-        self.stub("loginctl", f'cat "{self.dir}/sessions"')
+        # show-session answers from "props" when a test gives it, otherwise from the systemd 256 columns.
+        self.stub("loginctl", f'''case "$1" in
+  list-sessions) cat "{self.dir}/sessions" ;;
+  show-session)
+    if [ -f "{self.dir}/props" ]; then awk -v id="$2" '$1 == id {{ s = $2; c = $3; f = 1 }} END {{ if (!f) exit 1; print "Seat=" (s == "-" ? "" : s); print "Class=" c }}' "{self.dir}/props"
+    else awk -v id="$2" '$1 == id {{ s = $4; c = $6; f = 1 }} END {{ if (!f) exit 1; print "Seat=" (s == "-" ? "" : s); print "Class=" c }}' "{self.dir}/sessions"; fi ;;
+esac''')
         # Like the real lightdm, the configuration goes to stderr.
         self.stub("lightdm", f'[ "$1" = --show-config ] && printf "A  [Seat:*]\\nE  autologin-user={autologin}\\n" >&2' if autologin else 'exit 0')
         self.stub(
@@ -40,8 +50,13 @@ esac''',
         )
         self.stub("logger", "exit 0")
 
-    def set_sessions(self, text):
+    def set_sessions(self, text, props=None):
+        """props: session id -> (seat, class), for list-sessions output without the systemd 256 columns."""
         (self.dir / "sessions").write_text(text)
+        if props is None:
+            (self.dir / "props").unlink(missing_ok=True)
+        else:
+            (self.dir / "props").write_text("".join(f"{k} {v[0] or '-'} {v[1]}\n" for k, v in props.items()))
 
     def stub(self, name, body):
         path = self.bin / name
@@ -92,6 +107,13 @@ class HelperTests(unittest.TestCase):
         self.e.set_sessions(KIOSK_UP)
         r = self.e.helper(KIOSK_WARDEN_TEST_UPTIME="5000")
         self.assertEqual(r.returncode, 10)
+        self.assertEqual(self.e.restarts(), 0)
+
+    def test_sees_the_kiosk_on_older_systemd_columns(self):
+        for text in (KIOSK_UP_252, KIOSK_UP_255):
+            self.e.set_sessions(text, KIOSK_UP_OLD_PROPS)
+            r = self.e.helper(KIOSK_WARDEN_TEST_UPTIME="5000")
+            self.assertEqual(r.returncode, 10, text)
         self.assertEqual(self.e.restarts(), 0)
 
     def test_manager_session_without_seat_does_not_count_as_graphical(self):
@@ -175,6 +197,13 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.e.restarts(), 0)
         self.assertEqual(self.e.session_state(), "ok")
+
+    def test_healthy_session_on_older_systemd_columns(self):
+        for text in (KIOSK_UP_252, KIOSK_UP_255):
+            self.e.set_sessions(text, KIOSK_UP_OLD_PROPS)
+            r = guard(self.e, ticks([0, 61, 400]), **self.kw)
+            self.assertEqual(self.e.session_state(), "ok", text + r.stderr)
+        self.assertEqual(self.e.restarts(), 0)
 
     def test_login_screen_is_recovered_after_the_grace_period(self):
         r = guard(self.e, ticks([0, 15, 30, 45]), **self.kw)  # 45 s: still waiting

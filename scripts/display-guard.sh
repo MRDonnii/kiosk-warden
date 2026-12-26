@@ -27,8 +27,14 @@ display_guard_applicable() {
 }
 
 # Is there a graphical session on seat0 (the kiosk, or a person logged in)?
+# Asked per session: the columns of list-sessions differ between systemd versions (class is column 6 only from 256).
 display_session_present() {
-  loginctl list-sessions --no-legend 2>/dev/null | awk '$4 == "seat0" && $6 == "user" { f = 1 } END { exit !f }'
+  local id props
+  for id in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}'); do
+    props="$(loginctl show-session "$id" -p Seat -p Class 2>/dev/null)" || continue
+    grep -qx 'Seat=seat0' <<<"$props" && grep -qx 'Class=user' <<<"$props" && return 0
+  done
+  return 1
 }
 
 # One round. State lives in DISPLAY_BROKEN_SINCE / DISPLAY_LAST_ATTEMPT / DISPLAY_NOTICE_AT of the calling shell.

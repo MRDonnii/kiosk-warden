@@ -50,8 +50,17 @@ systemctl is-enabled --quiet lightdm 2>/dev/null || { say "lightdm is not the di
 autologin="$(lightdm --show-config 2>&1 | sed -n 's/^[A-Z ]*autologin-user=//p' | tail -n 1)"
 [[ "$autologin" == "$user" ]] || { say "autologin is not set up for $user (it is '${autologin:-none}'); not restarting lightdm"; exit 12; }
 
-# A graphical session (the kiosk, or a person) must not be disturbed.
-if loginctl list-sessions --no-legend 2>/dev/null | awk '$4 == "seat0" && $6 == "user" { f = 1 } END { exit !f }'; then
+# A graphical session (the kiosk, or a person) must not be disturbed. Asked per session: the columns of
+# list-sessions differ between systemd versions (class is column 6 only from 256).
+graphical_session() {
+  local id props
+  for id in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}'); do
+    props="$(loginctl show-session "$id" -p Seat -p Class 2>/dev/null)" || continue
+    grep -qx 'Seat=seat0' <<<"$props" && grep -qx 'Class=user' <<<"$props" && return 0
+  done
+  return 1
+}
+if graphical_session; then
   echo "A graphical session exists on seat0; nothing to do"
   exit 10
 fi
