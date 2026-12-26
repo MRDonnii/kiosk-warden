@@ -103,6 +103,7 @@ snapshot_current() {
   archive="$BACKUP_DIR/${version}-${stamp}.tar.gz"
   owned=(kiosk/version kiosk/.version kiosk/CHANGELOG.md kiosk/icon.svg kiosk/webui)
   for file in "$KIOSK_DIR"/*.sh "$KIOSK_DIR"/*.py; do [[ -f "$file" ]] && owned+=("kiosk/$(basename "$file")"); done
+  [[ -d "$KIOSK_DIR/catalog" ]] && owned+=(kiosk/catalog)
   for file in "$HOME"/.config/systemd/user/kiosk-capabilities.service "$HOME"/.config/systemd/user/kiosk-capabilities.timer \
     "$HOME"/.config/systemd/user/kiosk-input-guardian.service "$HOME"/.config/systemd/user/kiosk-adaptive-brightness.service \
     "$HOME"/.config/systemd/user/kiosk-profile-scheduler.service; do
@@ -231,6 +232,11 @@ install_release() {
   replace_atomic "$repo/icon.svg" "$KIOSK_DIR/icon.svg" 644; replace_atomic "$repo/CHANGELOG.md" "$KIOSK_DIR/CHANGELOG.md" 644
   mkdir -p "$KIOSK_DIR/webui" "$HOME/.config/systemd/user"
   for file in "$repo"/webui/*.py; do replace_atomic "$file" "$KIOSK_DIR/webui/$(basename "$file")"; done
+  # The app catalog for the page "Server" (from v1.30.0). Older releases have none; that is fine.
+  if [[ -d "$repo/catalog" ]]; then
+    mkdir -p "$KIOSK_DIR/catalog"
+    for file in "$repo"/catalog/*.json; do [[ -f "$file" ]] && replace_atomic "$file" "$KIOSK_DIR/catalog/$(basename "$file")" 644; done
+  fi
   for file in "$repo"/systemd/*.service "$repo"/systemd/*.timer "$repo"/systemd/*.target; do replace_atomic "$file" "$HOME/.config/systemd/user/$(basename "$file")" 644; done
   # The version goes last: a failed run must not look up to date to the next one.
   git -C "$repo" rev-parse HEAD > "$KIOSK_DIR/.version"

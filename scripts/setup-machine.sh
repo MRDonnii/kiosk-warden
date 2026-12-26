@@ -1,40 +1,56 @@
 #!/usr/bin/env bash
-# One-time setup for the page "Maskinen" (containers and services). Run it as the kiosk user with sudo:
-#   sudo ~/kiosk/setup-machine.sh            (undo: --remove)
+# One-time setup for the page "Server" (apps in Docker, containers and services). Run it as the kiosk user with sudo:
+#   sudo ~/kiosk/setup-machine.sh            (undo: --remove; apps, their data and the settings are kept)
+# Run it again after an update that changes the helper; the page says so.
 #
 # It installs machine-root.py as /usr/local/sbin/kiosk-warden-machine (owned by root, so the kiosk user cannot change it)
-# with a sudoers rule for exactly that file. The helper checks every argument itself. The services the page may touch are
-# listed in /etc/kiosk-warden/machine.json, which also belongs to root; an existing list is never overwritten.
+# with a sudoers rule for exactly that file, copies the app catalog to /usr/local/share/kiosk-warden/apps.json, creates the
+# root-only folders for apps, jobs and data, and a boot unit that rolls back an update a power cut interrupted.
+# /etc/kiosk-warden/machine.json (services, locked containers, images to keep, free space) belongs to root and is never
+# overwritten. Folders in "host_paths" there can be used by apps; keep them on a filesystem mounted nosuid.
 set -euo pipefail
 
 HELPER=/usr/local/sbin/kiosk-warden-machine
 RULE=/etc/sudoers.d/kiosk-warden-machine
 CONF=/etc/kiosk-warden/machine.json
+SHARE=/usr/local/share/kiosk-warden
+UNIT=/etc/systemd/system/kiosk-warden-machine-recover.service
 
 [[ $EUID -eq 0 ]] || { echo "Kør den med sudo: sudo $0" >&2; exit 1; }
 user="${SUDO_USER:-}"
 [[ -n "$user" && "$user" != root ]] || { echo "Kør den med sudo fra kiosk-brugeren (ikke som root)." >&2; exit 1; }
 
 if [[ "${1:-}" == "--remove" ]]; then
+  if [[ -f "$UNIT" ]]; then systemctl disable kiosk-warden-machine-recover.service >/dev/null 2>&1 || true; rm -f "$UNIT"; systemctl daemon-reload || true; fi
   rm -f "$RULE" "$HELPER"
-  echo "Fjernet: $RULE og $HELPER ($CONF er bevaret)"
+  echo "Fjernet: $RULE og $HELPER. Apps, data (/srv/kiosk-apps) og $CONF er bevaret."
   exit 0
 fi
 
-src="$(dirname "$(readlink -f "$0")")/machine-root.py"
+here="$(dirname "$(readlink -f "$0")")"
+src="$here/machine-root.py"
 [[ -f "$src" ]] || { echo "Mangler $src" >&2; exit 1; }
+[[ -x /usr/bin/python3 ]] || { echo "Mangler /usr/bin/python3" >&2; exit 1; }
+catalog=""
+for candidate in "$here/catalog/apps.json" "$here/../catalog/apps.json"; do
+  [[ -f "$candidate" ]] && { catalog="$candidate"; break; }
+done
+
+install -d -o root -g root -m 0755 /etc/kiosk-warden "$SHARE"
+install -d -o root -g root -m 0700 /etc/kiosk-warden/apps /var/lib/kiosk-warden /var/lib/kiosk-warden/jobs \
+  /var/lib/kiosk-warden/locks /var/lib/kiosk-warden/tmp /srv/kiosk-apps /srv/kiosk-apps/.backup /srv/kiosk-apps/.removed
 
 if [[ ! -e "$CONF" ]]; then
-  install -d -o root -g root -m 0755 /etc/kiosk-warden
-  python3 -I - "$CONF" <<'PY'
-import json, subprocess, sys
+  user_units="$(getent passwd "$user" | cut -d: -f6)/.config/systemd/user"
+  python3 -I - "$CONF" "$user_units" <<'PY'
+import json, os, subprocess, sys
 
 def there(unit):
     out = subprocess.run(["systemctl", "show", unit, "--property=LoadState", "--value"], capture_output=True, text=True)
     return out.stdout.strip() == "loaded"
 
 # (unit, name, may be stopped). A service other machines depend on can only be restarted.
-known = [("docker.service", "Docker", False), ("aihub-reserve.service", "Reserve til AI CLI Hub", False),
+known = [("docker.service", "Docker", False), ("aihub-reserve.service", "Reserven", False),
          ("AdGuardHome.service", "AdGuard Home (DNS)", False), ("unbound.service", "Unbound (DNS)", False),
          ("tailscaled.service", "Tailscale", False), ("fleetdeck-agent.service", "FleetDeck", False),
          ("rustdesk.service", "RustDesk (fjernskærm)", True), ("glances-web.service", "Glances (målinger)", True),
@@ -43,12 +59,22 @@ user = [("kiosk-chrome.service", "Browseren på skærmen", False), ("kiosk-mqtt-
         ("kiosk-mqtt-stats.service", "Målinger til Home Assistant", False), ("kiosk-watchdog.service", "Vagt for skærm og browser", False),
         ("kiosk-health.service", "Sundhedstjek", False), ("zigbee-failover-web.service", "Zigbee-reserven", False)]
 rows = lambda found: [{"unit": u, "name": n, "stop": s} for u, n, s in found]
-data = {"services": rows(k for k in known if there(k[0])), "user_services": rows(user), "locked_containers": ["AI-CLI-Hub-Reserve"]}
+data = {"services": rows(k for k in known if there(k[0])),
+        "user_services": rows(u for u in user if os.path.isfile(os.path.join(sys.argv[2], u[0]))),
+        "locked_containers": ["aihub-reserve"], "keep_images": ["aihub-reserve:*"], "min_free_gb": 5,
+        "allow_custom": True, "host_paths": [], "main_down_file": ""}
 with open(sys.argv[1], "x", encoding="utf-8") as fh:
     json.dump(data, fh, ensure_ascii=False, indent=2)
     fh.write("\n")
 PY
-  chmod 0644 "$CONF"
+fi
+chown root:root "$CONF"
+chmod 0644 "$CONF"
+
+if [[ -n "$catalog" ]] && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert isinstance(d.get("apps"), list)' "$catalog"; then
+  install -o root -g root -m 0644 "$catalog" "$SHARE/apps.json"
+else
+  echo "Advarsel: kataloget over apps mangler; egne apps kan stadig installeres." >&2
 fi
 
 install -o root -g root -m 0755 "$src" "$HELPER"
@@ -58,4 +84,23 @@ if ! visudo -cf "$tmp" >/dev/null; then rm -f "$tmp"; echo "sudoers-reglen blev 
 install -o root -g root -m 0440 "$tmp" "$RULE"
 rm -f "$tmp"
 
-echo "OK: siden Maskinen kan nu styre containere og tjenester. Listen over tjenester ligger i $CONF."
+if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+  cat >"$UNIT" <<EOF
+[Unit]
+Description=Kiosk Warden: roll back app jobs a power cut interrupted
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=$HELPER recover
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  chmod 0644 "$UNIT"
+  systemctl daemon-reload
+  systemctl enable kiosk-warden-machine-recover.service >/dev/null 2>&1 || true
+fi
+
+echo "OK: siden Server kan nu styre apps, containere og tjenester. Indstillingerne ligger i $CONF."

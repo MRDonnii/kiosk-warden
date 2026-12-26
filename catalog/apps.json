@@ -1,0 +1,134 @@
+{
+  "version": 1,
+  "apps": [
+    {
+      "id": "mosquitto",
+      "name": "Mosquitto (MQTT)",
+      "order": 10,
+      "mode": "always",
+      "description": "Postkassen, som Home Assistant og Zigbee2MQTT bruger til at sende beskeder til hinanden.",
+      "image": "eclipse-mosquitto:2",
+      "network": "bridge",
+      "ports": [
+        {
+          "host": 1883,
+          "container": 1883,
+          "proto": "tcp"
+        }
+      ],
+      "folders": [
+        {
+          "name": "config",
+          "path": "/mosquitto/config",
+          "ro": false
+        },
+        {
+          "name": "data",
+          "path": "/mosquitto/data",
+          "ro": false
+        },
+        {
+          "name": "log",
+          "path": "/mosquitto/log",
+          "ro": false
+        }
+      ],
+      "files": [
+        {
+          "folder": "config",
+          "name": "mosquitto.conf",
+          "content": "# Written once by Kiosk Warden. Nobody can log in before a user is added to passwd (see the note on the page).\nlistener 1883\nallow_anonymous false\npassword_file /mosquitto/config/passwd\npersistence true\npersistence_location /mosquitto/data/\nlog_dest stdout\n",
+          "mode": 420
+        },
+        {
+          "folder": "config",
+          "name": "passwd",
+          "content": "",
+          "mode": 384
+        }
+      ],
+      "env": {},
+      "devices": [],
+      "memory_mb": 256,
+      "web_port": null,
+      "web_path": "",
+      "note": "Mosquitto starter lukket: ingen kan logge på, før du har lavet en bruger. Det skal du selv gøre én gang i en terminal på maskinen: sudo docker exec -it mosquitto mosquitto_passwd /mosquitto/config/passwd homeassistant (skriv adgangskoden to gange). Lav på samme måde en bruger, der hedder zigbee2mqtt. Genstart derefter Mosquitto her på siden, og brug de samme navne og adgangskoder i Home Assistant og Zigbee2MQTT. Del aldrig porten 1883 ud på internettet."
+    },
+    {
+      "id": "zigbee2mqtt",
+      "name": "Zigbee2MQTT",
+      "order": 20,
+      "mode": "always",
+      "description": "Styrer Zigbee-lamper og -følere gennem et USB-stik og sender dem videre til Home Assistant.",
+      "image": "ghcr.io/koenkk/zigbee2mqtt:latest",
+      "network": "bridge",
+      "ports": [
+        {
+          "host": 8080,
+          "container": 8080,
+          "proto": "tcp"
+        }
+      ],
+      "folders": [
+        {
+          "name": "data",
+          "path": "/app/data",
+          "ro": false
+        }
+      ],
+      "files": [
+        {
+          "folder": "data",
+          "name": "configuration.yaml",
+          "content": "# Written once by Kiosk Warden. Zigbee2MQTT keeps its own settings in this file.\n# The MQTT login, the web page password and the USB stick are set on the Kiosk Warden page.\nversion: 4\nhomeassistant:\n  enabled: true\nfrontend:\n  enabled: true\n  port: 8080\nmqtt:\n  base_topic: zigbee2mqtt\n  server: mqtt://mosquitto:1883\nadvanced:\n  network_key: GENERATE\n  pan_id: GENERATE\n  ext_pan_id: GENERATE\n",
+          "mode": 420
+        }
+      ],
+      "env": {
+        "ZIGBEE2MQTT_CONFIG_MQTT_SERVER": "mqtt://mosquitto:1883",
+        "ZIGBEE2MQTT_CONFIG_MQTT_USER": "zigbee2mqtt"
+      },
+      "required_env": [
+        "ZIGBEE2MQTT_CONFIG_MQTT_PASSWORD",
+        "ZIGBEE2MQTT_CONFIG_FRONTEND_AUTH_TOKEN",
+        "ZIGBEE2MQTT_CONFIG_SERIAL_PORT"
+      ],
+      "ask": [
+        "devices",
+        "env"
+      ],
+      "devices": [],
+      "memory_mb": 512,
+      "web_port": 8080,
+      "web_path": "/",
+      "note": "Installér Mosquitto og lav brugeren zigbee2mqtt først. Vælg Zigbee-stikket under Enheder, og skriv den samme sti i ZIGBEE2MQTT_CONFIG_SERIAL_PORT (fx /dev/serial/by-id/usb-...). ZIGBEE2MQTT_CONFIG_FRONTEND_AUTH_TOKEN er adgangskoden til Zigbee2MQTT's egen side; vælg en lang, for alle med den kan styre dine Zigbee-enheder. Nøglen til dit Zigbee-net laves tilfældigt første gang og gemmes i data-mappen, så tag en backup."
+    },
+    {
+      "id": "homeassistant",
+      "name": "Home Assistant",
+      "order": 30,
+      "mode": "always",
+      "description": "Styrer hjemmet. Kører på maskinens eget netværk, så den kan finde enheder i huset.",
+      "image": "ghcr.io/home-assistant/home-assistant:stable",
+      "network": "host",
+      "ports": [],
+      "folders": [
+        {
+          "name": "config",
+          "path": "/config",
+          "ro": false
+        }
+      ],
+      "net_raw": true,
+      "env": {},
+      "ask": [
+        "devices"
+      ],
+      "devices": [],
+      "memory_mb": null,
+      "web_port": 8123,
+      "web_path": "/",
+      "note": "Åbn siden på port 8123 og opret din bruger med det samme; indtil da kan alle på netværket gøre det. Home Assistant kører her uden fulde rettigheder over maskinen og uden adgang til maskinens systembus, så Bluetooth virker ikke. Zigbee- eller Z-Wave-stik vælges under Enheder. MQTT findes på adressen localhost, port 1883, med brugeren homeassistant fra Mosquitto."
+    }
+  ]
+}

@@ -230,6 +230,8 @@ mkdir -p "$HOME/kiosk/backups"
 cp "$SRC_DIR"/scripts/*.sh "$HOME/kiosk/"
 cp "$SRC_DIR"/scripts/*.py "$HOME/kiosk/"
 chmod +x "$HOME"/kiosk/*.sh "$HOME"/kiosk/*.py
+mkdir -p "$HOME/kiosk/catalog"
+cp "$SRC_DIR"/catalog/*.json "$HOME/kiosk/catalog/"
 rm -f "$HOME/kiosk/take-screenshot.sh"
 if [[ -d "$HOME/kiosk/screenshots" ]]; then
   find "$HOME/kiosk/screenshots" -maxdepth 1 -type f -delete
@@ -325,6 +327,8 @@ sudo chmod 0440 "$SUDOERS_FILE"
 sudo visudo -c -f "$SUDOERS_FILE"
 # Lets Home Assistant's Install button on System Updates install the operating system updates (see the README).
 sudo "$HOME/kiosk/setup-system-updates.sh"
+# Lets the page "Server" manage apps in Docker, containers and services (see the README).
+sudo "$HOME/kiosk/setup-machine.sh" || echo "Kør senere: sudo ~/kiosk/setup-machine.sh"
 
 echo "== Deaktiverer sleep/suspend/hibernate =="
 sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target
