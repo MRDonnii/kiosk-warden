@@ -4,17 +4,13 @@ dialogs that take over and hand back step by step. Everything comes from list.re
 list.standby (SERVER.md 3.3-3.6); the root helper decides, the page only shows and asks.
 It is used on a phone in the middle of a breakdown, so an old picture is never shown as news."""
 
-from ui_base import ICONS, verdict
-
-ICONS.update({"eye": '<path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0-4 0"/><path d="M21 12c-2.4 4-5.4 6-9 6s-6.6-2-9-6c2.4-4 5.4-6 9-6s6.6 2 9 6"/>'})
-
+from ui_base import verdict
 
 def render(ctx):
     return (f'<div id="rsVerdict">{verdict("", "Henter reservens tilstand…")}</div>'
             '<div id="rsNotes"></div><div id="rsWatch"></div><div id="rsItems"></div><div id="rsFacts"></div>'
             '<div id="rsAi"></div><div id="rsHistory"></div>'
             '<noscript><p>Siden kræver JavaScript.</p></noscript>')
-
 
 CSS = r"""
 /* the verdict says it here, with the button that fixes it */

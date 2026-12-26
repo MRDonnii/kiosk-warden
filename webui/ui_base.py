@@ -6,6 +6,7 @@ import html
 
 # Tabler icons (MIT), 24x24 stroke paths.
 ICONS = {
+    "eye": '<path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0-4 0"/><path d="M21 12c-2.4 4-5.4 6-9 6s-6.6-2-9-6c2.4-4 5.4-6 9-6s6.6 2 9 6"/>',
     "chevron-right": '<path d="M9 6l6 6l-6 6"/>',
     "volume": '<path d="M15 8a5 5 0 0 1 0 8"/><path d="M17.7 5a9 9 0 0 1 0 14"/><path d="M6 15h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l3.5 -4.5a.8 .8 0 0 1 1.5 .5v14a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5"/>',
     'activity': '<path d="M3 12h4l3 8l4 -16l3 8h4"/>',

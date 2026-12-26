@@ -35,6 +35,10 @@ CSS = r"""
 /* watch line: main server – this machine – what runs here */
 .watch{display:grid;grid-template-columns:150px minmax(90px,1fr) 150px 34px minmax(0,1.6fr);align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px 22px;margin-bottom:32px}
 .watch.solo{grid-template-columns:150px 34px minmax(0,1fr)}
+.watch.judged{grid-template-columns:116px minmax(56px,1fr) 116px minmax(56px,1fr) 116px 34px minmax(0,2.3fr)}
+.watch.judged .link .wire{left:-20px;right:-20px}
+.watch.judged .link .lbl{left:-10px;right:-10px}
+.watch.judged .stub{margin-left:-20px}
 .stn{display:flex;flex-direction:column;align-items:center;text-align:center;gap:10px;padding-top:50px;min-width:0;color:inherit;text-decoration:none}
 .stn b{display:block;font-size:14.5px}
 .stn span{display:block;font-size:12.5px;color:var(--ink2);line-height:1.35}
@@ -103,8 +107,15 @@ CSS = r"""
 @media (max-width:1100px) and (min-width:861px){
  .watch{grid-template-columns:120px minmax(70px,1fr) 120px 34px minmax(0,1.6fr);padding:16px}
 }
+@media (min-width:861px) and (max-width:1180px){
+ .watch.judged{grid-template-columns:92px minmax(30px,1fr) 92px minmax(30px,1fr) 92px 24px minmax(0,2.6fr)}
+ .watch.judged .link .wire{left:-8px;right:-8px}
+ .watch.judged .stub{margin-left:-8px}
+}
 @media (max-width:860px){
- .watch,.watch.solo{display:block;padding:14px 12px 4px}
+ .watch.judged .link .wire{left:25px;right:auto}
+ .watch.judged .link .lbl{left:66px;right:0}
+ .watch,.watch.solo,.watch.judged{display:block;padding:14px 12px 4px}
  .stn{flex-direction:row;text-align:left;gap:14px;padding-top:0}
  .stn .ring{width:52px;height:52px;flex:none}
  .ring svg.i{width:23px;height:23px}
@@ -246,9 +257,17 @@ function reserveBranch(f){
   var ready=n===1?t('Klar til at tage over, 1 ting'):t('Klar til at tage over, {0} ting',n);
   return branch('/reserve','shield-check','ok',name,w?ready+'. '+t('{0} er enig',w.name):ready);
 }
+function cable(kind,label){return el('div',{class:'link '+kind},el('div',{class:'wire'}),kind==='bad'?el('span',{class:'cut'},KW.icon('x')):null,el('div',{class:'lbl'},label))}
+/* The second pair of eyes on the main server, drawn on its other side: [its circle, its wire, the wire's words] */
+function judge(w){
+  var seen={ok:['ok',t('Dommer, enig')],disagree:['warn',t('Dommer, uenig')],unsure:['unk',t('Dommer, i tvivl')],silent:['bad',t('Svarer ikke')],config:['warn',t('Sat forkert op')]}[w.state]||['unk',t('Ukendt')];
+  var heard=w.state!=='silent'&&w.state!=='config',kind=heard&&w.main==='up'?'ok':heard&&w.main==='down'?'bad':'unk';
+  var label=kind==='ok'?(w.checked?t('hørt {0}',KW.ago(w.checked)):''):kind==='bad'?(w.since?t('intet svar siden {0}',KW.clock(w.since)):t('intet svar')):t('ingen melding');
+  return [station(seen[0],'eye',w.name,seen[1]),cable(kind,label),label];
+}
 /* Only rebuilt when something in it changed, so the pulse on the wire keeps running. */
 function watch(f){
-  var real=$('ovWatch'),main=f.main,stats=f.ov.stats||{},nodes;
+  var real=$('ovWatch'),main=f.main,stats=f.ov.stats||{},w=f.res&&f.res.witness,labels=[],nodes;
   var me=station(f.screenFault?'warn':'ok','cpu',t('Denne maskine'),uptime(stats.uptime_s));
   var tree=el('div',{class:'tree'},screenBranch(f),appsBranch(f),reserveBranch(f));
   if(!main)nodes=[me,el('div',{class:'stub'}),tree];
@@ -256,13 +275,15 @@ function watch(f){
     var kind=main.state==='up'?'ok':main.state==='down'?'bad':'unk';
     var label=kind==='ok'?(main.checked?t('hørt {0}',KW.ago(main.checked)):''):kind==='bad'?(main.since?t('intet svar siden {0}',KW.clock(main.since)):t('intet svar')):(main.checked?t('sidste melding {0}',KW.ago(main.checked)):t('ingen melding'));
     nodes=[station(kind,'server',t('Hovedserver'),kind==='ok'?t('Svarer'):kind==='bad'?t('Svarer ikke'):t('Ukendt')),
-      el('div',{class:'link '+kind},el('div',{class:'wire'}),kind==='bad'?el('span',{class:'cut'},KW.icon('x')):null,el('div',{class:'lbl'},label)),
+      cable(kind,label),
       me,el('div',{class:'stub'}),tree];
+    labels=[label];
+    if(w){var j=judge(w);nodes.unshift(j[0],j[1]);labels.unshift(j[2])}
   }
-  var sig=nodes.map(function(n){return n.outerHTML.replace(/<div class="lbl">[^<]*<\/div>/,'')}).join('');
-  if(real.dataset.sig===sig){var lbl=real.querySelector('.lbl');if(lbl)lbl.textContent=label;return}
+  var sig=nodes.map(function(n){return n.outerHTML.replace(/<div class="lbl">[^<]*<\/div>/g,'')}).join('');
+  if(real.dataset.sig===sig){real.querySelectorAll('.lbl').forEach(function(n,i){n.textContent=labels[i]});return}
   real.dataset.sig=sig;
-  real.className='watch'+(main?'':' solo');
+  real.className='watch'+(!main?' solo':w?' judged':'');
   real.replaceChildren.apply(real,nodes);
 }
 
@@ -463,6 +484,8 @@ EN = {
     "Hovedserveren overvåges ikke": "The main server is not watched",
     "Venter, til vi ved, om hovedserveren kører": "Waiting until we know whether the main server runs",
     "Klar. Venter på, at du trykker": "Ready. Waiting for you to press", "Klar til at tage over, 1 ting": "Ready to take over, 1 thing",
+    "Dommer, enig": "Witness, agrees", "Dommer, uenig": "Witness, disagrees", "Dommer, i tvivl": "Witness, in doubt",
+    "Sat forkert op": "Set up wrongly",
     "Klar til at tage over, {0} ting": "Ready to take over, {0} things", "Denne maskine": "This machine", "{0} er enig": "{0} agrees",
     "hørt {0}": "heard {0}", "intet svar siden {0}": "no answer since {0}", "intet svar": "no answer",
     "sidste melding {0}": "last report {0}", "ingen melding": "no report", "Hovedserver": "Main server", "Svarer": "Answering",

@@ -2,7 +2,7 @@
 
 ## v2.1.0 — 2026-12-26
 
-- **A witness for the standby.** A second small machine, such as a Raspberry Pi, can watch the main server too. The Standby page draws it next to the main server and this machine, and says in words whether they agree; the overview mentions it as well. A silent or disagreeing witness asks for your attention but never blocks anything, and Kiosk Warden still never takes over by itself. Set it up with `reserve_witness` in `/etc/kiosk-warden/machine.json`; without it nothing changes.
+- **A witness for the standby.** A second small machine, such as a Raspberry Pi, can watch the main server too. The Overview and Standby pages draw it next to the main server and this machine, and say in words whether they agree. A silent or disagreeing witness asks for your attention but never blocks anything, and Kiosk Warden still never takes over by itself. Set it up with `reserve_witness` in `/etc/kiosk-warden/machine.json`; without it nothing changes.
 - The server part has a new version and updates itself.
 - Change by Claude AI.
 
