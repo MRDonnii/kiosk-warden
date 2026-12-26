@@ -11,6 +11,9 @@ KEYBOARD_FILE="$HOME/kiosk/keyboard_state"
 VERSION_FILE="$HOME/kiosk/version"
 ERROR_FILE="$HOME/kiosk/errors"
 
+# ExecStopPost: tell Home Assistant the kiosk is gone (a clean stop sends no Last Will).
+if [[ "${1:-}" == offline ]]; then mqtt_pub "$BASE_TOPIC/online/status" "offline" -r; exit; fi
+
 read_cpu_total_idle() {
   awk '/^cpu / {idle=$5; total=0; for (i=2;i<=NF;i++) total+=$i; print total, idle}' /proc/stat
 }
@@ -76,6 +79,7 @@ check_system_updates() {
 }
 
 prev="$(read_cpu_total_idle)"
+MQTT_WILL_TOPIC="$BASE_TOPIC/online/status"
 mqtt_persistent_start stats
 mqtt_pub "$BASE_TOPIC/online/status" "online" -r || true
 
@@ -85,7 +89,8 @@ while true; do
   cpu_load="$(awk -v p="$prev" -v c="$curr" 'BEGIN {split(p,pa," "); split(c,ca," "); dt=ca[1]-pa[1]; di=ca[2]-pa[2]; if (dt>0) printf "%.1f", (100*(dt-di)/dt); else print "0"}')"
   prev="$curr"
   ram_used="$(free | awk '/^Mem:/ {printf "%.1f", ($3/$2)*100}')"
-  cpu_temp="$(sensors 2>/dev/null | awk '/Package id 0|Tctl|CPU/ {gsub(/[+°C]/,"",$4); print $4; exit}')"
+  # sensors exits 1 when the machine has none (VMs, thin clients).
+  cpu_temp="$(sensors 2>/dev/null | awk '/Package id 0|Tctl|CPU/ {gsub(/[+°C]/,"",$4); print $4; exit}' || true)"
   cpu_temp="${cpu_temp:-0}"
   uptime_text="$(uptime -p | sed 's/^up //')"
   uptime_minutes="$(awk '{print int($1/60)}' /proc/uptime)"
@@ -121,7 +126,9 @@ while true; do
   mqtt_pub "$BASE_TOPIC/stats/chrome_running" "$chrome_running" || true
   mqtt_pub "$BASE_TOPIC/state/window_mode" "$(cat "$MODE_FILE" 2>/dev/null || echo Kiosk)" -r || true
   mqtt_pub "$BASE_TOPIC/state/screen" "$(cat "$SCREEN_FILE" 2>/dev/null || echo ON)" -r || true
-  mqtt_pub "$BASE_TOPIC/state/url" "$KIOSK_URL" -r || true
+  # Read each round: profile switches (web page, MQTT, scheduler) change kiosk.conf while this service runs.
+  mqtt_pub "$BASE_TOPIC/state/url" "$(sed -n 's/^KIOSK_URL="\(.*\)"$/\1/p' "$HOME/kiosk/kiosk.conf")" -r || true
+  [[ -s "$HOME/kiosk/active_profile" ]] && mqtt_pub "$BASE_TOPIC/state/kiosk_profile" "$(cat "$HOME/kiosk/active_profile")" -r || true
   mqtt_pub "$BASE_TOPIC/state/keyboard" "$keyboard_state" -r || true
   mqtt_pub "$BASE_TOPIC/state/theme" "$(cat "$THEME_FILE" 2>/dev/null || echo Dark)" -r || true
   mqtt_pub "$BASE_TOPIC/state/page_zoom" "$(cat "$ZOOM_FILE" 2>/dev/null || echo 100)" -r || true

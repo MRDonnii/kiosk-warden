@@ -25,7 +25,7 @@ mqtt_persistent_start() {
   local tag="${1:-pub}" helper="$HOME/kiosk/mqtt-publisher.py"
   [[ -f "$helper" ]] || return 0
   command -v python3 >/dev/null 2>&1 || return 0
-  exec {MQTT_PUB_FD}> >(MQTT_HOST="$MQTT_HOST" MQTT_PORT="$MQTT_PORT" MQTT_USER="${MQTT_USER:-}" MQTT_PASS="${MQTT_PASS:-}" MQTT_CLIENT_TAG="$tag" exec python3 "$helper")
+  exec {MQTT_PUB_FD}> >(MQTT_HOST="$MQTT_HOST" MQTT_PORT="$MQTT_PORT" MQTT_USER="${MQTT_USER:-}" MQTT_PASS="${MQTT_PASS:-}" MQTT_CLIENT_TAG="$tag" MQTT_WILL_TOPIC="${MQTT_WILL_TOPIC:-}" exec python3 "$helper")
   MQTT_PUB_PID=$!
   MQTT_PUB_SIG="$MQTT_HOST|$MQTT_PORT|${MQTT_USER:-}|${MQTT_PASS:-}"
 }
