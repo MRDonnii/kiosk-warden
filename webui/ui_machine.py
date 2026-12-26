@@ -277,6 +277,8 @@ EN = {
     "Navne på indstillinger må kun have bogstaver, tal og _.": "Setting names may only contain letters, digits and _.",
     "{0} bliver installeret. Du kan følge med på kortet.": "{0} is being installed. You can follow along on the card.",
     "Ændringerne gemmes. Du kan følge med på kortet.": "The changes are being saved. You can follow along on the card.",
+    "Serverdelen opdaterer sig selv": "The server part is updating itself", "Det tager under et minut. Siden kommer frem af sig selv.": "It takes less than a minute. The page appears by itself.",
+    "Serverdelen opdaterer sig selv.": "The server part is updating itself.",
     "Start ikke selv": "Do not start by itself", "Start selv med maskinen": "Start with the machine", "Opsætning": "Setup",
     "{0} starter nu selv med maskinen.": "{0} now starts with the machine.", "{0} starter ikke længere selv.": "{0} no longer starts by itself.",
     "Den var på maskinen i forvejen. Du kan styre den her, men dens opsætning ændres og opdateres dér, hvor den blev lavet.":
@@ -637,6 +639,14 @@ JS = r"""
               h('p', {class: 'status'}, t('Kør denne kommando én gang i en terminal på maskinen. Den spørger om maskinens adgangskode. Resten af Kiosk Warden virker som før.')))),
           h('div', {class: 'srv-cmd'}, h('code', null, cmd), btn(t('Kopiér'), 'copy', function (e) { copy(cmd, e.currentTarget); }, 'light')),
           h('div', {class: 'row'}, btn(t('Tjek igen'), 'refresh', refresh)));
+      });
+      return;
+    }
+    if (d.updating) {
+      setTabs(false);
+      region(top, 'updating', function () {
+        return h('div', {class: 'paper srv-full'}, h('div', {class: 'srv-setup-head'}, h('span', {class: 'ticon t-blue'}, ico('refresh')),
+          h('div', null, h('h2', null, t('Serverdelen opdaterer sig selv')), h('p', {class: 'status'}, t('Det tager under et minut. Siden kommer frem af sig selv.')))));
       });
       return;
     }
@@ -1302,7 +1312,7 @@ JS = r"""
   }
   function schedule() {
     clearTimeout(S.timer);
-    if (!document.hidden) S.timer = setTimeout(refresh, busyJobs().length ? 2000 : 8000);
+    if (!document.hidden) S.timer = setTimeout(refresh, busyJobs().length || (S.d && S.d.updating) ? 2000 : 8000);
   }
   function refresh() {
     clearTimeout(S.timer);

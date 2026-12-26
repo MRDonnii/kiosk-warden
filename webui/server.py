@@ -3051,6 +3051,7 @@ def main():
     os.makedirs(KIOSK_DIR, exist_ok=True)
     threading.Thread(target=background_update_checker, daemon=True).start()
     threading.Thread(target=collect_telemetry, daemon=True).start()
+    threading.Thread(target=machine.overview, daemon=True).start()  # an outdated helper updates itself right after an update
     server = ThreadingHTTPServer((BIND_HOST, BIND_PORT), Handler)
     server.serve_forever()
 

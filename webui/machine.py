@@ -9,6 +9,8 @@ import json
 import os
 import re
 import subprocess
+import threading
+import time
 
 from ui_assets import icon
 
@@ -18,7 +20,10 @@ SUDO = ["sudo", "-n"]
 CONFIG = "/etc/kiosk-warden/machine.json"
 SYSTEMCTL_USER = ["systemctl", "--user"]
 JOURNALCTL_USER = ["journalctl", "--user"]
-HELPER_VERSION = 6
+HELPER_VERSION = 7
+VERSION_FILE = os.path.expanduser("~/kiosk/version")
+UPDATE_WAIT = 15  # seconds between tries; the version file is the last thing an update writes
+RETRY_AFTER = 600
 SETUP_COMMAND = "sudo ~/kiosk/setup-machine.sh"
 NEVER_STOP = {"kiosk-webui.service"}
 
@@ -69,6 +74,39 @@ def helper(args, data=None, timeout=60):
     if b"password" in done.stderr:
         return _fail("Serverdelen har ikke lov til at køre endnu.", missing=True)
     return _fail("Maskinen gav et svar, siden ikke forstår.")
+
+
+_updating = {"thread": None, "failed": 0.0}
+_updating_lock = threading.Lock()
+
+
+def _update_helper():
+    for attempt in range(4):
+        if attempt:
+            time.sleep(UPDATE_WAIT)
+        try:
+            with open(VERSION_FILE, encoding="utf-8") as fh:
+                version = fh.read().strip()
+            reply = helper(["update", version], timeout=180)
+        except (OSError, ValueError):  # missing or damaged version file
+            break
+        if reply.get("ok"):
+            return
+        if reply.get("error") == "Ukendt handling":  # a helper from before it could update itself
+            break
+    _updating["failed"] = time.monotonic()
+
+
+def update_helper():
+    """Lets an outdated helper update itself in the background. True while it works, False when it did not succeed lately."""
+    with _updating_lock:
+        if _updating["thread"] and _updating["thread"].is_alive():
+            return True
+        if _updating["failed"] and time.monotonic() - _updating["failed"] < RETRY_AFTER:
+            return False
+        _updating["thread"] = threading.Thread(target=_update_helper, daemon=True)
+        _updating["thread"].start()
+        return True
 
 
 def _run(args, timeout=20):
@@ -137,6 +175,8 @@ def overview():
     except (TypeError, ValueError):
         version = 0
     if version < HELPER_VERSION:
+        if update_helper():
+            return {"ok": False, "updating": True, "error": "Serverdelen opdaterer sig selv."}
         return {"ok": False, "setup": SETUP_COMMAND, "reason": "old"}
     disk = reply.get("disk") if isinstance(reply.get("disk"), dict) else {}
     reply["disk"] = {key: _gb(disk.get(key)) for key in ("total", "free")}

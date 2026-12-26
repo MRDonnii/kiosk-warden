@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.33.0 — 2026-12-26
+
+- **The server part updates itself.** After an update of Kiosk Warden the root helper fetches its own new version from the same release on GitHub, so `sudo ~/kiosk/setup-machine.sh` is only needed the very first time (and once more for this version). It only takes a newer helper from the official release and never files the kiosk user can change. If it cannot, the page shows the command as before.
+- Change by Claude AI.
+
 ## v1.32.0 — 2026-12-26
 
 - **Every web page in one place.** The Docker page and the overview also show programs that run straight on the machine and have a web page, such as a DNS filter, marked "Without Docker". Give the service a `web_port` in `/etc/kiosk-warden/machine.json` to show it.

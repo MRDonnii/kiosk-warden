@@ -79,11 +79,42 @@ class HelperAndOverviewTest(FakeMachine):
         reply = MACHINE.overview()
         self.assertEqual((reply["ok"], reply["reason"], reply["setup"]), (False, "missing", "sudo ~/kiosk/setup-machine.sh"))
 
-    def test_old_helper_asks_for_the_setup_command_again(self):
+    def old_helper(self, **refuse):
         self.state["list"]["version"] = 1
+        self.state["refuse"] = refuse
         self.write_state()
+        (pathlib.Path(self.tmp.name) / "version").write_text("1.2.3\n")
+        saved = MACHINE.VERSION_FILE, MACHINE.UPDATE_WAIT, dict(MACHINE._updating)
+        self.addCleanup(lambda: (setattr(MACHINE, "VERSION_FILE", saved[0]), setattr(MACHINE, "UPDATE_WAIT", saved[1]), MACHINE._updating.update(saved[2])))
+        MACHINE.VERSION_FILE, MACHINE.UPDATE_WAIT = str(pathlib.Path(self.tmp.name) / "version"), 0.01
+        MACHINE._updating.update(thread=None, failed=0.0)
+
+    def test_old_helper_updates_itself(self):
+        self.old_helper()
         reply = MACHINE.overview()
-        self.assertEqual((reply["ok"], reply["reason"]), (False, "old"))
+        self.assertEqual((reply["ok"], reply.get("updating"), "setup" in reply), (False, True, False))
+        MACHINE._updating["thread"].join(30)
+        self.assertIn(["update", "1.2.3"], [c["args"] for c in self.calls()])
+        self.assertTrue(MACHINE.overview()["ok"])
+
+    def test_old_helper_that_cannot_update_asks_for_the_setup_command(self):
+        self.old_helper(**{"update 1.2.3": "Den nye serverdel kunne ikke hentes"})
+        self.assertTrue(MACHINE.overview()["updating"])
+        MACHINE._updating["thread"].join(30)
+        for _ in range(2):
+            reply = MACHINE.overview()
+            self.assertEqual((reply["ok"], reply.get("reason")), (False, "old"))
+        self.assertEqual(sum(c["args"][0] == "update" for c in self.calls()), 4)  # a few tries, then a long pause
+
+    def test_damaged_version_file_or_a_helper_without_update_gives_up_at_once(self):
+        self.old_helper(**{"update 1.2.3": "Ukendt handling"})
+        for content in (b"1.2.3\n", b"1.\x003", b"\xff\xfe"):
+            pathlib.Path(MACHINE.VERSION_FILE).write_bytes(content)
+            MACHINE._updating.update(thread=None, failed=0.0)
+            MACHINE.overview()
+            MACHINE._updating["thread"].join(30)
+            self.assertEqual(MACHINE.overview().get("reason"), "old")
+        self.assertEqual(sum(c["args"][0] == "update" for c in self.calls()), 1)
 
     def test_overview_adds_user_services_and_disk_in_bytes(self):
         reply = MACHINE.overview()

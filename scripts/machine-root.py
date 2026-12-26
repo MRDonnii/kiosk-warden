@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Kiosk Warden "Server", root part. helper-version: 6
+"""Kiosk Warden "Server", root part. helper-version: 7
 
 setup-machine.sh installs this file as /usr/local/sbin/kiosk-warden-machine (owned by root) and lets the kiosk user run it
 without a password. The web UI asks it for things; it must never become a way to get root on the machine. Therefore:
@@ -10,6 +10,7 @@ without a password. The web UI asks it for things; it must never become a way to
   - only the root-owned catalog may add host mounts (from a fixed list) and files;
   - locked containers and images on keep_images are never touched;
   - long work runs as a job in its own systemd unit, one job per app at a time, and is rolled back after a crash;
+  - "update" fetches a newer helper itself from the tagged release below; it never uses files the kiosk user can change;
   - standby apps and services only start when main_down_file clearly says the main server is down (if it is set),
     never by themselves after a reboot; only root itself may skip the check with "apps standby start --uanset".
 
@@ -20,10 +21,12 @@ Commands (one JSON line back, {"ok": true, ...} or {"ok": false, "error": "..."}
   docker autostart|manual NAME (containers that were not made here: start with the machine, or only by hand)
   app install <  | app edit ID <  | app get|start|stop|restart|update|backup|backups|remove ID  | app restore ID FILE
   apps standby start [--uanset]|stop   | data delete|restore NAME [ID]   | images clean   | job JOBID (run by systemd-run)
+  update X.Y.Z (installs the helper, catalog and setup of that release when its helper is newer)
 """
 import errno
 import fcntl
 import fnmatch
+import http.client
 import json
 import os
 import re
@@ -34,17 +37,20 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import traceback
 import urllib.request
 
-HELPER_VERSION = 6
+HELPER_VERSION = 7
 HELPER = "/usr/local/sbin/kiosk-warden-machine"
+SOURCE = "https://raw.githubusercontent.com/MRDonnii/kiosk-warden/refs/tags/v{}/"
 CONFIG = "/etc/kiosk-warden/machine.json"
 APPS = "/etc/kiosk-warden/apps"
 CATALOG = "/usr/local/share/kiosk-warden/apps.json"
 DATA = "/srv/kiosk-apps"
 STATE = "/var/lib/kiosk-warden"
+BASH = "/usr/bin/bash"
 STANDBY = "/etc/aihub-reserve.json"
 DEV_ROOT = "/"
 ROOT_UID = 0
@@ -67,6 +73,7 @@ LOG_LINES = 200
 LOG_BYTES = 200_000
 STDIN_BYTES = 256_000
 
+VERSION = re.compile(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}")
 APP_ID = re.compile(r"[a-z0-9][a-z0-9-]{1,30}")
 CONTAINER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 UNIT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,120}\.service")
@@ -1744,6 +1751,47 @@ def recover_all(conf, boot=False):
     return {}
 
 
+def update_helper(version):
+    """Installs the helper of a release. The caller only picks the version: the files come from SOURCE straight into a folder
+    only root can change, and an older or equal helper is refused, so this cannot bring an old mistake back."""
+    if not VERSION.fullmatch(version):
+        raise Refused("Ukendt version")
+    user = os.environ.get("SUDO_USER", "")
+    if not user or user == "root":
+        raise Refused("Serverdelen kan kun opdateres gennem kiosk-brugeren")
+    with Lock("_update", 0) as lock:
+        if not lock.got:
+            raise Refused("Serverdelen er ved at blive opdateret")
+        with tempfile.TemporaryDirectory(dir=state_dir("tmp")) as folder:
+            os.mkdir(os.path.join(folder, "catalog"), 0o700)
+            for name in ("scripts/machine-root.py", "scripts/setup-machine.sh", "catalog/apps.json"):
+                try:
+                    with urllib.request.urlopen(SOURCE.format(version) + name, timeout=20) as reply:
+                        body = reply.read(1_000_001)
+                except (OSError, ValueError, http.client.HTTPException):
+                    raise Refused("Den nye serverdel kunne ikke hentes") from None
+                if len(body) > 1_000_000:
+                    raise Refused("Den nye serverdel er for stor")
+                with open(os.path.join(folder, name.removeprefix("scripts/")), "wb") as fh:
+                    fh.write(body)
+            source = read_text(os.path.join(folder, "machine-root.py"))
+            found = re.search(r"^HELPER_VERSION = ([0-9]{1,6})$", source, re.M)
+            if not found or int(found[1]) <= HELPER_VERSION:
+                raise Refused("Serverdelen er allerede så ny som den udgave")
+            try:
+                compile(source, "machine-root.py", "exec")
+            except (SyntaxError, ValueError):
+                raise Refused("Den nye serverdel er ikke hel") from None
+            try:
+                done = subprocess.run([BASH, os.path.join(folder, "setup-machine.sh")], env={**ENV, "SUDO_USER": user}, cwd="/",
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90, check=False)
+            except (OSError, subprocess.TimeoutExpired):
+                raise Refused("Opsætningen af den nye serverdel blev ikke færdig") from None
+            if done.returncode:
+                raise Refused(last_line(done.stdout.decode("utf-8", "replace"), "Opsætningen af den nye serverdel fejlede"))
+    return {"version": int(found[1])}
+
+
 def read_stdin():
     data = sys.stdin.buffer.read(STDIN_BYTES + 1)
     if len(data) > STDIN_BYTES:
@@ -1789,6 +1837,8 @@ def answer(args):
         return {}
     if n == 2 and args[0] == "job":
         return run_job(conf, args[1])
+    if n == 2 and args[0] == "update":
+        return update_helper(args[1])
     if args == ["images", "clean"]:
         return images_clean(conf)
     if n == 3 and args[:2] == ["data", "delete"]:

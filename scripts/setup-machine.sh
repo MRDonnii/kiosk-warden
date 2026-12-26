@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One-time setup for the page "Server" (apps in Docker, containers and services). Run it as the kiosk user with sudo:
 #   sudo ~/kiosk/setup-machine.sh            (undo: --remove; apps, their data and the settings are kept)
-# Run it again after an update that changes the helper; the page says so.
+# Needed only once: after an update the helper fetches its own new version from the same release (command "update").
 #
 # It installs machine-root.py as /usr/local/sbin/kiosk-warden-machine (owned by root, so the kiosk user cannot change it)
 # with a sudoers rule for exactly that file, copies the app catalog to /usr/local/share/kiosk-warden/apps.json, creates the
@@ -83,7 +83,8 @@ else
   echo "Advarsel: kataloget over apps mangler; egne apps kan stadig installeres." >&2
 fi
 
-install -o root -g root -m 0755 "$src" "$HELPER"
+install -o root -g root -m 0755 "$src" "$HELPER.new"  # then swapped in one step, also while the old one runs
+mv -f "$HELPER.new" "$HELPER"
 tmp="$(mktemp)"
 printf '%s ALL=(root) NOPASSWD: %s\n' "$user" "$HELPER" >"$tmp"
 if ! visudo -cf "$tmp" >/dev/null; then rm -f "$tmp"; echo "sudoers-reglen blev afvist af visudo" >&2; exit 1; fi

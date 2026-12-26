@@ -1840,7 +1840,7 @@ APP_JS += r"""
    });
  }catch{document.querySelector('.em-box small').textContent=kiosk}
  if(!['Kører','Running'].includes(kiosk))issues.push('Kiosk · '+kiosk);
- if(!d.ok)issues.push(d.setup?(en?'Server setup required':'Serverdelen mangler opsætning'):(en?'Server status unavailable':'Serverstatus er utilgængelig'));
+ if(!d.ok&&!d.updating)issues.push(d.setup?(en?'Server setup required':'Serverdelen mangler opsætning'):(en?'Server status unavailable':'Serverstatus er utilgængelig'));
  if(d.main_down===true)issues.push((en?'The main server is offline':'Hovedserveren svarer ikke'));
  if(d.ok&&!d.docker?.ok)issues.push((en?'Docker unavailable':'Docker er ikke klar'));
  const apps=d.apps||[], all=apps.concat((d.docker?.items||[]).filter(c=>!c.app),

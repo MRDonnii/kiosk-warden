@@ -39,7 +39,7 @@ def demo_state():
                                                                                 {"host": "/mnt/cloud", "path": "/mnt/cloud", "ro": True}]})
     return {
         "list": {
-            "ok": True, "version": 6, "allow_custom": True, "main_down": False,
+            "ok": True, "version": 7, "allow_custom": True, "main_down": False,
             "docker": {"installed": True, "ok": True, "items": items},
             "apps": apps,
             "services": [
@@ -126,6 +126,10 @@ def helper(args, state):
         return {"ok": True, "app": found} if found else {"ok": False, "error": "Appen findes ikke"}
     if args[:2] == ["app", "backups"]:
         return {"ok": True, "backups": state["backups"]}
+    if args[:1] == ["update"]:
+        state["list"]["version"] = demo_state()["list"]["version"]
+        save(state)
+        return {"ok": True}
     if args[:1] == ["log"]:
         return {"ok": True, "log": state["log"]}
     if args[:1] == ["app"] and args[1] in ("install", "edit", "update", "backup", "restore"):

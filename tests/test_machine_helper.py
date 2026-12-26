@@ -381,7 +381,7 @@ class InstallTest(Machine):
         self.assertEqual(app["env"], {"GREETING": "hej", "API_TOKEN": None})
         self.assertNotIn("s3cret-value", json.dumps(listed))
         self.assertNotIn("s3cret-value", json.dumps(self.ok("app", "get", "web")))
-        self.assertEqual(listed["version"], 6)
+        self.assertEqual(listed["version"], 7)
 
     def test_names_and_images_that_look_like_flags_are_refused(self):
         for app_id in ("-rf", "--privileged", "a", "Web", "../x", "x/y", "web_old", "x" * 40, "web;id"):
@@ -846,6 +846,50 @@ class ExistingContainerTest(Machine):
         self.install(self.web())
         self.refused("docker", "autostart", "web", contains="Redigér")
         self.refused("docker", "autostart", "missing", contains="findes ikke")
+
+
+class HelperUpdateTest(Machine):
+    """The helper replaces itself only with a newer one from the release, never with something the kiosk user chose."""
+    SUDO = {"SUDO_USER": "kiosk"}
+
+    def release(self, helper="HELPER_VERSION = 999\n", setup="exit 0\n", version="9.8.7"):
+        root = self.t / "github" / version
+        for sub in ("scripts", "catalog"):
+            (root / sub).mkdir(parents=True, exist_ok=True)
+        (root / "scripts" / "machine-root.py").write_text(helper)
+        (root / "scripts" / "setup-machine.sh").write_text(setup)
+        (root / "catalog" / "apps.json").write_text('{"apps": []}')
+        self.patch["SOURCE"] = (self.t / "github").as_uri() + "/{}/"
+        self.write_paths()
+
+    def leftovers(self):
+        return list((pathlib.Path(self.patch["STATE"]) / "tmp").iterdir())
+
+    def test_a_newer_helper_is_set_up_for_the_same_user(self):
+        self.release(setup=f'test -f "${{0%/*}}/machine-root.py" && test -f "${{0%/*}}/catalog/apps.json" && echo "$SUDO_USER" >"{self.t}/done"\n')
+        self.assertEqual(self.ok("update", "9.8.7", env=self.SUDO)["version"], 999)
+        self.assertEqual((self.t / "done").read_text(), "kiosk\n")
+        self.assertEqual(self.leftovers(), [])
+
+    def test_everything_else_is_refused_and_nothing_runs(self):
+        run = f'echo x >"{self.t}/done"\n'
+        self.release(setup=run)
+        for bad in ("../9.8.7", "9.8.7/../x", "v9.8.7", "main", "", "--help", "9.8.7\n"):
+            self.refused("update", bad, env=self.SUDO, contains="Ukendt version")
+        self.refused("update", "9.8.7", contains="kiosk-brugeren")
+        self.refused("update", "9.8.7", env={"SUDO_USER": "root"}, contains="kiosk-brugeren")
+        self.refused("update", "1.1.1", env=self.SUDO, contains="kunne ikke hentes")
+        current = re.search(r"^HELPER_VERSION = .*$", SRC.read_text(), re.M)[0]
+        for helper, why in ((current + "\n", "allerede"), ("HELPER_VERSION = 1\n", "allerede"), ("nothing\n", "allerede"),
+                            ("HELPER_VERSION = 999\ndef broken(:\n", "ikke hel"), ("HELPER_VERSION = 999\n#" + "x" * 1_000_001, "for stor")):
+            self.release(helper=helper, setup=run)
+            self.refused("update", "9.8.7", env=self.SUDO, contains=why)
+        self.assertFalse((self.t / "done").exists())
+
+    def test_a_failed_setup_is_reported(self):
+        self.release(setup="echo det gik galt; exit 4\n")
+        self.refused("update", "9.8.7", env=self.SUDO, contains="det gik galt")
+        self.assertEqual(self.leftovers(), [])
 
 
 class OtherTest(Machine):
