@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Manage named kiosk URL/zoom profiles without exposing kiosk.conf secrets."""
-import json, pathlib, re, subprocess, sys, time
+import json, os, pathlib, re, subprocess, sys, time
 HOME=pathlib.Path.home(); KIOSK=HOME/"kiosk"; PATH=KIOSK/"profiles.json"; CONF=KIOSK/"kiosk.conf"; ACTIVE=KIOSK/"active_profile"; ZOOM_FILE=KIOSK/"page_zoom"
 AUTOMATION_DEFAULT={"enabled":False,"mode":"cycle","cycle_minutes":15,"cycle_profiles":[],"schedule":[]}
 
@@ -22,8 +22,10 @@ def load():
 def save(data):
     tmp=PATH.with_suffix(".tmp"); tmp.write_text(json.dumps(data,indent=2)+"\n"); tmp.replace(PATH)
 ZOOMS={50:(5,"ctrl+minus"),75:(3,"ctrl+minus"),90:(1,"ctrl+minus"),100:(0,""),110:(1,"ctrl+plus"),125:(2,"ctrl+plus"),150:(4,"ctrl+plus"),175:(6,"ctrl+plus"),200:(7,"ctrl+plus")}
+# kiosk.conf is sourced by bash: $ and ` inside KIOSK_URL="..." would run commands.
+URL_RE=r"https?://[^\s\"'\\$`]+"
 def valid(name,url,zoom):
-    return bool(re.fullmatch(r"[A-Za-z0-9 ÆØÅæøå._-]{1,40}", name) and re.fullmatch(r"https?://[^\s\"'\\]+", url) and int(zoom) in ZOOMS)
+    return bool(re.fullmatch(r"[A-Za-z0-9 ÆØÅæøå._-]{1,40}", name) and re.fullmatch(URL_RE, url) and int(zoom) in ZOOMS)
 def set_conf_url(url):
     lines=CONF.read_text().splitlines(); found=False; out=[]
     for line in lines:
@@ -34,15 +36,30 @@ def set_conf_url(url):
 def switch(name):
     item=next((x for x in load()["profiles"] if x["name"]==name),None)
     if not item: return 1
+    if not re.fullmatch(URL_RE,str(item.get("url",""))): return 2
     set_conf_url(item["url"]); ACTIVE.write_text(name+"\n")
     (KIOSK/"profile_automation_state.json").write_text(json.dumps({"last_switch":int(time.time()),"profile":name})+"\n")
     subprocess.run([str(KIOSK/"chrome-lifecycle.py"),"navigate",item["url"]],check=False)
     zoom=int(item.get("zoom",100)); ZOOM_FILE.write_text(str(zoom)+"\n")
+    apply_zoom(zoom)
     return 0
+def apply_zoom(zoom):
+    # Same key sequence as set_zoom in mqtt-control.sh; a screen that is off is left alone.
+    try:
+        if (KIOSK/"screen_state").read_text().strip()=="OFF": return
+    except OSError: pass
+    count,key=ZOOMS.get(zoom,(0,""))
+    env={**os.environ,"DISPLAY":os.environ.get("DISPLAY",":0")}
+    def run(*cmd):
+        try: return subprocess.run(cmd,env=env,capture_output=True,text=True,timeout=5).stdout
+        except (OSError,subprocess.SubprocessError): return ""
+    win=next((l.split()[0] for l in run("wmctrl","-lx").splitlines() if re.search(r"google-chrome|chromium",l,re.I)),"")
+    if win: run("wmctrl","-ia",win); time.sleep(0.2)
+    for k in ["ctrl+0"]+[key]*count: run("xdotool","key",k)
 def set_active_url(url):
     current=ACTIVE.read_text().strip() if ACTIVE.exists() else load()["profiles"][0]["name"]
     data=load(); item=next((x for x in data["profiles"] if x["name"]==current),None)
-    if not item or not re.fullmatch(r"https?://[^\s\"'\\]+",url): return 2
+    if not item or not re.fullmatch(URL_RE,url): return 2
     item["url"]=url; data["profiles"]=[x for x in data["profiles"] if x["name"]!=current]+[item]; save(data); return switch(current)
 def set_active_zoom(zoom):
     current=ACTIVE.read_text().strip() if ACTIVE.exists() else load()["profiles"][0]["name"]
