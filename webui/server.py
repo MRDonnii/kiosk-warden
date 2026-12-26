@@ -126,7 +126,7 @@ DEFAULTS = {
 # at the response boundary so dynamic messages and every page follow the same
 # setting without duplicating templates or rebuilding the browser DOM.
 ENGLISH_TEXT = {
-    "Overblik": "Overview", "Lager": "Storage", "Skærm": "Display", "Glød": "Ember",
+    "Overblik": "Overview", "Lager": "Storage", "Glød": "Ember",
     "– varm orange og serveroverblik": "– warm orange and server overview",
     "Opsætning": "Setup",
     "Velkommen til Kiosk Warden": "Welcome to Kiosk Warden",
@@ -1862,8 +1862,9 @@ def render_dashboard(conf, message=None, error=None, chart_range=None):
         </svg><strong>TH-Beast</strong><small id="emHost">Ukendt</small></a>
 <div class="em-wire"></div>
 <a class="em-box" href="/control"><strong>{esc(conf.get('KIOSK_NAME') or 'Kiosk')}</strong><small>{esc(hero_sub)}</small>
-<div>CPU · {esc(cpu_val)}</div><meter min="0" max="100" value="{float(live.get('cpu') or 0)}"></meter>
-<div>RAM · {esc(ram_val)}</div><meter min="0" max="100" value="{float(stats['ram_percent'] or 0)}"></meter></a>
+<div class="em-label">CPU <b id="emCpu">{esc(cpu_val)}</b></div><div id="emHistory"></div>
+<div class="em-label">RAM <b id="emRam">{esc(ram_val)}</b></div><meter min="0" max="100" value="{float(stats['ram_percent'] or 0)}"></meter>
+<div class="em-label">Disk <b id="emDisk">{esc(disk_val)}</b></div><meter min="0" max="100" value="{float(stats['disk_percent'] or 0)}"></meter></a>
 <div class="em-wire"></div><div id="emApps"><a href="/server#srv-apps">Docker</a></div>
 </div></section>"""
     body += '<div class="kpis">'
@@ -2566,6 +2567,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send_json({"state": "UNKNOWN"})
         if parsed.path == "/api/update-status":
             return self._send_json(update_status())
+        if parsed.path == "/api/overview":
+            return self._send_json({"samples": telemetry_data()[-12:], "health": read_file(os.path.join(KIOSK_DIR, "health_state"), "?"),
+                                    "chrome": chrome_is_running()})
         if parsed.path == "/api/telemetry":
             return self._send_json(telemetry_data())
         if parsed.path == "/api/charts":

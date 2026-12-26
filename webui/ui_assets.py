@@ -1808,7 +1808,37 @@ APP_JS += r"""
  try{const r=await fetch('/api/server',{cache:'no-store'});if(r.ok)d=await r.json()}catch{}
  const en=document.documentElement.lang==='en';
  const issues=[];
- const kiosk=document.querySelector('.fd-kpi-hero .val')?.textContent;
+ let kiosk=en?'Unknown':'Ukendt';
+ try{
+   const response=await fetch('/api/overview',{cache:'no-store'});
+   if(!response.ok)throw Error();
+   const data=await response.json(), samples=data.samples, last=samples.at(-1)||{};
+   kiosk=!data.chrome||data.health==='OFF'?(en?'Error':'Fejl'):data.health==='ON'?(en?'Running':'Kører'):kiosk;
+   document.querySelector('.em-box small').textContent=kiosk;
+   document.querySelector('.fd-kpi-hero .val').textContent=kiosk;
+   const history=document.getElementById('emHistory');
+   history.title=en?'Recent CPU samples':'Seneste CPU-målinger';
+   history.replaceChildren(...samples.map(s=>{
+     const bar=document.createElement('i');
+     if(Number.isFinite(s.cpu)){
+       bar.style.setProperty('--level',s.cpu+'%');
+       bar.title=new Date(s.time*1000).toLocaleTimeString()+' · '+s.cpu+' %';
+     }
+     return bar;
+   }));
+   ['cpu','ram','disk','cpu_temp'].forEach((key,i)=>{
+     if(!samples.length)return;
+     const n=last[key], value=Number.isFinite(n)?Math.round(n)+(i===3?' °C':' %'):'—';
+     const label=document.getElementById(['emCpu','emRam','emDisk'][i]);
+     if(label)label.textContent=value;
+     const meter=map.querySelectorAll('meter')[i-1];
+     if(meter){meter.hidden=!Number.isFinite(n);if(!meter.hidden)meter.value=n}
+     const tile=map.nextElementSibling.children[i+1];
+     tile.querySelector('.val').textContent=value;
+     const fill=tile.querySelector('.fd-minibar i');
+     if(fill)fill.style.width=(Number.isFinite(n)?n:0)+'%';
+   });
+ }catch{document.querySelector('.em-box small').textContent=kiosk}
  if(!['Kører','Running'].includes(kiosk))issues.push('Kiosk · '+kiosk);
  if(!d.ok)issues.push(d.setup?(en?'Server setup required':'Serverdelen mangler opsætning'):(en?'Server status unavailable':'Serverstatus er utilgængelig'));
  if(d.main_down===true)issues.push((en?'TH-Beast is offline':'TH-Beast svarer ikke'));
@@ -1825,14 +1855,17 @@ APP_JS += r"""
  host.textContent=d.main_down===true?(en?'Offline':'Svarer ikke'):d.main_down===false?(en?'Online':'Svarer'):(en?'Unknown':'Ukendt');
  wires[0].classList.toggle('live',d.main_down===false);
  wires[1].classList.toggle('live',!!d.docker?.ok);
- const rows=apps.slice(0,4).map(a=>[a.name,a.running||a.state==='running']);
- if(!rows.length||apps.length>4)rows.push([apps.length>4?(en?'All apps (':'Alle apps (')+apps.length+')':'Docker',false]);
+ const rows=apps.slice(0,9).map(a=>[a.name||a.id||'App',a.running||a.state==='running']);
+ if(!rows.length||apps.length>9)rows.push([apps.length>9?(en?'All apps (':'Alle apps (')+apps.length+')':'Docker',false]);
  const sig=JSON.stringify(rows);
- if(box.dataset.sig!==sig){box.dataset.sig=sig;box.replaceChildren(...rows.map(([name,on])=>{const a=document.createElement('a');a.href='/server#srv-apps';a.textContent=name;if(on)a.className='on';return a}))}
+ if(box.dataset.sig!==sig){box.dataset.sig=sig;box.replaceChildren(...rows.map(([name,on])=>{const a=document.createElement('a');a.href='/server#srv-apps';const mark=document.createElement('b');mark.textContent=name.slice(0,1).toUpperCase();mark.setAttribute('aria-hidden','true');mark.style.background='hsl('+((name.charCodeAt(0)*23)%360)+' 52% 38%)';a.append(mark,document.createTextNode(name));if(on)a.className='on';return a}))}
  alert.classList.toggle('warn',!!issues.length);
  alert.textContent=issues.length?(en?'Needs attention · ':'Kræver din handling · ')+issues.join(' · '):(en?'Kiosk running · ':'Kiosken kører · ')+apps.filter(a=>a.running||a.state==='running').length+(en?' apps running':' apps i drift');
  }
- poll();setInterval(poll,15000);
+ let pending=false;
+ async function refreshMap(){if(pending)return;pending=true;try{await poll()}finally{pending=false}}
+ refreshMap();setInterval(refreshMap,15000);
+ document.addEventListener('visibilitychange',refreshMap);
 })();
 """
 
@@ -1848,4 +1881,28 @@ APP_CSS += """
 [data-skin=ember] .srv-app,[data-skin=ember] .tab-panel:not([hidden]){animation:glowIn .22s ease-out}
 @keyframes glowIn{from{opacity:.55;transform:translateY(4px)}}
 }
+"""
+
+APP_CSS += """
+[data-theme=dark][data-skin=ember]{--body:#141210;--fd-card:#211e1b;--fd-side:#181513;--fd-border:#39332e;--fd-chip:#2e2925;--dimmed:#bcb3a9;--text:#ede8e2;--bright:#fffaf4;--heat:#ff8537}
+[data-skin=ember] .ember-map{border-radius:18px}
+[data-skin=ember] .em-alert{font-size:clamp(20px,2vw,32px);letter-spacing:-.03em;padding:22px 3%;line-height:1.25}
+[data-skin=ember] .em-alert.warn{font-size:20px}
+.em-flow .em-box{border:1px solid var(--fd-border);border-inline-start:3px solid var(--heat);text-align:left;gap:4px}
+.em-box .em-label{display:flex;justify-content:space-between}
+.em-label b{color:var(--bright)}
+#emHistory{display:flex;gap:4px;height:58px}
+#emHistory i{flex:1;background:linear-gradient(to top,var(--heat) var(--level,0%),var(--fd-chip) var(--level,0%));border-radius:4px}
+.em-flow>a:first-child{background:var(--fd-side);padding:20px;border-radius:14px;border:1px solid var(--fd-border)}
+#emApps a{position:relative;flex-direction:column;justify-content:center;text-align:center;min-width:0;font-size:12px}
+#emApps a:before{position:absolute;top:8px;right:8px}
+#emApps b{display:grid;place-items:center;width:34px;height:34px;border-radius:10px;font-size:18px;color:white}
+@media(min-width:681px){
+.em-flow{grid-template-columns:1fr .45fr 2.2fr .4fr 1.65fr;padding:26px 3%}
+#emApps{grid-template-columns:repeat(auto-fit,minmax(min(100%,104px),1fr))}
+}
+[data-skin=ember] .ember-map+.kpis .fd-kpi-hero{display:none}
+[data-skin=ember] .ember-map+.kpis{grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr))}
+[data-skin=ember] .ember-map+.kpis .kpi{grid-column:auto}
+@media(max-width:680px){[data-skin=ember] .ember-map+.kpis{grid-template-columns:1fr 1fr}.em-flow>a:first-child{padding:9px}#emApps{grid-template-columns:repeat(3,minmax(0,1fr))}}
 """

@@ -697,9 +697,10 @@ JS = r"""
         null,
         ['Fjern', 'trash', function () { appVerb(a, 'remove'); }, 'srv-red']
       ], busy));
-    return h('article', {class: 'paper srv-app', 'aria-label': name},
+    return h('article', {class: 'paper srv-app', 'aria-label': name, 'data-app-filter':(on?'running':'off')+(a.mode==='standby'?' standby':'')},
       h('div', {class: 'srv-app-head'}, h('button',{type:'button',style:'border:none;padding:0;background:none;cursor:pointer','aria-label':t('Flere handlinger')+' · '+name,onclick:function(e){e.stopPropagation();acts.querySelector('[data-menu-toggle]').click();}},appIcon(a)), h('div', {class: 'srv-app-name'}, h('b', null, name), h('span', {class: 'xs dim'}, t(MODE[a.mode] || 'Startes af dig'))), badge(st)),
-      h('div', {class: 'srv-use dim', 'data-stat': a.id}, useText(a)),
+      h('div',{class:'srv-details'},h('div', {class: 'srv-use dim', 'data-stat': a.id}, useText(a)),
+        h('small',{class:'dim'},[a.image,list(a.ports).map(function(port){return port.host;}).filter(Boolean).join(', ')].filter(Boolean).join(' · '))),
       job ? jobBox(job, name) : null,
       acts);
   }
@@ -719,12 +720,29 @@ JS = r"""
     if (verb === 'start' && a.mode === 'standby') q = {title: t('Start reserve-appen {0}?', name), text: t('Den skal normalt kun køre, når hovedserveren er nede. Kører den to steder samtidig, kan de forstyrre hinanden.'), ok: t('Start alligevel'), check: t('Jeg ved, at hovedserveren er nede, eller at det er i orden')};
     (q ? ask(q) : Promise.resolve(true)).then(function (ok) { if (ok) run({do: 'app', verb: verb, name: a.id}, DONE[verb] ? t(DONE[verb], name) : null); });
   }
+  var dockerFilter = 'all';
+  function filterApps() {
+    var cards = panel('srv-app-grid').querySelectorAll('[data-app-filter]');
+    panel('srv-filters').querySelectorAll('button').forEach(function(b){
+      var count = 0, key = b.dataset.filter;
+      cards.forEach(function(card){
+        var match = key === 'all' || card.dataset.appFilter.split(' ').includes(key);
+        if (match) count++;
+        if (key === dockerFilter) card.hidden = !match;
+      });
+      b.textContent = b.dataset.label + ' · ' + count;
+      b.setAttribute('aria-pressed',String(key === dockerFilter));
+    });
+  }
   function renderApps() {
     var p = panel('srv-apps'), d = S.d;
     if (!d || !d.ok) return;
     if (!p.firstChild) {
       add(p, [h('div', {class: 'srv-bar'}, h('p', {class: 'status'}, t('Programmer, der kører hver for sig i en lukket boks på maskinen (Docker).')),
           btn(t('Tilføj app'), 'plus', openAdd, 'primary', {id: 'srv-add'})),
+        h('div', {id:'srv-filters'}, [['all',EN?'All':'Alle'],['running',EN?'Running':'Kører'],['off',EN?'Stopped':'Stoppet'],['standby',EN?'Standby':'Reserve']].map(function(pair){
+          return h('button',{type:'button',class:'btn sm','data-filter':pair[0],'data-label':pair[1],onclick:function(){dockerFilter=pair[0];filterApps();}},pair[1]);
+        })),
         h('div', {class: 'srv-grid', id: 'srv-app-grid'}), h('div', {id: 'srv-app-more'})]);
     }
     var dockOk = !!(d.docker && d.docker.ok), ids = {};
@@ -737,6 +755,7 @@ JS = r"""
       return h('div', {class: 'paper srv-empty'}, h('span', {class: 'srv-ico plain'}, ico('apps')), h('b', null, t('Ingen apps endnu')), h('p', null, t('Tryk på Tilføj app for at vælge en fra listen.')));
     }});
     keyed(panel('srv-app-grid'), items);
+    filterApps();
     if (dockOk && location.hash === '#butik' && !root.dataset.shop) { root.dataset.shop='1'; panel('srv-apps-btn').click(); openAdd(); }
     updateStats();
     var others = list(d.docker && d.docker.items).filter(function (c) { return !c.app; }), removed = list(d.removed);
@@ -1238,3 +1257,15 @@ JS = r"""
 
 JS = JS.replace("@@DICT@@", json.dumps(EN, ensure_ascii=False)).replace(
     "@@ICONS@@", json.dumps({name: ui_assets.ICONS[name] for name in JS_ICONS}))
+
+CSS += """
+#srv-filters{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+#srv-filters button[aria-pressed=true]{color:var(--primary-lc);background:var(--primary-light)}
+#srv-app-grid article[hidden]{display:none!important}
+.srv-details{min-width:0;overflow-wrap:anywhere}
+[data-skin=ember] .srv-app .srv-acts{align-self:center}
+@media(min-width:1000px){
+[data-skin=ember] .srv-app{grid-template-columns:minmax(290px,1fr) minmax(165px,1fr) minmax(350px,1fr)}
+[data-skin=ember] .srv-app .srv-acts{width:100%}
+}
+"""
