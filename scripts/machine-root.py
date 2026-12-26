@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Kiosk Warden "Server", root part. helper-version: 5
+"""Kiosk Warden "Server", root part. helper-version: 6
 
 setup-machine.sh installs this file as /usr/local/sbin/kiosk-warden-machine (owned by root) and lets the kiosk user run it
 without a password. The web UI asks it for things; it must never become a way to get root on the machine. Therefore:
@@ -17,6 +17,7 @@ Commands (one JSON line back, {"ok": true, ...} or {"ok": false, "error": "..."}
   list | stats | hardware | catalog | recover [--boot] (--boot: only the boot unit)
   log docker|service|job NAME
   docker start|stop|restart NAME          service start|stop|restart UNIT          standby overtag|tilbage
+  docker autostart|manual NAME (containers that were not made here: start with the machine, or only by hand)
   app install <  | app edit ID <  | app get|start|stop|restart|update|backup|backups|remove ID  | app restore ID FILE
   apps standby start [--uanset]|stop   | data delete|restore NAME [ID]   | images clean   | job JOBID (run by systemd-run)
 """
@@ -37,7 +38,7 @@ import time
 import traceback
 import urllib.request
 
-HELPER_VERSION = 5
+HELPER_VERSION = 6
 HELPER = "/usr/local/sbin/kiosk-warden-machine"
 CONFIG = "/etc/kiosk-warden/machine.json"
 APPS = "/etc/kiosk-warden/apps"
@@ -91,6 +92,10 @@ IMAGE = re.compile(rf"(?:{_HOST})?{_PART}(?:/{_PART})*(?::[A-Za-z0-9_][A-Za-z0-9
 FIELDS = ("id", "name", "image", "catalog", "mode", "order", "network", "ports", "folders", "env", "devices", "memory_mb",
           "web_port", "web_path", "user")
 INFO_FIELDS = ("state", "status", "image_id", "size", "running", "job", "conflict", "started")
+# Published ports that are not a web page, so the page offers no "open" button for them.
+NOT_WEB = {21, 22, 25, 53, 110, 143, 465, 587, 993, 995, 1883, 3306, 5432, 6379, 8883, 27017}
+HTTP_FIRST = {80, 3000, 5000, 8080, 8123}  # the likely web page when a container publishes several ports
+HTTPS = {443, 8443, 9443}
 BUSY = "Appen er i gang med noget andet. Vent til det er færdigt."
 
 
@@ -690,15 +695,22 @@ def docker_ok(*args, timeout=60, log=None, fallback="Docker kunne ikke udføre d
 
 def _container(raw):
     config, state, host = raw.get("Config") or {}, raw.get("State") or {}, raw.get("HostConfig") or {}
-    ports = set()
+    ports, web = set(), []
     for key, binds in (host.get("PortBindings") or {}).items():
+        inside, _, proto = key.partition("/")
         for bind in binds or []:
             if str(bind.get("HostPort", "")).isdigit():
-                ports.add((int(bind["HostPort"]), key.rsplit("/", 1)[-1]))
+                ports.add((int(bind["HostPort"]), proto))
+                if proto == "tcp" and inside.isdigit() and int(inside) not in NOT_WEB and not str(bind.get("HostIp") or "").startswith(("127.", "::1")):
+                    web.append((0 if int(inside) in HTTP_FIRST else 1 if int(inside) in HTTPS else 2, int(bind["HostPort"])))
     return {"id": str(raw.get("Id", "")), "name": str(raw.get("Name", "")).lstrip("/"), "image": str(config.get("Image", "")),
             "image_id": str(raw.get("Image", "")), "app": (config.get("Labels") or {}).get(LABEL),
             "state": str(state.get("Status", "")), "running": state.get("Running") is True,
-            "started": str(state.get("StartedAt", "")), "restarts": raw.get("RestartCount", 0), "ports": sorted(ports)}
+            "started": str(state.get("StartedAt", "")), "restarts": raw.get("RestartCount", 0), "ports": sorted(ports),
+            "web_port": min(web)[1] if web else None, "web_https": bool(web) and min(web)[0] == 1, "exit_code": state.get("ExitCode"),
+            "autostart": (host.get("RestartPolicy") or {}).get("Name") in ("always", "unless-stopped"),
+            "folders": [{"host": str(m.get("Source") or m.get("Name") or ""), "path": str(m.get("Destination", "")), "ro": m.get("RW") is False}
+                        for m in raw.get("Mounts") or [] if isinstance(m, dict)]}
 
 
 def containers():
@@ -1493,7 +1505,7 @@ def standby_apps(conf, verb, force=False):
 
 
 def docker_action(conf, verb, name):
-    if verb not in ("start", "stop", "restart") or not CONTAINER.fullmatch(name):
+    if verb not in ("start", "stop", "restart", "autostart", "manual") or not CONTAINER.fullmatch(name):
         raise Refused("Ukendt handling")
     found = next((c for c in need_containers() if c["name"] == name), None)
     if not found:
@@ -1503,8 +1515,13 @@ def docker_action(conf, verb, name):
     if found["app"]:
         if found["name"] != found["app"]:
             raise Refused("Containeren er midt i en opdatering")
+        if verb in ("autostart", "manual"):
+            raise Refused("Appens starttype ændres under Redigér")
         return app_simple(conf, verb, found["app"])
-    docker_ok(verb, found["id"], timeout=170)
+    if verb in ("autostart", "manual"):
+        docker_ok("update", "--restart", "unless-stopped" if verb == "autostart" else "no", found["id"])
+    else:
+        docker_ok(verb, found["id"], timeout=170)
     return {}
 
 
@@ -1673,7 +1690,8 @@ def listing(conf):
     if items is not None:
         settle_all(conf)
         items = containers() or []
-        docker_info["items"] = sorted(({"name": c["name"], "image": c["image"], "state": c["state"], "running": c["running"],
+        docker_info["items"] = sorted(({**{k: c[k] for k in ("name", "image", "state", "running", "started", "exit_code", "autostart", "web_port", "web_https",
+                                                             "folders")},
                                         "ports": sorted({p for p, _ in c["ports"]}), "app": c["app"],
                                         "locked": is_locked(conf, c["name"])} for c in items), key=lambda i: i["name"].lower())
     jobs = all_jobs() if os.path.isdir(os.path.join(STATE, "jobs")) else []

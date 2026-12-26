@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.31.0 — 2026-12-26
+
+- **Containers that were already on the machine are full rows on the Docker page.** They have the same status, CPU and memory use, open, start, stop, restart and log as the apps installed here, and they count in the overview and the filters. New for them: choose whether they start with the machine, and see their ports and folders.
+- **They are never made again.** Kiosk Warden only starts, stops and restarts them, so their own setup, folders and rights cannot be lost. Settings with passwords are not shown. Locked containers can be seen but not touched.
+- The overview names the app when one of its tasks failed.
+- The helper has a new version. Run `sudo ~/kiosk/setup-machine.sh` again if it was already set up; the page says so.
+- Change by Claude AI.
+
 ## v1.30.0 — 2026-12-26
 
 - **The kiosk can now be run as a small server.** New pages for Docker, apps, storage and services: install, start, stop, update, back up, restore and remove apps from a catalog or your own image. Needs `sudo ~/kiosk/setup-machine.sh` once; until then the rest of Kiosk Warden works as before.

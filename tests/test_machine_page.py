@@ -107,6 +107,8 @@ class ActionTest(FakeMachine):
         self.action(do="app", verb="edit", name="zigbee2mqtt", spec={"id": "zigbee2mqtt", "env": {"PW": None}})
         self.action(do="app", verb="restore", name="mosquitto", file="20261225-0300.tar.gz")
         self.action(do="docker", verb="restart", name="whoami")
+        self.action(do="docker", verb="autostart", name="whoami")
+        self.action(do="docker", verb="manual", name="whoami")
         self.action(do="service", verb="restart", name="docker.service")
         self.action(do="standby", verb="overtag")
         self.action(do="data", verb="delete", name="grafana-20261201-1200")
@@ -114,6 +116,7 @@ class ActionTest(FakeMachine):
         self.action(do="images", verb="clean")
         self.assertEqual([c["args"] for c in self.calls()], [
             ["app", "edit", "zigbee2mqtt"], ["app", "restore", "mosquitto", "20261225-0300.tar.gz"], ["docker", "restart", "whoami"],
+            ["docker", "autostart", "whoami"], ["docker", "manual", "whoami"],
             ["service", "restart", "docker.service"], ["standby", "overtag"], ["data", "delete", "grafana-20261201-1200"],
             ["data", "restore", "grafana-20261201-1200", "grafana"], ["images", "clean"]])
         self.assertEqual(self.calls()[0]["stdin"], {"id": "zigbee2mqtt", "env": {"PW": None}})

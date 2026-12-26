@@ -32,11 +32,14 @@ def demo_state():
         app(id="uptime", name="Uptime Kuma", image="louislam/uptime-kuma:1", web_port=3001, state="exited", status="Exited (1) 5 minutes ago"),
     ]
     items = [{"name": a["id"], "image": a["image"], "state": a["state"], "status": a["status"], "ports": [], "locked": False, "app": a["id"]} for a in apps]
-    items.append({"name": "aihub-reserve", "image": "aihub-reserve:latest", "state": "running", "status": "Up 2 days", "ports": [8561], "locked": True, "app": None})
-    items.append({"name": "whoami", "image": "traefik/whoami:latest", "state": "exited", "status": "Exited (0) 1 day ago", "ports": [], "locked": False, "app": None})
+    items.append({"name": "aihub-reserve", "image": "aihub-reserve:latest", "state": "running", "status": "Up 2 days", "ports": [8561], "locked": True, "app": None, "running": True, "autostart": False})
+    items.append({"name": "whoami", "image": "traefik/whoami:latest", "state": "exited", "ports": [], "locked": False, "app": None, "exit_code": 0, "autostart": False})
+    items.append({"name": "Cloud-Mount", "image": "cloud-mount:0.10", "state": "running", "running": True, "started": "2026-12-25T21:14:00Z", "ports": [8585], "web_port": 8585,
+                  "locked": False, "app": None, "autostart": True, "folders": [{"host": "/srv/cloud-mount/config", "path": "/config", "ro": False},
+                                                                                {"host": "/mnt/cloud", "path": "/mnt/cloud", "ro": True}]})
     return {
         "list": {
-            "ok": True, "version": 5, "allow_custom": True, "main_down": False,
+            "ok": True, "version": 6, "allow_custom": True, "main_down": False,
             "docker": {"installed": True, "ok": True, "items": items},
             "apps": apps,
             "services": [
@@ -56,7 +59,7 @@ def demo_state():
             "removed": [{"name": "grafana-20261201-1200", "app": "grafana", "time": now - 86400 * 20, "size": 412_000_000}],
         },
         "stats": {"mosquitto": {"cpu": "0.31%", "memory": "6.2MiB"}, "zigbee2mqtt": {"cpu": "2.40%", "memory": "148.5MiB"},
-                  "aihub-reserve": {"cpu": "0.10%", "memory": "80MiB"}},
+                  "aihub-reserve": {"cpu": "0.10%", "memory": "80MiB"}, "Cloud-Mount": {"cpu": "0.80%", "memory": "61.3MiB"}},
         "hardware": {
             "os": "Ubuntu 26.04 LTS", "kernel": "7.0.0-15-generic",
             "disks": [{"name": "NVMe SSD", "mount": "/", "total": 240e9, "free": 151.4e9}, {"name": "USB-disk", "mount": "/srv/kiosk-apps/.backup", "total": 1e12, "free": 0.71e12}],

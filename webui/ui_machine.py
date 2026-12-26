@@ -277,8 +277,11 @@ EN = {
     "Navne på indstillinger må kun have bogstaver, tal og _.": "Setting names may only contain letters, digits and _.",
     "{0} bliver installeret. Du kan følge med på kortet.": "{0} is being installed. You can follow along on the card.",
     "Ændringerne gemmes. Du kan følge med på kortet.": "The changes are being saved. You can follow along on the card.",
-    "Andre programmer i Docker": "Other programs in Docker",
-    "Containere, som ikke er sat op her på siden. De kan startes og stoppes, men ikke ændres.": "Containers that were not set up on this page. They can be started and stopped, but not changed.",
+    "Start ikke selv": "Do not start by itself", "Start selv med maskinen": "Start with the machine", "Opsætning": "Setup",
+    "{0} starter nu selv med maskinen.": "{0} now starts with the machine.", "{0} starter ikke længere selv.": "{0} no longer starts by itself.",
+    "Den var på maskinen i forvejen. Du kan styre den her, men dens opsætning ændres og opdateres dér, hvor den blev lavet.":
+        "It was already on the machine. You can manage it here, but its setup is changed and updated where it was made.",
+    "Programpakke": "Program package", "Siden": "Since", "Porte": "Ports", "Mapper": "Folders", "Ingen mapper.": "No folders.",
     "Låst": "Locked", "Styres af en anden tjeneste": "Managed by another service",
     "Gemte data": "Saved data", "Når en app fjernes, gemmes dens data her, indtil du sletter dem.": "When an app is removed, its data is kept here until you delete it.",
     "Slet for altid": "Delete for good", "Slet {0} for altid?": "Delete {0} for good?", "Dataene kan ikke hentes tilbage bagefter.": "The data cannot be recovered afterwards.",
@@ -548,6 +551,7 @@ JS = r"""
   function jobFor(id) { return newest(jobs().filter(function (j) { return j.app === id && (j.state === 'running' || (j.state === 'failed' && !seen[j.id])); })); }
   function busyJobs() { return jobs().filter(function (j) { return j.state === 'running'; }); }
   function containerOf(a) {
+    if (a.app === null) return a.name;
     var c = list(S.d && S.d.docker && S.d.docker.items).filter(function (i) { return i.app === a.id; })[0];
     return c ? c.name : a.id;
   }
@@ -555,7 +559,7 @@ JS = r"""
     var port = parseInt(a.web_port, 10), path = String(a.web_path || '/');
     if (!(port > 0 && port < 65536)) return null;
     if (!/^\/[^\s]*$/.test(path)) path = '/';
-    return location.protocol + '//' + location.hostname + ':' + port + path;
+    return (a.web_https ? 'https:' : location.protocol) + '//' + location.hostname + ':' + port + path;
   }
   function appIcon(a) {
     var s = String(a.name || a.id || '?'), hue = 0;
@@ -603,9 +607,10 @@ JS = r"""
     if (dock.installed === false) return ['bad', t('Docker er ikke installeret'), t('Apps kan først bruges, når Docker er installeret.')];
     if (!dock.ok) return ['bad', t('Docker kører ikke'), t('Prøv at genstarte Docker under Tjenester.')];
     var bad = apps().filter(function (a) { var s = appState(a); return s[1] === 'bad' || (s[1] === 'warn' && a.mode === 'always'); }).map(function (a) { return a.name || a.id; });
+    others().forEach(function (c) { if (!c.locked && containerState(c)[1] !== 'ok' && containerState(c)[1] !== 'off') bad.push(c.name); });
     list(d.services).concat(list(d.user_services)).forEach(function (s) { if (s.active === 'failed') bad.push(s.name || s.unit); });
     if (bad.length) return ['warn', bad.length === 1 ? t('1 ting kræver opmærksomhed') : t('{0} ting kræver opmærksomhed', bad.length), bad.join(', ')];
-    return ['ok', t('Alt kører'), t('{0} apps · {1} tjenester', apps().length, list(d.services).length + list(d.user_services).length)];
+    return ['ok', t('Alt kører'), t('{0} apps · {1} tjenester', apps().length + others().length, list(d.services).length + list(d.user_services).length)];
   }
   function renderTop() {
     var top = panel('srv-top'), d = S.d;
@@ -751,6 +756,7 @@ JS = r"""
       .map(function (a) { ids[a.id] = 1; return {key: 'a:' + a.id, sig: sig([a, jobFor(a.id), dockOk, d.main_down, EN]), build: function () { return appCard(a, dockOk); }}; });
     jobs().filter(function (j) { return j.what === 'install' && !ids[j.app] && (j.state === 'running' || (j.state === 'failed' && !seen[j.id])); })
       .forEach(function (j) { items.push({key: 'j:' + j.id, sig: sig(j), build: function () { return pendingCard(j); }}); });
+    others().forEach(function (c) { items.push({key: 'c:' + c.name, sig: sig([c, dockOk, EN]), build: function () { return containerCard(c, dockOk); }}); });
     if (!items.length) items.push({key: 'empty', sig: '1', build: function () {
       return h('div', {class: 'paper srv-empty'}, h('span', {class: 'srv-ico plain'}, ico('apps')), h('b', null, t('Ingen apps endnu')), h('p', null, t('Tryk på Tilføj app for at vælge en fra listen.')));
     }});
@@ -758,28 +764,61 @@ JS = r"""
     filterApps();
     if (dockOk && location.hash === '#butik' && !root.dataset.shop) { root.dataset.shop='1'; panel('srv-apps-btn').click(); openAdd(); }
     updateStats();
-    var others = list(d.docker && d.docker.items).filter(function (c) { return !c.app; }), removed = list(d.removed);
-    region(panel('srv-app-more'), sig([others, removed, dockOk, apps().map(function(a){return [a.id,a.state];})]), function () {
+    var removed = list(d.removed);
+    region(panel('srv-app-more'), sig([removed, dockOk, apps().map(function(a){return [a.id,a.state];})]), function () {
       return [
-        others.length ? h('fieldset', null, h('legend', null, t('Andre programmer i Docker')),
-          h('p', {class: 'status srv-note'}, t('Containere, som ikke er sat op her på siden. De kan startes og stoppes, men ikke ændres.')),
-          others.map(function (c) { return containerRow(c, dockOk); })) : null,
         removed.length ? h('fieldset', null, h('legend', null, t('Gemte data')),
           h('p', {class: 'status srv-note'}, t('Når en app fjernes, gemmes dens data her, indtil du sletter dem.')),
           removed.map(removedRow)) : null
       ];
     });
   }
-  function containerRow(c, dockOk) {
-    var st = STATE[c.state] || ['Ukendt', 'off'], on = c.state === 'running', name = c.name;
-    return h('div', {class: 'list-row'}, h('span', {class: 'fd-dot c-' + st[1]}),
-      h('div', {class: 'grow'}, h('b', null, name), h('div', {class: 'xs dim srv-mono'}, String(c.image || ''))),
-      c.locked ? h('span', {class: 'badge b-gray', title: t('Styres af en anden tjeneste')}, ico('lock'), t('Låst'))
-        : h('div', {class: 'srv-acts'},
-          on ? btn(t('Genstart'), 'rotate-clockwise', function () { ask({title: t('Genstart {0}?', name), text: t('Det, der bruger tjenesten, er væk et øjeblik.'), ok: t('Genstart'), plain: true}).then(function (ok) { if (ok) run({do: 'docker', verb: 'restart', name: name}, t('{0} er genstartet.', name)); }); }, 'light', {disabled: !dockOk})
-             : btn(t('Start'), 'player-play', function () { run({do: 'docker', verb: 'start', name: name}, t('{0} er startet.', name)); }, 'primary', {disabled: !dockOk}),
-          on ? btn(t('Stop'), 'player-stop', function () { ask({title: t('Stop {0}?', name), text: t('Det, der bruger tjenesten, holder op med at virke, indtil du starter den igen.'), ok: t('Stop')}).then(function (ok) { if (ok) run({do: 'docker', verb: 'stop', name: name}, t('{0} er stoppet.', name)); }); }, null, {disabled: !dockOk}) : null,
-          iconBtn(t('Vis log'), 'file-text', function () { openLog(t('Log for {0}', name), 'docker', name); })));
+  // A container that was already on the machine: shown and run like an app, but never made again, so its setup cannot be lost.
+  function others() { return list(S.d && S.d.docker && S.d.docker.items).filter(function (c) { return !c.app; }); }
+  function containerState(c) {
+    if (c.state === 'exited' && c.exit_code && [137, 143].indexOf(c.exit_code) < 0) return ['Stoppet med fejl', 'bad'];
+    if (c.autostart && (STATE[c.state] || [])[1] === 'off') return ['Stoppet', 'warn'];
+    return STATE[c.state] || ['Ukendt', 'off'];
+  }
+  function containerCard(c, dockOk) {
+    var on = c.state === 'running' || c.state === 'restarting', name = c.name, url = webUrl(c);
+    var acts = h('div', {class: 'srv-acts'},
+      url && on ? h('a', {class: 'btn light', href: url, target: '_blank', rel: 'noopener'}, ico('external-link'), t('Åbn')) : null,
+      c.locked ? h('span', {class: 'badge b-gray', title: t('Styres af en anden tjeneste')}, ico('lock'), t('Låst')) : [
+        on ? btn(t('Stop'), 'player-stop', function () { containerVerb(c, 'stop'); }, null, {disabled: !dockOk})
+           : btn(t('Start'), 'player-play', function () { containerVerb(c, 'start'); }, 'primary', {disabled: !dockOk}),
+        on ? btn(t('Genstart'), 'rotate-clockwise', function () { containerVerb(c, 'restart'); }, null, {disabled: !dockOk}) : null,
+        moreMenu([
+          c.autostart ? ['Start ikke selv', 'player-stop', function () { containerVerb(c, 'manual'); }] : ['Start selv med maskinen', 'player-play', function () { containerVerb(c, 'autostart'); }],
+          ['Vis log', 'file-text', function () { openLog(t('Log for {0}', name), 'docker', name); }, null, true],
+          ['Opsætning', 'info-circle', function () { openContainer(c); }, null, true]
+        ], !dockOk)]);
+    return h('article', {class: 'paper srv-app', 'aria-label': name, 'data-app-filter': on ? 'running' : 'off'},
+      h('div', {class: 'srv-app-head'}, appIcon(c), h('div', {class: 'srv-app-name'}, h('b', null, name),
+        h('span', {class: 'xs dim'}, t(c.locked ? 'Styres af en anden tjeneste' : c.autostart ? 'Starter selv' : 'Startes af dig'))), badge(containerState(c))),
+      h('div', {class: 'srv-details'}, h('div', {class: 'srv-use dim', 'data-stat-box': name}, useText(c)),
+        h('small', {class: 'dim'}, [c.image, list(c.ports).join(', ')].filter(Boolean).join(' · '))),
+      acts);
+  }
+  function containerVerb(c, verb) {
+    var name = c.name, q = null;
+    if (verb === 'restart') q = {title: t('Genstart {0}?', name), text: t('Det, der bruger tjenesten, er væk et øjeblik.'), ok: t('Genstart'), plain: true};
+    if (verb === 'stop') q = {title: t('Stop {0}?', name), text: t('Det, der bruger tjenesten, holder op med at virke, indtil du starter den igen.'), ok: t('Stop')};
+    var done = {start: '{0} er startet.', stop: '{0} er stoppet.', restart: '{0} er genstartet.', autostart: '{0} starter nu selv med maskinen.', manual: '{0} starter ikke længere selv.'};
+    (q ? ask(q) : Promise.resolve(true)).then(function (ok) { if (ok) run({do: 'docker', verb: verb, name: name}, t(done[verb], name)); });
+  }
+  function openContainer(c) {
+    var kv = function (label, icon, value) { return h('div', null, h('div', {class: 'k'}, ico(icon), label), h('div', {class: 'v'}, value || '—')); };
+    dialog(c.name, [
+      h('p', {class: 'status'}, t('Den var på maskinen i forvejen. Du kan styre den her, men dens opsætning ændres og opdateres dér, hvor den blev lavet.')),
+      h('div', {class: 'kv-grid'}, kv(t('Programpakke'), 'package', c.image), kv(t('Tilstand'), 'activity', t(containerState(c)[0])),
+        kv(t('Siden'), 'refresh', c.running && stamp(c.started) ? when(c.started) : ''), kv(t('Porte'), 'plug', list(c.ports).join(', '))),
+      h('div', {class: 'srv-sec'}, h('h3', null, ico('database'), t('Mapper')),
+        list(c.folders).length ? list(c.folders).map(function (f) {
+          return h('div', {class: 'list-row'}, h('div', {class: 'grow'}, h('div', {class: 'srv-mono'}, String(f.host || '')),
+            h('div', {class: 'xs dim'}, t('I appen') + ': ' + f.path + (f.ro ? ' · ' + t('Kun læse') : ''))));
+        }) : h('p', {class: 'status'}, t('Ingen mapper.')))
+    ], null, {light: true});
   }
   function removedRow(r) {
     var name = typeof r === 'string' ? r : String(r.name || r.id || '');
@@ -800,12 +839,16 @@ JS = r"""
       var a = apps().filter(function (x) { return x.id === el.getAttribute('data-stat'); })[0];
       if (a) { var txt = useText(a); if (el.textContent !== txt) el.textContent = txt; }
     });
+    others().forEach(function (c) {
+      var el = root.querySelector('[data-stat-box="' + c.name + '"]'), txt = useText(c);
+      if (el && el.textContent !== txt) el.textContent = txt;
+    });
   }
   function loadStats() {
     clearTimeout(S.statTimer);
     if (document.hidden) return;
     var next = function () { S.statTimer = setTimeout(loadStats, 10000); };
-    if (!S.d || !S.d.ok || !shown('srv-apps') || !apps().some(function (a) { return a.state === 'running'; })) { next(); return; }
+    if (!S.d || !S.d.ok || !shown('srv-apps') || !apps().concat(others()).some(function (a) { return a.state === 'running'; })) { next(); return; }
     api('/api/server/stats').then(function (r) {
       if (r && r.ok !== false) { S.stats = (r.stats && typeof r.stats === 'object') ? r.stats : r; updateStats(); }
     }, function () {}).then(next);

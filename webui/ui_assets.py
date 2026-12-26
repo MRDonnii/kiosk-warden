@@ -1843,24 +1843,24 @@ APP_JS += r"""
  if(!d.ok)issues.push(d.setup?(en?'Server setup required':'Serverdelen mangler opsætning'):(en?'Server status unavailable':'Serverstatus er utilgængelig'));
  if(d.main_down===true)issues.push((en?'The main server is offline':'Hovedserveren svarer ikke'));
  if(d.ok&&!d.docker?.ok)issues.push((en?'Docker unavailable':'Docker er ikke klar'));
- const apps=d.apps||[];
+ const apps=d.apps||[], all=apps.concat((d.docker?.items||[]).filter(c=>!c.app)); // with the containers that were already here
  function dismissed(id){try{return !!JSON.parse(sessionStorage.getItem('kw-srv-seen')||'{}')[id]}catch{return false}}
  const checked=new Set();
  for(const j of (d.jobs||[])){
    if(checked.has(j.app))continue;
    checked.add(j.app);
-   if(j.state==='failed' && !dismissed(j.id))issues.push((j.app||j.what)+(en?' · job failed':' · opgave fejlet'));
+   if(j.state==='failed' && !dismissed(j.id))issues.push((apps.find(a=>a.id===j.app)?.name||j.app||j.what)+(en?' · job failed':' · opgave fejlet'));
  }
  for(const a of apps)if(a.state==='failed'||a.state==='dead'||a.state==='missing')issues.push(a.name+' · '+a.state);
  host.textContent=d.main_down===true?(en?'Offline':'Svarer ikke'):d.main_down===false?(en?'Online':'Svarer'):(en?'Unknown':'Ukendt');
  wires[0].classList.toggle('live',d.main_down===false);
  wires[1].classList.toggle('live',!!d.docker?.ok);
- const rows=apps.slice(0,9).map(a=>[a.name||a.id||'App',a.running||a.state==='running']);
- if(!rows.length||apps.length>9)rows.push([apps.length>9?(en?'All apps (':'Alle apps (')+apps.length+')':'Docker',false]);
+ const rows=all.slice(0,9).map(a=>[a.name||a.id||'App',a.running||a.state==='running']);
+ if(!rows.length||all.length>9)rows.push([all.length>9?(en?'All apps (':'Alle apps (')+all.length+')':'Docker',false]);
  const sig=JSON.stringify(rows);
  if(box.dataset.sig!==sig){box.dataset.sig=sig;box.replaceChildren(...rows.map(([name,on])=>{const a=document.createElement('a');a.href='/server#srv-apps';const mark=document.createElement('b');mark.textContent=name.slice(0,1).toUpperCase();mark.setAttribute('aria-hidden','true');mark.style.background='hsl('+((name.charCodeAt(0)*23)%360)+' 52% 38%)';a.append(mark,document.createTextNode(name));if(on)a.className='on';return a}))}
  alert.classList.toggle('warn',!!issues.length);
- alert.textContent=issues.length?(en?'Needs attention · ':'Kræver din handling · ')+issues.join(' · '):(en?'Kiosk running · ':'Kiosken kører · ')+apps.filter(a=>a.running||a.state==='running').length+(en?' apps running':' apps i drift');
+ alert.textContent=issues.length?(en?'Needs attention · ':'Kræver din handling · ')+issues.join(' · '):(en?'Kiosk running · ':'Kiosken kører · ')+all.filter(a=>a.running||a.state==='running').length+(en?' apps running':' apps i drift');
  }
  let pending=false;
  async function refreshMap(){if(pending)return;pending=true;try{await poll()}finally{pending=false}}

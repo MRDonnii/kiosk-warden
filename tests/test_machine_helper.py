@@ -155,6 +155,11 @@ elif cmd == "stop":
     if not c:
         fail("No such container")
     c["State"] = {"Status": "exited", "Running": False, "StartedAt": ""}
+elif cmd == "update":
+    c = find(args[-1])
+    if not c or args[1] != "--restart":
+        fail("No such container")
+    c["HostConfig"] = {**c.get("HostConfig", {}), "RestartPolicy": {"Name": args[2]}}
 elif cmd == "rm":
     c = find(args[-1])
     if not c:
@@ -376,7 +381,7 @@ class InstallTest(Machine):
         self.assertEqual(app["env"], {"GREETING": "hej", "API_TOKEN": None})
         self.assertNotIn("s3cret-value", json.dumps(listed))
         self.assertNotIn("s3cret-value", json.dumps(self.ok("app", "get", "web")))
-        self.assertEqual(listed["version"], 5)
+        self.assertEqual(listed["version"], 6)
 
     def test_names_and_images_that_look_like_flags_are_refused(self):
         for app_id in ("-rf", "--privileged", "a", "Web", "../x", "x/y", "web_old", "x" * 40, "web;id"):
@@ -616,7 +621,7 @@ class LockedTest(Machine):
         self.foreign("AIHUB-RESERVE", "aihub-reserve:old", running=False)
         self.foreign("vault", "vault:1")
         for name in ("aihub-reserve", "AIHUB-RESERVE", "vault"):
-            for verb in ("start", "stop", "restart"):
+            for verb in ("start", "stop", "restart", "autostart", "manual"):
                 self.refused("docker", verb, name, contains="låst")
             self.refused("log", "docker", name)
         listed = {i["name"]: i for i in self.ok("list")["docker"]["items"]}
@@ -637,7 +642,7 @@ class LockedTest(Machine):
         self.assertEqual(self.ok("images", "clean")["removed"], ["oldapp:1"])
         self.assertEqual(set(self.state()["images"]), {"sha256:aihub-reserve", "sha256:AIHUB-RESERVE", "sha256:vault", "sha256:keep"})
         self.assertTrue(self.container("aihub-reserve")["State"]["Running"])
-        self.assertFalse([c for c in self.calls() if c[0] == "docker" and c[1] in ("start", "stop", "restart", "rm", "rename")])
+        self.assertFalse([c for c in self.calls() if c[0] == "docker" and c[1] in ("start", "stop", "restart", "update", "rm", "rename")])
 
     def test_foreign_container_with_the_apps_name_is_left_alone(self):
         self.foreign("web")
@@ -785,6 +790,62 @@ class UpdateTest(Machine):
         job = self.job(self.ok("app", "backup", "web"))
         self.assertIn("plads", job["error"])
         self.assertTrue(self.container("web")["State"]["Running"])
+
+
+class ExistingContainerTest(Machine):
+    """Containers that were on the machine before Kiosk Warden: seen and run from the page, never made again."""
+
+    def setUp(self):
+        super().setUp()
+        self.foreign("Cloud-Mount", "cloud:0.10")
+        state = self.state()
+        state["containers"][0].update(
+            HostConfig={"RestartPolicy": {"Name": "unless-stopped"}, "PortBindings": {
+                "1883/tcp": [{"HostIp": "", "HostPort": "1883"}], "8080/tcp": [{"HostIp": "", "HostPort": "8585"}],
+                "9000/tcp": [{"HostIp": "127.0.0.1", "HostPort": "1000"}], "53/udp": [{"HostIp": "", "HostPort": "53"}]}},
+            Mounts=[{"Source": "/srv/cloud/config", "Destination": "/config", "RW": True}, {"Name": "vol", "Destination": "/x", "RW": False}])
+        state["containers"][0]["Config"]["Env"] = ["API_TOKEN=very-hidden"]
+        self.docker_state(state)
+
+    def item(self):
+        return self.ok("list")["docker"]["items"][0]
+
+    def test_list_shows_its_setup_but_no_env(self):
+        item = self.item()
+        self.assertEqual((item["name"], item["app"], item["locked"], item["running"], item["autostart"]), ("Cloud-Mount", None, False, True, True))
+        self.assertEqual(item["web_port"], 8585)  # not MQTT, not the port only the machine itself can reach
+        self.assertEqual(item["ports"], [53, 1000, 1883, 8585])
+        self.assertEqual(item["folders"], [{"host": "/srv/cloud/config", "path": "/config", "ro": False}, {"host": "vol", "path": "/x", "ro": True}])
+        self.assertNotIn("very-hidden", json.dumps(self.ok("list")))
+
+    def test_the_open_button_finds_the_web_page(self):
+        def web(**ports):
+            state = self.state()
+            state["containers"][0]["HostConfig"]["PortBindings"] = {
+                f"{inside[1:]}/tcp": [{"HostIp": ip, "HostPort": str(host)}] for inside, (ip, host) in ports.items()}
+            self.docker_state(state)
+            return self.item()["web_port"], self.item()["web_https"]
+        self.assertEqual(web(p8000=("", 8000), p9443=("", 9443)), (9443, True))
+        self.assertEqual(web(p443=("", 1443), p80=("", 1880)), (1880, False))
+        self.assertEqual(web(p80=("::1", 80)), (None, False))
+        self.assertEqual(web(p7000=("::", 7000)), (7000, False))
+
+    def test_start_stop_and_autostart_keep_the_same_container(self):
+        before = self.container("Cloud-Mount")
+        for verb in ("stop", "start", "restart"):
+            self.ok("docker", verb, "Cloud-Mount")
+        self.ok("docker", "manual", "Cloud-Mount")
+        self.assertFalse(self.item()["autostart"])
+        self.ok("docker", "autostart", "Cloud-Mount")
+        self.assertTrue(self.item()["autostart"])
+        after = self.container("Cloud-Mount")
+        self.assertEqual((before["Id"], before["Mounts"], before["Config"]), (after["Id"], after["Mounts"], after["Config"]))
+        self.assertFalse([c for c in self.calls() if c[1] in ("create", "rm", "rename", "pull")])
+
+    def test_autostart_is_not_a_way_around_an_apps_own_setting(self):
+        self.install(self.web())
+        self.refused("docker", "autostart", "web", contains="Redigér")
+        self.refused("docker", "autostart", "missing", contains="findes ikke")
 
 
 class OtherTest(Machine):

@@ -18,7 +18,7 @@ SUDO = ["sudo", "-n"]
 CONFIG = "/etc/kiosk-warden/machine.json"
 SYSTEMCTL_USER = ["systemctl", "--user"]
 JOURNALCTL_USER = ["journalctl", "--user"]
-HELPER_VERSION = 5
+HELPER_VERSION = 6
 SETUP_COMMAND = "sudo ~/kiosk/setup-machine.sh"
 NEVER_STOP = {"kiosk-webui.service"}
 
@@ -28,6 +28,7 @@ UNIT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,120}\.service")
 JOB = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,80}")
 FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,120}")
 VERBS = ("start", "stop", "restart")
+DOCKER_VERBS = VERBS + ("autostart", "manual")
 APP_VERBS = {"install": (False, True), "edit": (True, True), "start": (True, False), "stop": (True, False),
              "restart": (True, False), "update": (True, False), "backup": (True, False), "remove": (True, False),
              "restore": (True, False)}  # verb: (needs an app id, needs a spec)
@@ -194,7 +195,7 @@ def api_action(raw):
         return _fail("Forespørgslen kunne ikke læses."), 400
     do, verb, name = str(req.get("do") or ""), str(req.get("verb") or ""), str(req.get("name") or "")
     bad = (_fail("Ukendt handling."), 400)
-    if do == "docker" and verb in VERBS and CONTAINER.fullmatch(name):
+    if do == "docker" and verb in DOCKER_VERBS and CONTAINER.fullmatch(name):
         return helper(["docker", verb, name], timeout=180), 200
     if do == "service" and verb in VERBS and UNIT.fullmatch(name):
         return helper(["service", verb, name], timeout=120), 200
@@ -229,7 +230,7 @@ def api_action(raw):
 
 def render_body(conf):
     """The page frame; machine.js fills it in from /api/server (all machine text is set with textContent)."""
-    tabs = [("srv-apps", "Apps", "apps", ""), ("srv-services", "Tjenester", "settings", ""),
+    tabs = [("srv-apps", "Docker", "apps", ""), ("srv-services", "Tjenester", "settings", ""),
             ("srv-reserve", "Reserve", "shield-check", " hidden"), ("srv-machine", "Maskine", "server", "")]
     bar = "".join(f'<button type="button" role="tab" id="{tid}-btn" aria-controls="{tid}" aria-selected="false"{hide}>{icon(ico)}{label}</button>'
                   for tid, label, ico, hide in tabs)
