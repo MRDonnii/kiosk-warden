@@ -18,7 +18,7 @@ SUDO = ["sudo", "-n"]
 CONFIG = "/etc/kiosk-warden/machine.json"
 SYSTEMCTL_USER = ["systemctl", "--user"]
 JOURNALCTL_USER = ["journalctl", "--user"]
-HELPER_VERSION = 2
+HELPER_VERSION = 4
 SETUP_COMMAND = "sudo ~/kiosk/setup-machine.sh"
 NEVER_STOP = {"kiosk-webui.service"}
 
@@ -204,6 +204,8 @@ def api_action(raw):
         return helper(["standby", verb], timeout=30), 200
     if do == "data" and verb == "delete" and FILE.fullmatch(name):
         return helper(["data", "delete", name], timeout=120), 200
+    if do == "data" and verb == "restore" and FILE.fullmatch(name) and APP_ID.fullmatch(str(req.get("app") or "")):
+        return helper(["data", "restore", name, req["app"]], timeout=120), 200
     if do == "images" and verb == "clean":
         return helper(["images", "clean"], timeout=300), 200
     if do != "app" or verb not in APP_VERBS:

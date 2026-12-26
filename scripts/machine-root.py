@@ -1,11 +1,12 @@
 #!/usr/bin/python3 -I
-"""Kiosk Warden "Server", root part. helper-version: 3
+"""Kiosk Warden "Server", root part. helper-version: 4
 
 setup-machine.sh installs this file as /usr/local/sbin/kiosk-warden-machine (owned by root) and lets the kiosk user run it
 without a password. The web UI asks it for things; it must never become a way to get root on the machine. Therefore:
   - every argument and every app description is checked here, nothing goes through a shell, no value can look like a flag;
-  - apps never get privileged mode, extra capabilities, host pid, docker.sock, host folders other than their own under
-    /srv/kiosk-apps/<id> (or folders root listed in machine.json), or devices outside a short list;
+  - apps never get privileged mode, extra capabilities (MKNOD, SETFCAP and NET_RAW are dropped), host pid, docker.sock,
+    host folders other than their own under /srv/kiosk-apps/<id> (or exactly a folder root listed in machine.json, checked
+    again before every start), or devices outside a short list;
   - only the root-owned catalog may add host mounts (from a fixed list) and files;
   - locked containers and images on keep_images are never touched;
   - long work runs as a job in its own systemd unit, one job per app at a time, and is rolled back after a crash;
@@ -17,7 +18,7 @@ Commands (one JSON line back, {"ok": true, ...} or {"ok": false, "error": "..."}
   log docker|service|job NAME
   docker start|stop|restart NAME          service start|stop|restart UNIT          standby overtag|tilbage
   app install <  | app edit ID <  | app get|start|stop|restart|update|backup|backups|remove ID  | app restore ID FILE
-  apps standby start [--uanset]|stop   | data delete NAME   | images clean   | job JOBID (run by systemd-run)
+  apps standby start [--uanset]|stop   | data delete|restore NAME [ID]   | images clean   | job JOBID (run by systemd-run)
 """
 import errno
 import fcntl
@@ -36,7 +37,7 @@ import time
 import traceback
 import urllib.request
 
-HELPER_VERSION = 3
+HELPER_VERSION = 4
 HELPER = "/usr/local/sbin/kiosk-warden-machine"
 CONFIG = "/etc/kiosk-warden/machine.json"
 APPS = "/etc/kiosk-warden/apps"
@@ -49,6 +50,7 @@ ROOT_UID = 0
 VERIFY_SECONDS = 15
 MAIN_DOWN_MAX_AGE = 300  # an older main_down_file counts as unknown
 QUEUE_TIMEOUT = 60
+CREATE_WAIT = 60
 ENV = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8", "HOME": "/root"}
 
 NETWORK = "kiosk-apps"
@@ -314,8 +316,9 @@ def is_locked(conf, name):
 
 def keep_image(conf, refs):
     for ref in refs:
-        short = ref.split("/", 1)[1] if ref.startswith("docker.io/") else ref
-        short = short.split("/", 1)[1] if short.startswith("library/") else short
+        short = ref
+        for prefix in ("docker.io/", "index.docker.io/", "registry-1.docker.io/", "library/"):
+            short = short[len(prefix):] if short.lower().startswith(prefix) else short
         if any(fnmatch.fnmatchcase(r, pat) for pat in conf["keep"] for r in (ref, short)):
             return True
     return False
@@ -345,11 +348,12 @@ def load_catalog():
         folders = {f.get("name") for f in entry.get("folders") or [] if isinstance(f, dict)}
         mounts = [{"host": m["host"], "path": m["host"]} for m in entry.get("host_mounts") or []
                   if isinstance(m, dict) and m.get("host") in HOST_MOUNTS_OK and m.get("path", m.get("host")) == m.get("host")]
-        files = [{"folder": f["folder"], "name": f["name"], "content": f["content"], "mode": int(f.get("mode", 0o644)) & 0o777}
+        files = [{"folder": f["folder"], "name": f["name"], "content": f["content"], "mode": int(f.get("mode", 0o644)) & 0o777,
+                  "owner": f.get("owner") or ""}
                  for f in entry.get("files") or []
                  if isinstance(f, dict) and f.get("folder") in folders and isinstance(f.get("name"), str)
                  and FILE_NAME.fullmatch(f["name"]) and isinstance(f.get("content"), str) and len(f["content"]) <= 65_536
-                 and isinstance(f.get("mode", 0), int)]
+                 and isinstance(f.get("mode", 0), int) and (not f.get("owner") or isinstance(f["owner"], str) and USER.fullmatch(f["owner"]))]
         required = [k for k in entry.get("required_env") or [] if isinstance(k, str) and ENV_KEY.fullmatch(k)]
         out[entry["id"]] = {**{k: entry[k] for k in FIELDS if k in entry and k != "catalog"},
                             "catalog": entry["id"], "description": str(entry.get("description", ""))[:500],
@@ -552,18 +556,50 @@ def check_spec(spec, conf, entry):
 
 
 def host_folder(conf, path):
-    """A host folder root listed in machine.json, with no symlinks on the way."""
+    """Exactly a host folder root listed in machine.json: no folder inside it (an app could swap that for a symlink),
+    no overlap with another listed folder, no symlinks, and only root can change the folders on the way to it."""
     if not isinstance(path, str) or not HPATH.fullmatch(path) or os.path.normpath(path) != path:
         raise Refused("Værtsmappen er ikke gyldig")
-    for allowed, rw in conf["host_paths"]:
-        if path == allowed or path.startswith(allowed + "/"):
-            if os.path.realpath(path) != path or not os.path.isdir(path):
-                raise Refused("Værtsmappen findes ikke eller går gennem en genvej")
-            data = os.path.realpath(DATA)
-            if path == data or path.startswith(data + "/") or data.startswith(path + "/"):
-                raise Refused("Værtsmappen må ikke ligge i appdata")
-            return path, rw
-    raise Refused("Værtsmappen er ikke på listen over tilladte mapper")
+    rw = next((rw for allowed, rw in conf["host_paths"] if allowed == path), None)
+    if rw is None:
+        if any(path.startswith(allowed + "/") for allowed, _ in conf["host_paths"]):
+            raise Refused("Kun selve den tilladte værtsmappe kan bruges, ikke en mappe inden i den")
+        raise Refused("Værtsmappen er ikke på listen over tilladte mapper")
+    if any(other.startswith(path + "/") or path.startswith(other + "/") for other, _ in conf["host_paths"]):
+        raise Refused("Værtsmappen overlapper en anden tilladt mappe i machine.json")
+    if os.path.realpath(path) != path or not os.path.isdir(path):
+        raise Refused("Værtsmappen findes ikke eller går gennem en genvej")
+    data = os.path.realpath(DATA)
+    if path == data or path.startswith(data + "/") or data.startswith(path + "/"):
+        raise Refused("Værtsmappen må ikke ligge i appdata")
+    if not root_only_path(path):
+        raise Refused("Værtsmappen ligger i en mappe, som andre end root kan ændre")
+    return path, rw
+
+
+def root_only_path(path):
+    """Every folder above path belongs to root and nobody else can rename what is in it (sticky only for root's own)."""
+    parent = "/"
+    for part in path.strip("/").split("/"):
+        here, child = os.lstat(parent), os.lstat(os.path.join(parent, part))
+        if not stat.S_ISDIR(here.st_mode) or here.st_uid not in (0, ROOT_UID) or not stat.S_ISDIR(child.st_mode):
+            return False
+        if here.st_mode & 0o022 and not (here.st_mode & stat.S_ISVTX and child.st_uid in (0, ROOT_UID)):
+            return False
+        parent = os.path.join(parent, part)
+    return True
+
+
+def check_host_folders(conf, spec):
+    for folder in (spec or {}).get("folders", []):
+        if folder.get("host"):
+            host_folder(conf, folder["host"])
+
+
+def start_app(conf, app, cid, log=None, verb="start", fallback="Appen kunne ikke starte"):
+    """Every start of an existing app container goes through here, so its host folders are checked again first."""
+    check_host_folders(conf, read_spec(app))
+    docker_ok(verb, cid, timeout=180, log=log, fallback=fallback)
 
 
 def device_path(dev):
@@ -723,12 +759,15 @@ def pull(conf, image, job, required):
     job.step("Henter programmet")
     code, out = docker("pull", image, timeout=3600, log=job.log)
     after = image_info(image)
+    if after and (keep_image(conf, after["tags"]) or after["id"] in {c["image_id"] for c in need_containers() if is_locked(conf, c["name"])}):
+        raise Refused("Det billede er låst og kan ikke bruges af en app")
     if code or not after:
         if required or not after:
             raise Refused("Programmet kunne ikke hentes: " + last_line(out, "ukendt fejl"))
         job.say("Kunne ikke hente en ny version; bruger den, der allerede er her")
         return after["id"]
-    remember_image(after["id"], image)
+    if not before or before["id"] != after["id"]:
+        remember_image(after["id"], image)  # an image that was already here is not ours to clean up
     if docker_free() < conf["min_free_gb"]:
         if (not before or before["id"] != after["id"]) and not keep_image(conf, after["tags"]) and \
                 after["id"] not in {c["image_id"] for c in need_containers()}:
@@ -756,6 +795,7 @@ def create(spec, entry, job):
             "--network", NETWORK if spec["network"] == "bridge" else "host"]
     if not (entry or {}).get("net_raw"):
         args += ["--cap-drop", "NET_RAW"]
+    args += ["--cap-drop", "MKNOD", "--cap-drop", "SETFCAP"]  # no device files or file capabilities in host folders
     for port in spec["ports"]:
         args += ["--publish", f"{port['host']}:{port['container']}/{port['proto']}"]
     for folder in spec["folders"]:
@@ -786,12 +826,16 @@ def ensure_network(spec, job):
         docker_ok("network", "create", "--label", f"{LABEL}=network", NETWORK, log=job.log)
 
 
+def owner_ids(user):
+    if not user:
+        return None
+    uid = int(user.split(":")[0])
+    return uid, int(user.split(":")[1]) if ":" in user else uid
+
+
 def ensure_dirs(spec, entry):
     """/srv/kiosk-apps/<id>/<folder> as real directories (no symlinks), then the catalog's files when they are missing."""
-    owner = None
-    if spec["user"]:
-        uid = int(spec["user"].split(":")[0])
-        owner = (uid, int(spec["user"].split(":")[1]) if ":" in spec["user"] else uid)
+    owner = owner_ids(spec["user"])
     os.close(open_dir(data_root(), spec["id"], create=True, mode=0o700))
     for folder in spec["folders"]:
         if not folder.get("host"):
@@ -809,6 +853,8 @@ def ensure_dirs(spec, entry):
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(item["content"])
             os.fchmod(fh.fileno(), item["mode"])
+            if item.get("owner"):
+                os.fchown(fh.fileno(), *owner_ids(item["owner"]))
 
 
 def running_ok(app):
@@ -930,7 +976,9 @@ def recover_app(conf, job):
     if job.get("restore_dir"):
         shutil.rmtree(os.path.join(DATA, job["restore_dir"]), ignore_errors=True)
     if new and job.get("was_running"):
-        docker("start", new["id"], timeout=120)
+        if (read_spec(app) or {}).get("mode") == "standby":  # standby never starts by itself, also not after a reboot
+            raise Refused("Appen er en reserve og er stoppet. Start den selv, hvis den skal køre.")
+        start_app(conf, app, new["id"])
 
 
 def queue_job(conf, app, what, spec=None, **extra):
@@ -1000,21 +1048,31 @@ def work_install(conf, job, spec):
         raise Refused("Der er allerede en app med det navn")
     check_devices(spec)
     check_ports(spec, conf, items)
-    ensure_dirs(spec, entry)
     pull(conf, spec["image"], job, required=False)
     ensure_network(spec, job)
-    with Lock("_create", 60):
-        items = need_containers()
-        if ours(spec["id"], items):
-            raise Refused("Der er allerede en container med det navn")
-        check_ports(spec, conf, items)
-        job.step("Opretter appen")
-        create(spec, entry, job)
+    made = not os.path.lexists(os.path.join(DATA, spec["id"]))
+    try:
+        ensure_dirs(spec, entry)
+        with Lock("_create", CREATE_WAIT) as lock:
+            if not lock.got:
+                raise Refused(BUSY)
+            items = need_containers()
+            if ours(spec["id"], items):
+                raise Refused("Der er allerede en container med det navn")
+            check_ports(spec, conf, items)
+            job.step("Opretter appen")
+            create(spec, entry, job)
+    except BaseException:
+        if made:  # only what this job created, and nothing has used it yet
+            shutil.rmtree(os.path.join(DATA, spec["id"]), ignore_errors=True)
+        raise
     write_spec(spec)
     job.save(phase="committed")
     if spec["mode"] != "standby":
-        job.step("Starter appen")
+        job.step("Starter appen og holder øje i 15 sekunder")
         docker_ok("start", spec["id"], timeout=120, log=job.log, fallback="Appen kunne ikke starte")
+        if not running_ok(spec["id"]):
+            raise Refused("Appen er installeret, men den stoppede igen lige efter start. Se appens log.")
 
 
 def swap(conf, job, spec, entry, current):
@@ -1029,7 +1087,9 @@ def swap(conf, job, spec, entry, current):
     docker_ok("rename", current["id"], app + OLD, log=job.log)
     try:
         ensure_dirs(spec, entry)
-        with Lock("_create", 60):
+        with Lock("_create", CREATE_WAIT) as lock:
+            if not lock.got:
+                raise Refused(BUSY)
             job.step("Opretter den nye version")
             create(spec, entry, job)
         if was:
@@ -1043,9 +1103,12 @@ def swap(conf, job, spec, entry, current):
         if new:
             remove_container(new, job)
         docker_ok("rename", current["id"], app, log=job.log)
-        if was:
-            docker("start", current["id"], timeout=120, log=job.log)
         job.save(phase=None)
+        if was:
+            try:
+                start_app(conf, app, current["id"], log=job.log)
+            except Refused as again:
+                job.say(f"Den gamle version kunne ikke starte: {again}")
         if isinstance(exc, Refused):
             raise Refused(f"{exc}. Den gamle version kører videre.") from None
         raise
@@ -1131,7 +1194,7 @@ def work_backup(conf, job, _spec):
             os.unlink(tmp)
         if was:
             job.step("Starter appen igen")
-            docker("start", current["id"], timeout=120, log=job.log)
+            start_app(conf, app, current["id"], log=job.log)
     for old in backups(app)[KEEP_BACKUPS:]:
         os.unlink(os.path.join(folder, old["file"]))
     job.say(f"Backup gemt: {name}")
@@ -1159,7 +1222,11 @@ def restore_filter(app):
             clean = tarfile.data_filter(member, dest)
         except tarfile.FilterError:
             return None
-        return clean.replace(uid=member.uid, gid=member.gid, uname="", gname="", deep=False) if clean else None
+        if not clean:
+            return None
+        # data_filter leaves folder modes out, so they would stay 0700 and an app that is not root could not read them
+        mode = member.mode & 0o755 if member.isdir() else clean.mode
+        return clean.replace(uid=member.uid, gid=member.gid, uname="", gname="", mode=mode, deep=False)
     return keep
 
 
@@ -1197,7 +1264,7 @@ def work_restore(conf, job, _spec):
         job.step("Stopper appen")
         docker_ok("stop", current["id"], timeout=180, log=job.log)
     os.close(open_dir(data_root(), ".removed", create=True))
-    moved = f"{app}-{stamp()}"
+    moved = aside_name(app)
     if os.path.lexists(os.path.join(DATA, app)):
         job.save(moved_to=moved)
         os.rename(os.path.join(DATA, app), os.path.join(DATA, ".removed", moved))
@@ -1208,7 +1275,7 @@ def work_restore(conf, job, _spec):
     job.say(f"De gamle data ligger under fjernede data som {moved}")
     if was:
         job.step("Starter appen igen")
-        docker_ok("start", current["id"], timeout=120, log=job.log)
+        start_app(conf, app, current["id"], log=job.log)
 
 
 WORK = {"install": work_install, "update": work_update, "edit": work_edit, "backup": work_backup, "restore": work_restore}
@@ -1236,9 +1303,12 @@ def app_simple(conf, verb, app, checked=False):
             raise Refused("Appens container findes ikke")
         if is_locked(conf, current["name"]):
             raise Refused("Containeren er låst")
-        if verb == "start" and spec["devices"]:
-            check_devices(spec)
-        docker_ok(verb, current["id"], timeout=180)
+        if verb == "stop":
+            docker_ok(verb, current["id"], timeout=180)
+        else:
+            if spec["devices"]:
+                check_devices(spec)
+            start_app(conf, app, current["id"], verb=verb, fallback="Docker kunne ikke udføre det")
     return {}
 
 
@@ -1251,10 +1321,19 @@ def remove_app(conf, spec, items):
     moved = None
     if os.path.lexists(os.path.join(DATA, app)):
         os.close(open_dir(data_root(), ".removed", create=True))
-        moved = f"{app}-{stamp()}"
+        moved = aside_name(app)
         os.rename(os.path.join(DATA, app), os.path.join(DATA, ".removed", moved))
     os.unlink(spec_path(app))
     return {"removed": moved}
+
+
+def aside_name(app):
+    """A free name under .removed for data moved aside now."""
+    while True:
+        name = f"{app}-{stamp()}"
+        if not os.path.lexists(os.path.join(DATA, ".removed", name)):
+            return name
+        time.sleep(1)
 
 
 def removed_list():
@@ -1267,14 +1346,36 @@ def removed_list():
     for name in names:
         info = os.lstat(os.path.join(folder, name))
         if REMOVED.fullmatch(name) and stat.S_ISDIR(info.st_mode):
-            rows.append({"name": name, "app": name[:-16], "time": int(info.st_mtime)})
+            rows.append({"name": name, "app": name[:-16], "kind": "data", "time": int(info.st_mtime)})
+    return rows + orphan_backups()
+
+
+def orphan_backups():
+    """Backups of apps that no longer exist, as "<id>-backup", so they can be seen and deleted."""
+    folder = os.path.join(DATA, ".backup")
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return []
+    rows = []
+    for name in names:
+        if APP_ID.fullmatch(name) and not read_spec(name) and stat.S_ISDIR(os.lstat(os.path.join(folder, name)).st_mode):
+            found = backups(name)
+            if found:
+                rows.append({"name": f"{name}-backup", "app": name, "kind": "backup", "time": found[0]["time"],
+                             "size": sum(b["size"] for b in found), "backups": len(found)})
     return rows
 
 
 def data_delete(name):
+    base = name[:-len("-backup")] if name.endswith("-backup") else ""
     if not REMOVED.fullmatch(name):
-        raise Refused("Ukendt mappe")
-    dfd = open_dir(data_root(), ".removed")
+        if not (APP_ID.fullmatch(base) and not read_spec(base)):
+            raise Refused("Ukendt mappe")
+        where, name = ".backup", base
+    else:
+        where = ".removed"
+    dfd = open_dir(data_root(), where)
     try:
         info = os.stat(name, dir_fd=dfd, follow_symlinks=False)
         if not stat.S_ISDIR(info.st_mode):
@@ -1287,6 +1388,39 @@ def data_delete(name):
     return {}
 
 
+def data_restore(conf, name, app):
+    """Puts saved data of a removed app back as the data of an installed, stopped app; its current data is moved aside."""
+    if not REMOVED.fullmatch(name):
+        raise Refused("Ukendt mappe")
+    spec = read_spec(app)
+    if not spec:
+        raise Refused("Appen findes ikke. Installér den først, og hent så dataene tilbage.")
+    with Lock(app, 1) as lock:
+        if not lock.got:
+            raise Refused(BUSY)
+        settle_app(conf, app, True)
+        if any(j.get("app") == app and j.get("state") in ("queued", "running") for j in all_jobs()):
+            raise Refused(BUSY)
+        current = ours(app, need_containers())
+        if current and current["running"]:
+            raise Refused("Stop appen først")
+        try:
+            os.close(open_dir(data_root(), ".removed", name))
+            for folder in spec["folders"]:
+                if not folder.get("host") and os.path.lexists(os.path.join(DATA, ".removed", name, folder["name"])):
+                    os.close(open_dir(data_root(), ".removed", name, folder["name"]))
+        except FileNotFoundError:
+            raise Refused("Ukendt mappe") from None
+        moved = None
+        if os.path.lexists(os.path.join(DATA, app)):
+            moved = aside_name(app)
+            os.rename(os.path.join(DATA, app), os.path.join(DATA, ".removed", moved))
+        os.rename(os.path.join(DATA, ".removed", name), os.path.join(DATA, app))
+        os.chmod(os.path.join(DATA, app), 0o700)
+        ensure_dirs(spec, load_catalog().get(spec["catalog"]) if spec.get("catalog") else None)
+    return {"restored": name, "moved": moved}
+
+
 def images_clean(conf):
     path = os.path.join(STATE, "images.json")
     known = read_json(path).get("images") or {}
@@ -1294,7 +1428,7 @@ def images_clean(conf):
     used = {c["image_id"] for c in items}
     locked_ids = {c["image_id"] for c in items if is_locked(conf, c["name"])}
     wanted = {s["image"] for s in all_specs()}
-    removed, left = [], {}
+    removed, failed, left = [], [], {}
     for image_id, ref in known.items():
         info = image_info(image_id)
         if not info:
@@ -1302,11 +1436,16 @@ def images_clean(conf):
         if image_id in used or image_id in locked_ids or keep_image(conf, info["tags"]) or set(info["tags"]) & wanted or ref in wanted:
             left[image_id] = ref
             continue
-        code, _ = docker("image", "rm", image_id, timeout=120)
-        (removed.append(ref) if not code else left.__setitem__(image_id, ref))
+        # By id, so an image that also has a name someone else gave it fails and is reported instead of losing that name.
+        code, out = docker("image", "rm", image_id, timeout=120)
+        if code:
+            left[image_id] = ref
+            failed.append({"image": ref, "error": last_line(out, "Kunne ikke slettes")})
+        elif ref not in removed:
+            removed.append(ref)
     if os.path.isdir(STATE):
         atomic_write(path, json.dumps({"images": left}, indent=1) + "\n")
-    return {"removed": removed}
+    return {"removed": removed, "failed": failed}
 
 
 def standby_apps(conf, verb, force=False):
@@ -1355,6 +1494,8 @@ def service_action(conf, verb, unit):
     standby_set = {u["unit"] for u in standby_units(conf["raw"])}
     if verb not in ("start", "stop", "restart") or (unit not in rule and unit not in standby_set):
         raise Refused("Ukendt handling")
+    if is_locked(conf, unit[:-len(".service")]):
+        raise Refused("Tjenesten er låst, fordi en anden tjeneste styrer den")
     if unit in standby_set:
         if verb != "stop":
             require_main_down(conf)
@@ -1415,7 +1556,8 @@ def main_down(conf):
         return None
     with os.fdopen(fd, "rb") as fh:
         info = os.fstat(fh.fileno())
-        if not stat.S_ISREG(info.st_mode) or abs(time.time() - info.st_mtime) > MAIN_DOWN_MAX_AGE:
+        if not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, ROOT_UID) or info.st_mode & 0o022 or \
+                abs(time.time() - info.st_mtime) > MAIN_DOWN_MAX_AGE:
             return None
         try:
             data = json.loads(fh.read(65536))
@@ -1526,6 +1668,15 @@ def recover_all(conf):
     if containers() is None:
         return {"recovered": 0}
     settle_all(conf)
+    # Docker itself starts "always" apps at boot; one whose host folder is no longer safe is stopped again.
+    items = containers() or []
+    for spec in all_specs():
+        try:
+            check_host_folders(conf, spec)
+        except (Refused, OSError):
+            c = next((c for c in items if c["name"] == spec["id"] and c["app"] == spec["id"]), None)
+            if c and c["running"]:
+                docker("stop", c["id"], timeout=180)
     tmp = os.path.join(STATE, "tmp")
     for name in os.listdir(tmp) if os.path.isdir(tmp) else []:
         path = os.path.join(tmp, name)
@@ -1575,6 +1726,8 @@ def answer(args):
         return images_clean(conf)
     if n == 3 and args[:2] == ["data", "delete"]:
         return data_delete(args[2])
+    if n == 4 and args[:2] == ["data", "restore"] and APP_ID.fullmatch(args[3]):
+        return data_restore(conf, args[2], args[3])
     if n == 3 and args[:2] == ["apps", "standby"] and args[2] in ("start", "stop"):
         return standby_apps(conf, args[2])
     if args == ["apps", "standby", "start", "--uanset"]:

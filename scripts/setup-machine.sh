@@ -7,7 +7,9 @@
 # with a sudoers rule for exactly that file, copies the app catalog to /usr/local/share/kiosk-warden/apps.json, creates the
 # root-only folders for apps, jobs and data, and a boot unit that rolls back an update a power cut interrupted.
 # /etc/kiosk-warden/machine.json (services, locked containers, images to keep, free space) belongs to root and is never
-# overwritten. Folders in "host_paths" there can be used by apps; keep them on a filesystem mounted nosuid.
+# overwritten. Folders in "host_paths" there can be used by apps (exactly those folders, not folders inside them, and no
+# two listed folders inside each other). Only root may be able to change the folders on the way to them, and keep them on
+# a filesystem mounted nosuid,nodev, so an app cannot leave a setuid file or a device file there for the kiosk user.
 # "standby_services" ([{unit, name, order}]) start and stop with the standby apps; the boot unit disables them, so they never
 # start by themselves. With "main_down_file" set, standby only starts when that file is fresh and says "down": true.
 set -euo pipefail
@@ -52,7 +54,8 @@ def there(unit):
     return out.stdout.strip() == "loaded"
 
 # (unit, name, may be stopped). A service other machines depend on can only be restarted.
-known = [("docker.service", "Docker", False), ("aihub-reserve.service", "Reserven", False),
+# The reserve's own unit is not here: the reserve is never started or stopped from this page.
+known = [("docker.service", "Docker", False),
          ("AdGuardHome.service", "AdGuard Home (DNS)", False), ("unbound.service", "Unbound (DNS)", False),
          ("tailscaled.service", "Tailscale", False), ("fleetdeck-agent.service", "FleetDeck", False),
          ("rustdesk.service", "RustDesk (fjernskærm)", True), ("glances-web.service", "Glances (målinger)", True),
