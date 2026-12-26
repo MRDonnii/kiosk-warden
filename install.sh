@@ -31,14 +31,25 @@ ask() {
   local val=""
   local -a readargs=(-r -p "$prompt${default:+ [$default]}: ")
   [[ "$silent" == "silent" ]] && readargs+=(-s)
-  if [[ -t 0 ]]; then
-    read "${readargs[@]}" val
-  elif { : </dev/tty; } 2>/dev/null; then
-    read "${readargs[@]}" val </dev/tty
-  fi
-  [[ "$silent" == "silent" ]] && echo >&2
+  while :; do
+    val=""
+    if [[ -t 0 ]]; then
+      read "${readargs[@]}" val
+    elif { : </dev/tty; } 2>/dev/null; then
+      read "${readargs[@]}" val </dev/tty
+    else
+      break
+    fi
+    [[ "$silent" == "silent" ]] && echo >&2
+    conf_safe "${val:-$default}" && break
+    echo "Værdien $CONF_UNSAFE_TEXT. Prøv igen." >&2
+  done
   printf -v "$varname" '%s' "${val:-$default}"
 }
+
+# kiosk.conf is sourced by bash and read by Python as KEY="value": these characters would break it or run commands.
+conf_safe() { [[ "$1" != *[\"\$\`\\]* && "$1" != *$'\n'* ]]; }
+CONF_UNSAFE_TEXT='må ikke indeholde " $ ` \ eller linjeskift'
 
 valid_webui_port() {
   [[ "$1" =~ ^[0-9]+$ ]] && (( 10#$1 >= 1024 && 10#$1 <= 65535 ))
@@ -159,6 +170,11 @@ else
   MQTT_USER="${MQTT_USER:-}"
   MQTT_PASS="${MQTT_PASS:-}"
   STATS_INTERVAL="${STATS_INTERVAL:-10}"
+fi
+if [[ ! -f "$HOME/kiosk/kiosk.conf" ]]; then
+  for var in KIOSK_NAME KIOSK_ID KIOSK_URL MQTT_HOST MQTT_USER MQTT_PASS; do
+    conf_safe "${!var}" || { echo "$var $CONF_UNSAFE_TEXT." >&2; exit 1; }
+  done
 fi
 if [[ -f "$HOME/kiosk/kiosk.conf" ]]; then
   existing_webui_port="$(sed -n -E 's/^KIOSK_WEBUI_PORT=\"?([0-9]+)\"?$/\1/p' "$HOME/kiosk/kiosk.conf" | tail -n1)"
