@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -uo pipefail
 KIOSK_DIR="${KIOSK_DIR:-$HOME/kiosk}"
+# Started from MQTT the settings are not in the environment.
+source "$KIOSK_DIR/kiosk.conf" 2>/dev/null || true
 source "$KIOSK_DIR/screen-backend.sh"
 RESULT="$KIOSK_DIR/self_test.json"
 started="$(date +%s%3N)"; original="$(cat "$KIOSK_DIR/screen_state" 2>/dev/null || echo ON)"
