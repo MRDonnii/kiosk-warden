@@ -11,6 +11,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import socket
 import stat
 import subprocess
@@ -91,6 +92,8 @@ elif cmd == "image" and args[1] == "rm":
         fail("No such image")
     if any(c["Image"] == iid for c in st["containers"]):
         fail("image is being used by a container")
+    if args[2] == iid and len(img["RepoTags"]) > 1:
+        fail("Error: conflict: unable to delete " + iid[7:19] + " (must be forced) - image is referenced in multiple repositories")
     del st["images"][iid]
 elif cmd == "pull":
     ref = args[1]
@@ -190,6 +193,11 @@ units = json.load(open(os.path.join(FAKE, "units.json"))) if os.path.exists(os.p
 if sys.argv[1] == "show":
     u = units.get(sys.argv[2], {"LoadState": "not-found"})
     print("\n".join(f"{k}={v}" for k, v in u.items()))
+elif sys.argv[1] in ("start", "restart") and units.get(sys.argv[2], {}).get("Fail"):
+    print("Job for " + sys.argv[2] + " failed"); sys.exit(1)
+elif sys.argv[1] == "disable" and sys.argv[2] in units:
+    units[sys.argv[2]]["UnitFileState"] = "disabled"
+    json.dump(units, open(os.path.join(FAKE, "units.json"), "w"))
 '''
 
 FAKE_SYSTEMD_RUN = r'''
@@ -252,7 +260,9 @@ class Machine(unittest.TestCase):
                       "ENV": {"PATH": str(self.t / "bin"), "FAKE": str(self.fake), "LC_ALL": "C.UTF-8"}}
         self.write_paths()
         self.config({})
-        (self.t / "share" / "apps.json").write_text(CATALOG.read_text())
+        # Catalog files owned by a service user (1883 for Mosquitto) are owned by the test user here; chown needs root.
+        (self.t / "share" / "apps.json").write_text(re.sub(r'"owner": "[0-9:]+"', f'"owner": "{os.getuid()}:{os.getgid()}"',
+                                                           CATALOG.read_text()))
         self.docker_state({})
 
     def tearDown(self):
@@ -281,20 +291,21 @@ class Machine(unittest.TestCase):
         path = self.fake / "calls.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
-    def run_helper(self, *args, stdin=None):
+    def run_helper(self, *args, stdin=None, env=None):
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("SUDO_")}
         done = subprocess.run([str(self.wrapper), *args], input=json.dumps(stdin) if isinstance(stdin, dict) else stdin,
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, text=True, timeout=60, env={**clean, **(env or {})})
         lines = done.stdout.strip().splitlines()
         self.assertTrue(lines, done.stderr[-2000:])
         return json.loads(lines[-1])
 
-    def ok(self, *args, stdin=None):
-        reply = self.run_helper(*args, stdin=stdin)
+    def ok(self, *args, stdin=None, env=None):
+        reply = self.run_helper(*args, stdin=stdin, env=env)
         self.assertTrue(reply["ok"], reply)
         return reply
 
-    def refused(self, *args, stdin=None, contains=""):
-        reply = self.run_helper(*args, stdin=stdin)
+    def refused(self, *args, stdin=None, contains="", env=None):
+        reply = self.run_helper(*args, stdin=stdin, env=env)
         self.assertFalse(reply["ok"], reply)
         self.assertIn(contains, reply["error"])
         return reply
@@ -361,7 +372,7 @@ class InstallTest(Machine):
         self.assertEqual(app["env"], {"GREETING": "hej", "API_TOKEN": None})
         self.assertNotIn("s3cret-value", json.dumps(listed))
         self.assertNotIn("s3cret-value", json.dumps(self.ok("app", "get", "web")))
-        self.assertEqual(listed["version"], 2)
+        self.assertEqual(listed["version"], 4)
 
     def test_names_and_images_that_look_like_flags_are_refused(self):
         for app_id in ("-rf", "--privileged", "a", "Web", "../x", "x/y", "web_old", "x" * 40, "web;id"):
@@ -395,9 +406,9 @@ class InstallTest(Machine):
         self.refused("app", "install", stdin=self.web(folders=[{"name": "a", "path": "/x"}, {"name": "b", "path": "/x/y"}]),
                      contains="inden i hinanden")
         self.refused("app", "install", stdin=self.web(folders=[{"name": "a", "path": "/x", "host": "/etc"}]), contains="listen")
-        self.config({"host_paths": [str(self.t / "outside")]})
-        link = self.t / "outside" / "link"
+        link = self.t / "hostlink"
         link.symlink_to("/etc")
+        self.config({"host_paths": [str(self.t / "outside"), str(link)]})
         self.refused("app", "install", stdin=self.web(folders=[{"name": "a", "path": "/x", "host": str(link)}]), contains="genvej")
         self.refused("app", "install", stdin=self.web(folders=[{"name": "a", "path": "/x", "host": str(self.t / "outside") + "/../etc"}]),
                      contains="Værtsmappen")
@@ -476,6 +487,7 @@ class CatalogTest(Machine):
         self.assertIn("allow_anonymous false", mosq["mosquitto.conf"]["content"])
         self.assertIn("password_file /mosquitto/config/passwd", mosq["mosquitto.conf"]["content"])
         self.assertEqual((mosq["passwd"]["content"], mosq["passwd"]["mode"]), ("", 0o600))
+        self.assertEqual(mosq["passwd"]["owner"], "1883:1883")  # Mosquitto runs as 1883 and must read it
         self.assertIn("mosquitto_passwd", catalog["mosquitto"]["note"])
         self.assertEqual(catalog["homeassistant"]["network"], "host")
         self.assertIn("GENERATE", catalog["zigbee2mqtt"]["files"][0]["content"])
@@ -501,7 +513,7 @@ class CatalogTest(Machine):
         self.refused("app", "install", stdin={"catalog": "zigbee2mqtt"}, contains="skal udfyldes")
 
     def test_catalog_host_mounts_only_from_the_fixed_list(self):
-        catalog = json.loads(CATALOG.read_text())
+        catalog = json.loads(pathlib.Path(self.patch["CATALOG"]).read_text())
         catalog["apps"][0]["host_mounts"] = [{"host": "/"}, {"host": "/var/run/docker.sock"}, {"host": "/run/dbus", "path": "/etc"}]
         pathlib.Path(self.patch["CATALOG"]).write_text(json.dumps(catalog))
         self.install({"catalog": catalog["apps"][0]["id"], "ports": [{"host": self.free_port(), "container": 1883}]})
@@ -836,6 +848,309 @@ class OtherTest(Machine):
         listed = self.ok("list")
         self.assertEqual(listed["docker"], {"installed": False, "ok": False, "items": []})
         self.refused("app", "install", stdin=self.web(), contains="ikke installeret")
+
+
+class StandbyTest(Machine):
+    """Standby apps and services: one order, a clear "main server is down" before any start, never by themselves."""
+
+    def standby_setup(self, down_file=False, **units):
+        conf = {"standby_services": [{"unit": "vm.service", "name": "VM", "order": 15},
+                                     {"unit": "late.service", "order": 30}, {"unit": "--bad", "order": 1}, "junk"]}
+        if down_file:
+            conf["main_down_file"] = str(self.t / "down.json")
+        self.config(conf)
+        (self.fake / "units.json").write_text(json.dumps({u: {"LoadState": "loaded", "ActiveState": "inactive",
+                                                              "UnitFileState": "disabled", **units.get(u.split(".")[0], {})}
+                                                          for u in ("vm.service", "late.service")}))
+        for app_id, order in (("b-app", 20), ("a-app", 10)):
+            self.install(self.web(id=app_id, mode="standby", order=order, ports=[], folders=[]))
+
+    def down(self, data, age=0):
+        path = self.t / "down.json"
+        path.write_text(data if isinstance(data, str) else json.dumps(data))
+        os.utime(path, (time.time() - age, time.time() - age))
+
+    def unit_calls(self):
+        return [c[1:] for c in self.calls() if c[0] == "systemctl" and c[1] != "show"]
+
+    def starts(self):
+        """Every way the web page can start a standby app or service."""
+        return [("app", "start", "a-app"), ("app", "restart", "a-app"), ("docker", "start", "a-app"),
+                ("service", "start", "vm.service"), ("service", "restart", "vm.service"), ("apps", "standby", "start")]
+
+    def test_services_and_apps_share_one_order(self):
+        self.standby_setup(late={"Fail": True})
+        reply = self.ok("apps", "standby", "start")
+        self.assertEqual(reply["done"], ["a-app", "vm.service", "b-app"])
+        self.assertEqual([f["id"] for f in reply["failed"]], ["late.service"])
+        self.assertIn("failed", reply["failed"][0]["error"])
+        self.assertTrue(self.container("b-app")["State"]["Running"])
+        self.assertEqual(self.ok("apps", "standby", "stop")["done"], ["late.service", "b-app", "vm.service", "a-app"])
+        self.assertEqual(self.unit_calls(), [["start", "vm.service"], ["start", "late.service"],
+                                             ["stop", "late.service"], ["stop", "vm.service"]])
+        listed = self.ok("list")
+        self.assertEqual([(u["unit"], u["name"], u["order"]) for u in listed["standby_services"]],
+                         [("vm.service", "VM", 15), ("late.service", "late.service", 30)])
+        self.assertIsNone(listed["main_down"])
+        self.ok("service", "start", "vm.service")
+        self.ok("service", "stop", "vm.service")
+        self.refused("service", "start", "other.service", contains="Ukendt")
+        self.assertEqual(self.ok("log", "service", "vm.service")["log"], "")
+
+    def test_start_needs_a_fresh_clear_down(self):
+        self.standby_setup(down_file=True)
+        self.install(self.web(id="plain", ports=[], folders=[]))
+        self.ok("app", "stop", "plain")
+        unclear = {"missing": None, "not json": "{oops", "not a bool": {"down": "yes"}, "no field": {"state": "down"},
+                   "too old": ({"down": True}, 301), "from the future": ({"down": True}, -400)}
+        for case, data in unclear.items():
+            with self.subTest(case=case):
+                (self.t / "down.json").unlink(missing_ok=True)
+                if data is not None:
+                    self.down(*(data if isinstance(data, tuple) else (data,)))
+                for args in self.starts():
+                    self.refused(*args, contains="ikke sikkert")
+                self.assertIsNone(self.ok("list")["main_down"])
+        self.down({"down": False})
+        for args in self.starts():
+            self.refused(*args, contains="kører")
+        self.assertIs(self.ok("list")["main_down"], False)
+        self.assertEqual(self.unit_calls(), [])
+        self.assertFalse(any(self.container(a)["State"]["Running"] for a in ("a-app", "b-app")))
+        # Stopping and apps that are not standby never need it.
+        self.ok("app", "start", "plain")
+        self.ok("service", "stop", "vm.service")
+        self.ok("apps", "standby", "stop")
+        # A symlink to a good file, or a fifo, is not trusted.
+        good = self.t / "outside" / "down.json"
+        good.write_text(json.dumps({"down": True}))
+        (self.t / "down.json").unlink()
+        (self.t / "down.json").symlink_to(good)
+        self.refused("app", "start", "a-app", contains="ikke sikkert")
+        (self.t / "down.json").unlink()
+        os.mkfifo(self.t / "down.json")
+        self.refused("app", "start", "a-app", contains="ikke sikkert")
+        (self.t / "down.json").unlink()
+        self.down({"down": True}, age=200)
+        self.assertIs(self.ok("list")["main_down"], True)
+        self.ok("service", "start", "vm.service")
+        self.ok("app", "start", "a-app")
+        self.assertEqual(self.ok("apps", "standby", "start")["done"], ["a-app", "vm.service", "b-app", "late.service"])
+
+    def test_uanset_only_for_root_itself(self):
+        self.standby_setup(down_file=True)
+        for env in ({"SUDO_USER": "kiosk", "SUDO_UID": "1000"}, {"SUDO_UID": "1000"}, {"SUDO_USER": "kiosk"}):
+            self.refused("apps", "standby", "start", "--uanset", env=env, contains="root direkte")
+        self.refused("apps", "standby", "start", contains="ikke sikkert")
+        for args in (("app", "start", "a-app", "--uanset"), ("apps", "standby", "stop", "--uanset"),
+                     ("apps", "standby", "--uanset", "start"), ("service", "start", "vm.service", "--uanset")):
+            self.refused(*args, contains="Ukendt")
+        self.assertEqual(self.unit_calls(), [])
+        self.assertEqual(self.ok("apps", "standby", "start", "--uanset")["done"], ["a-app", "vm.service", "b-app", "late.service"])
+
+    def test_standby_never_starts_by_itself_after_a_reboot(self):
+        self.standby_setup(vm={"UnitFileState": "enabled"}, late={"UnitFileState": "enabled-runtime"})
+        self.assertEqual([u["enabled"] for u in self.ok("list")["standby_services"]], [True, True])
+        self.ok("recover")
+        self.assertEqual(self.unit_calls(), [["disable", "vm.service"], ["disable", "late.service"]])
+        self.assertEqual([u["enabled"] for u in self.ok("list")["standby_services"]], [False, False])
+        for app_id in ("a-app", "b-app"):
+            args = self.container(app_id)["Args"]
+            self.assertEqual(args[args.index("--restart") + 1], "no")
+            self.assertFalse(self.container(app_id)["State"]["Running"])
+
+
+class ReviewTest(Machine):
+    """One test per finding from the review on 26/12."""
+
+    def standby_app(self, app_id="sb"):
+        self.install(self.web(id=app_id, mode="standby", ports=[], folders=[]))
+
+    def test_main_down_file_others_can_change_is_not_trusted(self):
+        down = self.t / "down.json"
+        down.write_text(json.dumps({"down": True}))
+        self.config({"main_down_file": str(down)})
+        self.standby_app()
+        down.chmod(0o666)
+        self.refused("app", "start", "sb", contains="ikke sikkert")
+        self.assertIsNone(self.ok("list")["main_down"])
+        down.chmod(0o644)
+        self.ok("app", "start", "sb")
+
+    def test_host_folders_exactly_as_listed_and_checked_before_every_start(self):
+        share = self.t / "outside" / "share"
+        (share / "sub").mkdir(parents=True)
+        self.config({"host_paths": [{"path": str(share), "rw": True}]})
+        nested = [{"name": "a", "path": "/a", "host": str(share)}, {"name": "b", "path": "/b", "host": str(share / "sub")}]
+        self.refused("app", "install", stdin=self.web(id="nas", ports=[], folders=nested), contains="inden i den")
+        self.config({"host_paths": [{"path": str(share), "rw": True}, str(share / "sub")]})
+        self.refused("app", "install", stdin=self.web(id="nas", ports=[], folders=nested[:1]), contains="overlapper")
+        self.config({"host_paths": [{"path": str(share), "rw": True}]})
+        (self.t / "outside").chmod(0o777)
+        self.refused("app", "install", stdin=self.web(id="nas", ports=[], folders=nested[:1]), contains="andre end root")
+        (self.t / "outside").chmod(0o755)
+        self.install(self.web(id="nas", ports=[], folders=nested[:1]))
+        # Swapped for a symlink to / later (by anyone): no start, restart or boot may mount it.
+        share.rename(self.t / "outside" / "real")
+        share.symlink_to("/")
+        self.refused("app", "restart", "nas", contains="genvej")
+        self.refused("docker", "restart", "nas", contains="genvej")
+        self.ok("recover")
+        self.assertFalse(self.container("nas")["State"]["Running"])
+        self.refused("app", "start", "nas", contains="genvej")
+
+    def test_containers_cannot_make_device_files_or_file_capabilities(self):
+        self.install(self.web())
+        self.install({"catalog": "homeassistant"})
+        for app_id in ("web", "homeassistant"):
+            args = self.container(app_id)["Args"]
+            dropped = [args[i + 1] for i, a in enumerate(args) if a == "--cap-drop"]
+            self.assertTrue({"MKNOD", "SETFCAP"} <= set(dropped), (app_id, dropped))
+
+    def test_boot_recovery_never_starts_a_standby_app(self):
+        self.standby_app()
+        self.ok("app", "start", "sb")
+        state = self.state()
+        for c in state["containers"]:
+            if c["Name"] == "/sb":
+                c["State"].update(Status="exited", Running=False)
+        self.docker_state(state)
+        jid = "20261226-101010-abcdef"
+        (pathlib.Path(self.patch["STATE"]) / "jobs" / f"{jid}.json").write_text(json.dumps(
+            {"id": jid, "app": "sb", "what": "backup", "state": "running", "t": time.time(), "was_running": True, "phase": None}))
+        self.ok("recover")
+        self.assertFalse(self.container("sb")["State"]["Running"])
+        self.assertIn("stoppet", self.job({"job": jid})["error"])
+
+    def test_locked_images_cannot_be_used_under_another_name(self):
+        self.config({"locked_containers": ["vault"]})
+        self.foreign("aihub-reserve", "aihub-reserve:latest")
+        self.foreign("vault", "vault:1")
+        for image in ("index.docker.io/library/aihub-reserve:latest", "index.docker.io/aihub-reserve:1",
+                      "registry-1.docker.io/library/aihub-reserve:2", "INDEX.DOCKER.IO/aihub-reserve:1"):
+            self.refused("app", "install", stdin=self.web(image=image), contains="")
+        self.docker_state(registry={"evil/x:1": "sha256:aihub-reserve", "alias/v:1": "sha256:vault"})
+        for image in ("evil/x:1", "alias/v:1"):
+            job = self.install(self.web(image=image), ok=False)
+            self.assertIn("låst", job["error"])
+            self.assertIsNone(self.container("web"))
+
+    def test_reserve_unit_cannot_be_started_or_restarted(self):
+        self.config({"services": [{"unit": "aihub-reserve.service", "name": "Reserven", "stop": False}]})
+        (self.fake / "units.json").write_text(json.dumps({"aihub-reserve.service": {"LoadState": "loaded"}}))
+        for verb in ("start", "restart", "stop"):
+            self.refused("service", verb, "aihub-reserve.service", contains="låst")
+        self.assertEqual([c for c in self.calls() if c[0] == "systemctl" and c[1] != "show"], [])
+        self.assertNotIn("aihub-reserve.service", (ROOT / "scripts" / "setup-machine.sh").read_text())
+
+    def test_create_lock_not_taken_in_time_fails_and_leaves_nothing(self):
+        import fcntl
+        self.patch["CREATE_WAIT"] = 0.3
+        self.write_paths()
+        locks = pathlib.Path(self.patch["STATE"]) / "locks"
+        locks.mkdir(parents=True, mode=0o700, exist_ok=True)
+        with open(locks / "_create.lock", "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            job = self.install(self.web(), ok=False)
+        self.assertIn("i gang", job["error"])
+        self.assertIsNone(self.container("web"))
+        self.assertFalse((self.data / "web").exists())
+
+    def test_catalog_file_gets_its_owner(self):
+        from unittest import mock
+        m = load_module()
+        m.CATALOG, m.ROOT_UID, m.DATA = str(CATALOG), os.stat(CATALOG).st_uid, str(self.data)
+        entry = m.load_catalog()["mosquitto"]
+        spec = {"id": "mosquitto", "user": "", "folders": [{"name": f["name"], "path": f["path"]} for f in entry["folders"]]}
+        with mock.patch.object(m.os, "fchown") as chown:
+            m.ensure_dirs(spec, entry)
+        self.assertEqual([c.args[1:] for c in chown.call_args_list], [(1883, 1883)])
+        self.assertEqual(stat.S_IMODE(os.stat(self.data / "mosquitto" / "config" / "passwd").st_mode), 0o600)
+
+    def test_restore_keeps_folder_modes(self):
+        self.install(self.web())
+        html = self.data / "web" / "html"
+        (html / "css").mkdir(mode=0o755)
+        (html / "css").chmod(0o755)
+        (html / "index.html").write_text("old")
+        self.assertEqual(self.job(self.ok("app", "backup", "web"))["state"], "ok")
+        (html / "index.html").write_text("new")
+        name = self.ok("app", "backups", "web")["backups"][0]["file"]
+        self.assertEqual(self.job(self.ok("app", "restore", "web", name))["state"], "ok")
+        self.assertEqual((html / "index.html").read_text(), "old")
+        for folder in (html, html / "css"):
+            self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o755, folder)
+
+    def test_images_that_were_here_before_are_not_cleaned(self):
+        self.docker_state(images={"sha256:alp": {"RepoTags": ["alpine:latest"]}}, registry={"alpine:latest": "sha256:alp"})
+        self.install(self.web(image="alpine:latest"))
+        self.ok("app", "remove", "web")
+        self.assertEqual(self.ok("images", "clean")["removed"], [])
+        self.assertIn("sha256:alp", self.state()["images"])
+
+    def test_data_of_a_removed_app_can_be_put_back(self):
+        self.install(self.web())
+        (self.data / "web" / "html" / "file.txt").write_text("mine")
+        removed = self.ok("app", "remove", "web")["removed"]
+        self.refused("data", "restore", removed, "web", contains="Installér")
+        self.install(self.web())
+        self.refused("data", "restore", removed, "web", contains="Stop appen")
+        self.ok("app", "stop", "web")
+        self.refused("data", "restore", "web-20000101-000000", "web", contains="Ukendt")
+        reply = self.ok("data", "restore", removed, "web")
+        self.assertEqual((self.data / "web" / "html" / "file.txt").read_text(), "mine")
+        self.assertEqual([r["name"] for r in self.ok("list")["removed"]], [reply["moved"]])
+        # A folder that became a symlink is never put back.
+        self.ok("app", "remove", "web")
+        removed = self.ok("list")["removed"][0]["name"]
+        self.install(self.web())
+        self.ok("app", "stop", "web")
+        trick = self.data / ".removed" / removed
+        shutil.rmtree(trick / "html")
+        (trick / "html").symlink_to(self.t / "outside")
+        self.refused("data", "restore", removed, "web", contains="genvej")
+        self.assertTrue((self.data / "web" / "html").is_dir() and not (self.data / "web" / "html").is_symlink())
+
+    def test_install_that_crashes_right_away_fails(self):
+        self.docker_state(registry={"crashy:1": "sha256:crashy"}, crash=["sha256:crashy"])
+        job = self.install(self.web(image="crashy:1"), ok=False)
+        self.assertIn("stoppede igen", job["error"])
+        self.assertTrue(self.ok("app", "get", "web")["app"])  # kept, so its log can be read
+        self.assertIsNotNone(self.container("web"))
+
+    def test_failed_install_leaves_no_empty_folder(self):
+        self.config({"min_free_gb": 10 ** 9})
+        job = self.install(self.web(), ok=False)
+        self.assertIn("ledig", job["error"])
+        self.assertFalse((self.data / "web").exists())
+
+    def test_backups_of_removed_apps_can_be_seen_and_deleted(self):
+        self.install(self.web())
+        self.assertEqual(self.job(self.ok("app", "backup", "web"))["state"], "ok")
+        self.refused("data", "delete", "web-backup", contains="Ukendt")  # the app still exists
+        removed = self.ok("app", "remove", "web")["removed"]
+        rows = {r["name"]: r for r in self.ok("list")["removed"]}
+        self.assertEqual(set(rows), {removed, "web-backup"})
+        self.assertEqual((rows["web-backup"]["kind"], rows["web-backup"]["backups"]), ("backup", 1))
+        for bad in ("-backup", "../web-backup", "web"):
+            self.refused("data", "delete", bad, contains="Ukendt")
+        self.ok("data", "delete", "web-backup")
+        self.assertFalse((self.data / ".backup" / "web").exists())
+        self.assertEqual([r["name"] for r in self.ok("list")["removed"]], [removed])
+
+    def test_images_clean_reports_an_image_with_another_name(self):
+        self.docker_state(images={"sha256:ng": {"RepoTags": ["nginx:alpine", "localhost:5000/t:1"]},
+                                  "sha256:o1": {"RepoTags": []}, "sha256:o2": {"RepoTags": ["oldapp:1"]}})
+        state = pathlib.Path(self.patch["STATE"])
+        state.mkdir(mode=0o700, exist_ok=True)
+        (state / "images.json").write_text(json.dumps({"images": {"sha256:ng": "nginx:alpine", "sha256:o1": "oldapp:1",
+                                                                  "sha256:o2": "oldapp:1"}}))
+        reply = self.ok("images", "clean")
+        self.assertEqual(reply["removed"], ["oldapp:1"])
+        self.assertEqual([f["image"] for f in reply["failed"]], ["nginx:alpine"])
+        self.assertIn("multiple repositories", reply["failed"][0]["error"])
+        self.assertEqual(set(self.state()["images"]), {"sha256:ng"})
+        self.assertEqual(json.loads((state / "images.json").read_text())["images"], {"sha256:ng": "nginx:alpine"})
 
 
 if __name__ == "__main__":

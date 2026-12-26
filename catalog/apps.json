@@ -44,7 +44,8 @@
           "folder": "config",
           "name": "passwd",
           "content": "",
-          "mode": 384
+          "mode": 384,
+          "owner": "1883:1883"
         }
       ],
       "env": {},

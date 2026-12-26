@@ -110,17 +110,20 @@ class ActionTest(FakeMachine):
         self.action(do="service", verb="restart", name="docker.service")
         self.action(do="standby", verb="overtag")
         self.action(do="data", verb="delete", name="grafana-20261201-1200")
+        self.action(do="data", verb="restore", name="grafana-20261201-1200", app="grafana")
         self.action(do="images", verb="clean")
         self.assertEqual([c["args"] for c in self.calls()], [
             ["app", "edit", "zigbee2mqtt"], ["app", "restore", "mosquitto", "20261225-0300.tar.gz"], ["docker", "restart", "whoami"],
-            ["service", "restart", "docker.service"], ["standby", "overtag"], ["data", "delete", "grafana-20261201-1200"], ["images", "clean"]])
+            ["service", "restart", "docker.service"], ["standby", "overtag"], ["data", "delete", "grafana-20261201-1200"],
+            ["data", "restore", "grafana-20261201-1200", "grafana"], ["images", "clean"]])
         self.assertEqual(self.calls()[0]["stdin"], {"id": "zigbee2mqtt", "env": {"PW": None}})
 
     def test_bad_input_never_reaches_the_helper(self):
         bad = [dict(do="docker", verb="rm", name="whoami"), dict(do="docker", verb="stop", name="--privileged"),
                dict(do="app", verb="install"), dict(do="app", verb="install", spec=[1]), dict(do="app", verb="start", name="Bad_Id"),
                dict(do="app", verb="restore", name="mosquitto", file="../../etc/shadow"), dict(do="app", verb="exec", name="mosquitto"),
-               dict(do="service", verb="stop", name="sshd"), dict(do="standby", verb="kill"), dict(do="shell", verb="run")]
+               dict(do="service", verb="stop", name="sshd"), dict(do="standby", verb="kill"), dict(do="shell", verb="run"),
+               dict(do="data", verb="restore", name="grafana-20261201-1200"), dict(do="data", verb="restore", name="x", app="--x")]
         for body in bad:
             reply, status = self.action(**body)
             self.assertFalse(reply["ok"], body)
