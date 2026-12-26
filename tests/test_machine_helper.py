@@ -1,0 +1,842 @@
+"""The root helper behind the page "Server", run against a fake docker, systemctl and systemd-run in a temporary folder.
+
+Every test tries one way to get out of the box the web page is in: names that look like flags, "..", symlinks in data
+folders, NUL and line breaks in env, locked containers, a foreign container with the app's name, images on keep_images,
+two jobs at once and a power cut in the middle of an update.
+"""
+import gzip
+import importlib.util
+import io
+import json
+import os
+import pathlib
+import re
+import socket
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+SRC = ROOT / "scripts" / "machine-root.py"
+CATALOG = ROOT / "catalog" / "apps.json"
+SECRET_WORDS = re.compile(r"PASS|TOKEN|SECRET|KEY", re.I)
+
+FAKE_DOCKER = r'''
+import fcntl, hashlib, json, os, sys, time
+FAKE = os.environ["FAKE"]
+args = sys.argv[1:]
+with open(os.path.join(FAKE, "calls.jsonl"), "a") as fh:
+    fh.write(json.dumps(["docker"] + args) + "\n")
+lock = open(os.path.join(FAKE, "docker.lock"), "w")
+fcntl.flock(lock, fcntl.LOCK_EX)
+path = os.path.join(FAKE, "docker.json")
+st = json.load(open(path)) if os.path.exists(path) else {}
+for key, empty in (("containers", []), ("images", {}), ("networks", []), ("registry", {}), ("crash", [])):
+    st.setdefault(key, empty)
+
+def save():
+    json.dump(st, open(path + ".tmp", "w")); os.replace(path + ".tmp", path)
+
+def fail(msg, code=1):
+    save(); print(msg, file=sys.stderr); sys.exit(code)
+
+def find(ref):
+    for c in st["containers"]:
+        if c["Id"] == ref or c["Name"] == "/" + ref:
+            return c
+    return None
+
+def kill(verb, name):
+    if st.get("kill_on") == f"{verb}:{name}":
+        st.pop("kill_on"); save()
+        os.kill(os.getppid(), 9); sys.exit(137)
+
+def image(ref):
+    for iid, img in st["images"].items():
+        if ref == iid or ref in img["RepoTags"]:
+            return iid, img
+    return None, None
+
+def busy_port(c):
+    mine = {p for p in c["Ports"]}
+    for o in st["containers"]:
+        if o is not c and o["State"]["Running"] and mine & set(o["Ports"]):
+            return True
+    return False
+
+cmd = args[0] if args else ""
+if cmd == "ps":
+    print("\n".join(c["Id"] for c in st["containers"]))
+elif cmd == "inspect":
+    ids = [a for a in args[1:] if not a.startswith("--") and a != "container"]
+    found = [find(i) for i in ids]
+    print(json.dumps([f for f in found if f]))
+    if not all(found):
+        fail("Error: No such object")
+elif cmd == "info":
+    print(FAKE)
+elif cmd == "image" and args[1] == "inspect":
+    iid, img = image(args[2])
+    if not iid:
+        fail("Error: No such image")
+    print(json.dumps([{"Id": iid, "RepoTags": img["RepoTags"], "Size": 1000}]))
+elif cmd == "image" and args[1] == "rm":
+    iid, img = image(args[2])
+    if not iid:
+        fail("No such image")
+    if any(c["Image"] == iid for c in st["containers"]):
+        fail("image is being used by a container")
+    del st["images"][iid]
+elif cmd == "pull":
+    ref = args[1]
+    if ref in st.get("pull_fail", []):
+        fail("Error response from daemon: pull failed")
+    save(); lock.close()
+    time.sleep(st.get("pull_delay", 0))
+    lock = open(os.path.join(FAKE, "docker.lock"), "w"); fcntl.flock(lock, fcntl.LOCK_EX)
+    st = json.load(open(path))
+    iid = st["registry"].get(ref) or "sha256:" + hashlib.sha256(ref.encode()).hexdigest()
+    for img in st["images"].values():
+        if ref in img["RepoTags"]:
+            img["RepoTags"].remove(ref)
+    st["images"].setdefault(iid, {"RepoTags": []})["RepoTags"].append(ref)
+    print("pulled " + ref)
+elif cmd == "create":
+    opts = {"--name", "--label", "--security-opt", "--log-driver", "--log-opt", "--restart", "--network", "--cap-drop",
+            "--publish", "--mount", "--device", "--memory", "--user", "--env-file"}
+    got, rest, i = [], [], 1
+    while i < len(args):
+        if args[i] in opts:
+            got.append((args[i], args[i + 1])); i += 2
+        elif args[i].startswith("-"):
+            fail("unknown flag: " + args[i], 125)
+        else:
+            rest.append(args[i]); i += 1
+    if len(rest) != 1:
+        fail("expected one image", 125)
+    name = dict(got)["--name"]
+    kill("create", name)
+    if find(name):
+        fail("Conflict. The container name is already in use")
+    iid, img = image(rest[0])
+    if not iid:
+        fail("No such image: " + rest[0])
+    envfile = dict(got)["--env-file"]
+    env = open(envfile).read().splitlines()
+    labels = dict(v.split("=", 1) for k, v in got if k == "--label")
+    ports = [f"{v.split(':')[0]}/{v.rsplit('/', 1)[1]}" for k, v in got if k == "--publish"]
+    c = {"Id": hashlib.sha256((name + str(time.time()) + str(len(st["containers"]))).encode()).hexdigest(),
+         "Name": "/" + name, "Image": iid, "Config": {"Image": rest[0], "Labels": labels, "Env": env},
+         "State": {"Status": "created", "Running": False, "StartedAt": ""}, "RestartCount": 0, "Ports": ports,
+         "HostConfig": {"PortBindings": {p.split("/")[0] + "/" + p.split("/")[1]: [{"HostPort": p.split("/")[0]}] for p in ports}},
+         "Args": args, "EnvFileMode": oct(os.stat(envfile).st_mode & 0o777)}
+    st["containers"].append(c)
+    print(c["Id"])
+elif cmd in ("start", "restart"):
+    c = find(args[1])
+    if not c:
+        fail("No such container")
+    kill("start", c["Name"][1:])
+    if busy_port(c):
+        fail("port is already allocated")
+    crashed = c["Image"] in st["crash"]
+    c["State"] = {"Status": "exited" if crashed else "running", "Running": not crashed, "StartedAt": "now"}
+elif cmd == "stop":
+    c = find(args[1])
+    if not c:
+        fail("No such container")
+    c["State"] = {"Status": "exited", "Running": False, "StartedAt": ""}
+elif cmd == "rm":
+    c = find(args[-1])
+    if not c:
+        fail("No such container")
+    kill("rm", c["Name"][1:])
+    if c["State"]["Running"] and "-f" not in args:
+        fail("container is running")
+    st["containers"].remove(c)
+elif cmd == "rename":
+    c = find(args[1])
+    if not c or find(args[2]):
+        fail("rename failed")
+    kill("rename", args[2])
+    c["Name"] = "/" + args[2]
+elif cmd == "logs":
+    print("log of " + args[-1])
+elif cmd == "stats":
+    for c in st["containers"]:
+        if c["State"]["Running"]:
+            print(json.dumps({"Name": c["Name"][1:], "CPUPerc": "1.0%", "MemUsage": "10MiB / 1GiB"}))
+elif cmd == "network" and args[1] == "inspect":
+    if args[2] not in st["networks"]:
+        fail("network not found")
+elif cmd == "network" and args[1] == "create":
+    st["networks"].append(args[-1])
+else:
+    fail("fake docker: unsupported " + " ".join(args), 2)
+save()
+'''
+
+FAKE_SYSTEMCTL = r'''
+import json, os, sys
+FAKE = os.environ["FAKE"]
+with open(os.path.join(FAKE, "calls.jsonl"), "a") as fh:
+    fh.write(json.dumps(["systemctl"] + sys.argv[1:]) + "\n")
+units = json.load(open(os.path.join(FAKE, "units.json"))) if os.path.exists(os.path.join(FAKE, "units.json")) else {}
+if sys.argv[1] == "show":
+    u = units.get(sys.argv[2], {"LoadState": "not-found"})
+    print("\n".join(f"{k}={v}" for k, v in u.items()))
+'''
+
+FAKE_SYSTEMD_RUN = r'''
+import json, os, subprocess, sys
+FAKE = os.environ["FAKE"]
+with open(os.path.join(FAKE, "calls.jsonl"), "a") as fh:
+    fh.write(json.dumps(["systemd-run"] + sys.argv[1:]) + "\n")
+rest = sys.argv[1:]
+while rest and rest[0].startswith("-"):
+    rest = rest[1:]
+delay = os.path.join(FAKE, "systemd-run-delay")
+if os.path.exists(delay):
+    import time
+    time.sleep(float(open(delay).read()))
+subprocess.run(rest, stdout=subprocess.DEVNULL)
+'''
+
+WRAPPER = r'''
+import importlib.util, json, os, sys
+cfg = json.load(open(os.environ.get("KW_PATHS") or sys.argv.pop(1)))
+spec = importlib.util.spec_from_file_location("machine_root", cfg["src"])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+for key, value in cfg["patch"].items():
+    setattr(m, key, value)
+m.os.geteuid = lambda: 0
+sys.exit(m.main())
+'''
+
+
+def load_module():
+    spec = importlib.util.spec_from_file_location("machine_root_test", SRC)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class Machine(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.t = pathlib.Path(os.path.realpath(self._tmp.name))
+        for sub in ("etc", "share", "srv", "state", "bin", "fake", "dev/serial/by-id", "outside"):
+            (self.t / sub).mkdir(parents=True)
+        os.chmod(self.t / "srv", 0o700)
+        os.chmod(self.t / "state", 0o700)
+        self.fake = self.t / "fake"
+        for name, body in (("docker", FAKE_DOCKER), ("systemctl", FAKE_SYSTEMCTL), ("systemd-run", FAKE_SYSTEMD_RUN)):
+            path = self.t / "bin" / name
+            path.write_text(f"#!{sys.executable}\n{body}")
+            path.chmod(0o755)
+        self.paths = self.t / "paths.json"
+        self.wrapper = self.t / "helper"
+        self.wrapper.write_text(f"#!{sys.executable}\n" + WRAPPER.replace('os.environ.get("KW_PATHS") or sys.argv.pop(1)', repr(str(self.paths))))
+        self.wrapper.chmod(0o755)
+        self.data = self.t / "srv" / "kiosk-apps"
+        self.patch = {"CONFIG": str(self.t / "etc" / "machine.json"), "APPS": str(self.t / "etc" / "apps"),
+                      "CATALOG": str(self.t / "share" / "apps.json"), "DATA": str(self.data), "STATE": str(self.t / "state" / "kw"),
+                      "STANDBY": str(self.t / "etc" / "none.json"), "DEV_ROOT": str(self.t), "ROOT_UID": os.getuid(),
+                      "VERIFY_SECONDS": 0.2, "QUEUE_TIMEOUT": 60, "HELPER": str(self.wrapper),
+                      "ENV": {"PATH": str(self.t / "bin"), "FAKE": str(self.fake), "LC_ALL": "C.UTF-8"}}
+        self.write_paths()
+        self.config({})
+        (self.t / "share" / "apps.json").write_text(CATALOG.read_text())
+        self.docker_state({})
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    # -- helpers
+    def write_paths(self):
+        self.paths.write_text(json.dumps({"src": str(SRC), "patch": self.patch}))
+
+    def config(self, data, mode=0o644):
+        path = pathlib.Path(self.patch["CONFIG"])
+        path.write_text(json.dumps({"min_free_gb": 0, **data}))
+        path.chmod(mode)
+
+    def docker_state(self, data=None, **changes):
+        path = self.fake / "docker.json"
+        state = data if data is not None else json.loads(path.read_text())
+        state.update(changes)
+        path.write_text(json.dumps(state))
+        return state
+
+    def state(self):
+        return json.loads((self.fake / "docker.json").read_text())
+
+    def calls(self):
+        path = self.fake / "calls.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def run_helper(self, *args, stdin=None):
+        done = subprocess.run([str(self.wrapper), *args], input=json.dumps(stdin) if isinstance(stdin, dict) else stdin,
+                              capture_output=True, text=True, timeout=60)
+        lines = done.stdout.strip().splitlines()
+        self.assertTrue(lines, done.stderr[-2000:])
+        return json.loads(lines[-1])
+
+    def ok(self, *args, stdin=None):
+        reply = self.run_helper(*args, stdin=stdin)
+        self.assertTrue(reply["ok"], reply)
+        return reply
+
+    def refused(self, *args, stdin=None, contains=""):
+        reply = self.run_helper(*args, stdin=stdin)
+        self.assertFalse(reply["ok"], reply)
+        self.assertIn(contains, reply["error"])
+        return reply
+
+    def job(self, reply):
+        return json.loads((pathlib.Path(self.patch["STATE"]) / "jobs" / f"{reply['job']}.json").read_text())
+
+    def container(self, name):
+        return next((c for c in self.state()["containers"] if c["Name"] == "/" + name), None)
+
+    def foreign(self, name, image="other:1", running=True):
+        state = self.state()
+        state.setdefault("containers", [])
+        state.setdefault("images", {}).setdefault("sha256:" + name, {"RepoTags": [image]})
+        state["containers"].append({"Id": "f" * 60 + name[:4].ljust(4, "x"), "Name": "/" + name, "Image": "sha256:" + name,
+                                    "Config": {"Image": image, "Labels": {}}, "RestartCount": 0, "Ports": [],
+                                    "State": {"Status": "running" if running else "exited", "Running": running}})
+        self.docker_state(state)
+
+    def install(self, spec, ok=True):
+        reply = self.ok("app", "install", stdin=spec)
+        job = self.job(reply)
+        self.assertEqual(job["state"], "ok" if ok else "failed", job)
+        return job
+
+    def free_port(self):
+        with socket.socket() as sock:
+            sock.bind(("0.0.0.0", 0))
+            return sock.getsockname()[1]
+
+    def web(self, **extra):
+        return {"id": "web", "name": "Web", "image": "nginx:1.27", "mode": "always", "network": "bridge",
+                "ports": [{"host": self.free_port(), "container": 80, "proto": "tcp"}],
+                "folders": [{"name": "html", "path": "/usr/share/nginx/html", "ro": False}],
+                "env": {"GREETING": "hej", "API_TOKEN": "s3cret-value"}, "memory_mb": 128, **extra}
+
+
+class InstallTest(Machine):
+    def test_custom_app_gets_a_narrow_container(self):
+        self.install(self.web())
+        c = self.container("web")
+        args = c["Args"]
+        self.assertIn("no-new-privileges=true", args)
+        self.assertEqual(args[args.index("--cap-drop") + 1], "NET_RAW")
+        self.assertIn("kiosk-warden.app=web", args)
+        self.assertIn("max-size=10m", args)
+        self.assertIn("unless-stopped", args)
+        self.assertEqual(args[args.index("--network") + 1], "kiosk-apps")
+        mount = args[args.index("--mount") + 1]
+        self.assertEqual(mount, f"type=bind,source={self.data}/web/html,target=/usr/share/nginx/html")
+        joined = " ".join(args)
+        for bad in ("--privileged", "--cap-add", "--pid", "docker.sock", "s3cret-value", "hej"):
+            self.assertNotIn(bad, joined)
+        self.assertIn("API_TOKEN=s3cret-value", c["Config"]["Env"])
+        self.assertEqual(c["EnvFileMode"], "0o600")
+        self.assertEqual(os.listdir(pathlib.Path(self.patch["STATE"]) / "tmp"), [])
+        self.assertTrue(c["State"]["Running"])
+        spec_file = pathlib.Path(self.patch["APPS"]) / "web.json"
+        self.assertEqual(stat.S_IMODE(spec_file.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE((self.data / "web").stat().st_mode), 0o700)
+        listed = self.ok("list")
+        app = listed["apps"][0]
+        self.assertEqual((app["id"], app["state"], app["running"]), ("web", "running", True))
+        self.assertEqual(app["env"], {"GREETING": "hej", "API_TOKEN": None})
+        self.assertNotIn("s3cret-value", json.dumps(listed))
+        self.assertNotIn("s3cret-value", json.dumps(self.ok("app", "get", "web")))
+        self.assertEqual(listed["version"], 2)
+
+    def test_names_and_images_that_look_like_flags_are_refused(self):
+        for app_id in ("-rf", "--privileged", "a", "Web", "../x", "x/y", "web_old", "x" * 40, "web;id"):
+            self.refused("app", "install", stdin=self.web(id=app_id), contains="Navnet")
+        for image in ("-v", "--privileged", "nginx", "nginx:1 --privileged", "nginx:1;id", "NGINX:1", "../x:1", "nginx:-1", ""):
+            self.refused("app", "install", stdin=self.web(image=image), contains="Billedet")
+        for args in (("docker", "start", "--help"), ("docker", "stop", "-t"), ("log", "docker", "--all"),
+                     ("app", "start", "--x"), ("app", "restore", "web", "--x"), ("service", "start", "-x.service"),
+                     ("docker", "kill", "web"), ("job", "../../etc/passwd")):
+            self.refused(*args)
+        flags = [a for call in self.calls() if call[0] == "docker" for a in call
+                 if a in ("--help", "-t", "--all", "--x", "--privileged", "-rf", "-v")]
+        self.assertEqual(flags, [])
+
+    def test_fields_that_would_give_root_are_refused(self):
+        for key, value in (("privileged", True), ("cap_add", ["SYS_ADMIN"]), ("host_mounts", [{"host": "/"}]), ("pid", "host"),
+                           ("files", []), ("volumes", ["/:/host"]), ("command", ["sh"]), ("security_opt", ["seccomp=unconfined"])):
+            self.refused("app", "install", stdin=self.web(**{key: value}), contains="ikke tilladt")
+        self.refused("app", "install", stdin=self.web(network="container:other"), contains="netværk")
+        self.refused("app", "install", stdin=self.web(user="root"), contains="Brugeren")
+        self.refused("app", "install", stdin={"catalog": "mosquitto", "image": "evil/mosquitto:2"}, contains="kun skifte version")
+        self.refused("app", "install", stdin="x" * 300_000, contains="for stor")
+        self.refused("app", "install", stdin="{not json", contains="JSON")
+
+    def test_dotdot_and_paths_outside_are_refused(self):
+        for path in ("/data/../etc", "/proc/x", "/sys", "/dev/x", "/", "/a,source=/etc", "/a:/b", "relative", "/a/./b",
+                     "/var/run/docker.sock", "/run/docker.sock"):
+            self.refused("app", "install", stdin=self.web(folders=[{"name": "x", "path": path}]), contains="Stien")
+        for name in ("..", ".x", "a/b", "A", ""):
+            self.refused("app", "install", stdin=self.web(folders=[{"name": name, "path": "/x"}]), contains="mappenavn")
+        self.refused("app", "install", stdin=self.web(folders=[{"name": "a", "path": "/x"}, {"name": "b", "path": "/x/y"}]),
+                     contains="inden i hinanden")
+        self.refused("app", "install", stdin=self.web(folders=[{"name": "a", "path": "/x", "host": "/etc"}]), contains="listen")
+        self.config({"host_paths": [str(self.t / "outside")]})
+        link = self.t / "outside" / "link"
+        link.symlink_to("/etc")
+        self.refused("app", "install", stdin=self.web(folders=[{"name": "a", "path": "/x", "host": str(link)}]), contains="genvej")
+        self.refused("app", "install", stdin=self.web(folders=[{"name": "a", "path": "/x", "host": str(self.t / "outside") + "/../etc"}]),
+                     contains="Værtsmappen")
+        self.install(self.web(folders=[{"name": "a", "path": "/x", "host": str(self.t / "outside"), "ro": False}]))
+        mount = self.container("web")["Args"][self.container("web")["Args"].index("--mount") + 1]
+        self.assertTrue(mount.endswith(",readonly"), mount)  # host folders are read-only unless root allowed writing
+        for args in (("data", "delete", "../x"), ("data", "delete", "web-20260101-010101/../../x"), ("log", "job", "../x"),
+                     ("app", "restore", "web", "../../x.tar.gz")):
+            self.refused(*args)
+
+    def test_env_with_nul_or_line_breaks_is_refused(self):
+        for value in ("a\nEVIL=1", "a\x00b", "a\rb"):
+            self.refused("app", "install", stdin=self.web(env={"X": value}), contains="linjeskift")
+        for key in ("A=B", "1A", "A B", "-e", "", "A\nB"):
+            self.refused("app", "install", stdin=self.web(env={key: "x"}), contains="indstilling")
+        self.assertFalse(any(c[1:2] == ["create"] for c in self.calls()))
+
+    def test_devices_outside_the_list_are_refused(self):
+        for dev in ("/dev/sda", "/dev/mem", "/dev/serial/by-id/x:y", "/dev/serial/by-id/../../sda", "/dev/ttyS0", "/dev/dri/../sda"):
+            self.refused("app", "install", stdin=self.web(devices=[dev]), contains="Enheden")
+        self.refused("app", "install", stdin=self.web(devices=["/dev/ttyUSB0"]), contains="findes ikke")
+        (self.t / "dev" / "ttyACM0").write_text("")
+        (self.t / "dev" / "sda").write_text("")
+        (self.t / "dev/serial/by-id/usb-disk").symlink_to("../../sda")
+        self.refused("app", "install", stdin=self.web(devices=["/dev/serial/by-id/usb-disk"]), contains="seriel")
+        (self.t / "dev/serial/by-id/usb-Zigbee_Stick-if00").symlink_to("../../ttyACM0")
+        self.install(self.web(devices=["/dev/serial/by-id/usb-Zigbee_Stick-if00"]))
+        args = self.container("web")["Args"]
+        self.assertEqual(args[args.index("--device") + 1], "/dev/serial/by-id/usb-Zigbee_Stick-if00:/dev/serial/by-id/usb-Zigbee_Stick-if00")
+
+    def test_busy_ports_are_refused(self):
+        with socket.socket() as sock:
+            sock.bind(("0.0.0.0", 0))
+            sock.listen()
+            port = sock.getsockname()[1]
+            self.refused("app", "install", stdin=self.web(ports=[{"host": port, "container": 80}]), contains=f"Porten {port}")
+            self.refused("app", "install", stdin=self.web(id="ha", network="host", ports=[], web_port=port), contains="Kun apps fra kataloget")
+            self.config({"custom_host_network": True})
+            self.refused("app", "install", stdin=self.web(id="ha", network="host", ports=[], web_port=port), contains=f"Porten {port}")
+            self.config({})
+        spec = self.web()
+        self.install(spec)
+        self.refused("app", "install", stdin=self.web(id="web2", ports=spec["ports"]), contains="bruges allerede af Web")
+        self.refused("app", "install", stdin=self.web(id="web3", network="host"), contains="Kun apps fra kataloget")
+        self.refused("app", "install", stdin={"catalog": "mosquitto", "id": "mq", "network": "host", "ports": []},
+                     contains="Kun apps fra kataloget")
+
+    def test_untrusted_catalog_or_config_is_ignored(self):
+        os.chmod(self.patch["CATALOG"], 0o666)
+        self.refused("app", "install", stdin={"catalog": "mosquitto"}, contains="kataloget")
+        self.config({"host_paths": ["/etc"], "allow_custom": True}, mode=0o664)
+        self.refused("app", "install", stdin=self.web(folders=[{"name": "a", "path": "/x", "host": "/etc"}]), contains="listen")
+
+    def test_custom_apps_can_be_turned_off_by_root(self):
+        self.config({"allow_custom": False})
+        self.refused("app", "install", stdin=self.web(), contains="slået fra")
+        self.install({"catalog": "mosquitto", "id": "mosquitto", "ports": [{"host": self.free_port(), "container": 1883}]})
+
+
+class CatalogTest(Machine):
+    def test_catalog_entries_are_valid_and_safe(self):
+        m = load_module()
+        m.CATALOG, m.ROOT_UID, m.DATA = str(CATALOG), os.stat(CATALOG).st_uid, str(self.data)
+        catalog = m.load_catalog()
+        self.assertEqual(set(catalog), {"homeassistant", "zigbee2mqtt", "mosquitto"})
+        raw = {a["id"]: a for a in json.loads(CATALOG.read_text())["apps"]}
+        conf = {"locked": {"aihub-reserve"}, "keep": ["aihub-reserve:*"], "allow_custom": True, "host_paths": []}
+        for app_id, entry in catalog.items():
+            self.assertTrue(entry["note"] and entry["description"], app_id)
+            self.assertEqual(len(entry["host_mounts"]), len(raw[app_id].get("host_mounts", [])), app_id)
+            self.assertEqual(len(entry["files"]), len(raw[app_id].get("files", [])), app_id)
+            env = {k: "x" for k in entry["required_env"]}
+            spec = m.build_spec({"catalog": app_id, "env": env}, conf, catalog)
+            self.assertEqual(spec["catalog"], app_id)
+        mosq = {f["name"]: f for f in catalog["mosquitto"]["files"]}
+        self.assertIn("allow_anonymous false", mosq["mosquitto.conf"]["content"])
+        self.assertIn("password_file /mosquitto/config/passwd", mosq["mosquitto.conf"]["content"])
+        self.assertEqual((mosq["passwd"]["content"], mosq["passwd"]["mode"]), ("", 0o600))
+        self.assertIn("mosquitto_passwd", catalog["mosquitto"]["note"])
+        self.assertEqual(catalog["homeassistant"]["network"], "host")
+        self.assertIn("GENERATE", catalog["zigbee2mqtt"]["files"][0]["content"])
+        self.assertIn("ZIGBEE2MQTT_CONFIG_FRONTEND_AUTH_TOKEN", catalog["zigbee2mqtt"]["required_env"])
+        text = CATALOG.read_text()
+        self.assertIsNone(re.search(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b|@|https?://", text))  # no addresses or accounts
+        self.assertFalse(any(v for a in raw.values() for k, v in a.get("env", {}).items() if SECRET_WORDS.search(k)))
+
+    def test_catalog_install_writes_files_once_and_never_through_symlinks(self):
+        target = self.t / "outside" / "secret"
+        target.write_text("keep me")
+        (self.data / "mosquitto" / "config").mkdir(parents=True)
+        os.chmod(self.data, 0o700)
+        (self.data / "mosquitto" / "config" / "passwd").symlink_to(target)
+        port = self.free_port()
+        self.install({"catalog": "mosquitto", "ports": [{"host": port, "container": 1883}]})
+        self.assertEqual(target.read_text(), "keep me")
+        conf = self.data / "mosquitto" / "config" / "mosquitto.conf"
+        self.assertIn("allow_anonymous false", conf.read_text())
+        args = self.container("mosquitto")["Args"]
+        self.assertIn(f"{port}:1883/tcp", args)
+        self.assertIn("eclipse-mosquitto:2", args)
+        self.refused("app", "install", stdin={"catalog": "zigbee2mqtt"}, contains="skal udfyldes")
+
+    def test_catalog_host_mounts_only_from_the_fixed_list(self):
+        catalog = json.loads(CATALOG.read_text())
+        catalog["apps"][0]["host_mounts"] = [{"host": "/"}, {"host": "/var/run/docker.sock"}, {"host": "/run/dbus", "path": "/etc"}]
+        pathlib.Path(self.patch["CATALOG"]).write_text(json.dumps(catalog))
+        self.install({"catalog": catalog["apps"][0]["id"], "ports": [{"host": self.free_port(), "container": 1883}]})
+        joined = " ".join(self.container(catalog["apps"][0]["id"])["Args"])
+        self.assertNotIn("source=/,", joined)
+        self.assertNotIn("docker.sock", joined)
+        self.assertNotIn("target=/etc", joined)
+        catalog["apps"][0]["host_mounts"] = [{"host": "/run/dbus"}]
+        catalog["apps"][0]["id"] = "mq2"
+        pathlib.Path(self.patch["CATALOG"]).write_text(json.dumps(catalog))
+        self.install({"catalog": "mq2", "ports": [{"host": self.free_port(), "container": 1883}]})
+        self.assertIn("type=bind,source=/run/dbus,target=/run/dbus,readonly", self.container("mq2")["Args"])
+
+
+class SymlinkTest(Machine):
+    def test_symlinked_app_folder_is_refused(self):
+        os.makedirs(self.data, mode=0o700)
+        (self.data / "web").symlink_to(self.t / "outside")
+        job = self.install(self.web(), ok=False)
+        self.assertIn("genvej", job["error"])
+        self.assertEqual(os.listdir(self.t / "outside"), [])
+        (self.data / "web").unlink()
+        (self.data / "web").mkdir()
+        (self.data / "web" / "html").symlink_to(self.t / "outside")
+        job = self.install(self.web(), ok=False)
+        self.assertIn("genvej", job["error"])
+        self.assertIsNone(self.container("web"))
+
+    def test_data_delete_never_follows_symlinks(self):
+        self.install(self.web())
+        keep = self.t / "outside" / "keep.txt"
+        keep.write_text("x")
+        (self.data / "web" / "html" / "link").symlink_to(self.t / "outside")
+        removed = self.ok("app", "remove", "web")["removed"]
+        self.assertIsNone(self.container("web"))
+        self.assertEqual([r["name"] for r in self.ok("list")["removed"]], [removed])
+        self.ok("data", "delete", removed)
+        self.assertTrue(keep.exists())
+        self.assertFalse((self.data / ".removed" / removed).exists())
+        (self.data / ".removed" / "web-20260101-000000").symlink_to(self.t / "outside")
+        self.refused("data", "delete", "web-20260101-000000")
+        self.assertTrue(keep.exists())
+
+    def test_backup_stores_links_and_restore_cannot_escape(self):
+        self.install(self.web())
+        secret = self.t / "outside" / "secret"
+        secret.write_text("TOP-SECRET")
+        (self.data / "web" / "html" / "index.html").write_text("hello")
+        (self.data / "web" / "html" / "link").symlink_to(secret)
+        job = self.job(self.ok("app", "backup", "web"))
+        self.assertEqual(job["state"], "ok", job)
+        backups = self.ok("app", "backups", "web")["backups"]
+        self.assertEqual(len(backups), 1)
+        archive = self.data / ".backup" / "web" / backups[0]["file"]
+        self.assertNotIn(b"TOP-SECRET", gzip.decompress(archive.read_bytes()))
+        self.assertTrue(self.container("web")["State"]["Running"])
+        # A hand-made archive with every trick: parent paths, absolute paths, links out, setuid, devices.
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            def add(name, data=b"x", **kw):
+                info = tarfile.TarInfo(name)
+                for k, v in kw.items():
+                    setattr(info, k, v)
+                info.size = len(data) if info.type == tarfile.REGTYPE else 0
+                tar.addfile(info, io.BytesIO(data) if info.type == tarfile.REGTYPE else None)
+            add("web", type=tarfile.DIRTYPE, mode=0o755)
+            add("web/html", type=tarfile.DIRTYPE, mode=0o755)
+            add("web/html/ok.txt", b"fine")
+            add("web/../../escape.txt")
+            add(str(self.t / "outside" / "abs.txt"))
+            add("web/html/out", type=tarfile.SYMTYPE, linkname="/etc")
+            add("web/html/up", type=tarfile.SYMTYPE, linkname="../../../../outside")
+            add("web/html/suid", b"#!/bin/sh\n", mode=0o4755)
+            add("web/html/disk", type=tarfile.BLKTYPE, devmajor=8, devminor=0)
+            add("other/file.txt")
+        name = "20990101-000000.tar.gz"
+        (self.data / ".backup" / "web" / name).write_bytes(buf.getvalue())
+        job = self.job(self.ok("app", "restore", "web", name))
+        self.assertEqual(job["state"], "ok", job)
+        html = self.data / "web" / "html"
+        self.assertEqual((html / "ok.txt").read_text(), "fine")
+        for gone in ("out", "up", "disk"):
+            self.assertFalse(os.path.lexists(html / gone), gone)
+        self.assertFalse(stat.S_IMODE((html / "suid").stat().st_mode) & 0o6000)
+        self.assertFalse((self.t / "escape.txt").exists() or (self.data / "escape.txt").exists())
+        self.assertFalse((self.t / "outside" / "abs.txt").exists())
+        self.assertFalse((self.data / "other").exists())
+        self.assertEqual(len(self.ok("list")["removed"]), 1)  # the data before the restore is kept aside
+        self.assertTrue(self.container("web")["State"]["Running"])
+
+
+class LockedTest(Machine):
+    def test_locked_containers_and_their_images_are_never_touched(self):
+        self.config({"locked_containers": ["Vault"], "keep_images": ["mine/*:keep"]})
+        self.foreign("aihub-reserve", "aihub-reserve:latest")
+        self.foreign("AIHUB-RESERVE", "aihub-reserve:old", running=False)
+        self.foreign("vault", "vault:1")
+        for name in ("aihub-reserve", "AIHUB-RESERVE", "vault"):
+            for verb in ("start", "stop", "restart"):
+                self.refused("docker", verb, name, contains="låst")
+            self.refused("log", "docker", name)
+        listed = {i["name"]: i for i in self.ok("list")["docker"]["items"]}
+        self.assertTrue(all(listed[n]["locked"] for n in ("aihub-reserve", "AIHUB-RESERVE", "vault")))
+        for app_id in ("aihub-reserve", "vault"):
+            self.refused("app", "install", stdin=self.web(id=app_id), contains="låst")
+        for image in ("aihub-reserve:latest", "docker.io/library/aihub-reserve:2", "mine/thing:keep"):
+            self.refused("app", "install", stdin=self.web(image=image), contains="låst")
+        # Even if their images were recorded as old app images, cleaning leaves them.
+        state = self.state()
+        state["images"]["sha256:keep"] = {"RepoTags": ["mine/thing:keep"]}
+        state["images"]["sha256:old"] = {"RepoTags": ["oldapp:1"]}
+        self.docker_state(state)
+        pathlib.Path(self.patch["STATE"]).mkdir(mode=0o700, exist_ok=True)
+        (pathlib.Path(self.patch["STATE"]) / "images.json").write_text(json.dumps({"images": {
+            "sha256:aihub-reserve": "aihub-reserve:latest", "sha256:AIHUB-RESERVE": "aihub-reserve:old",
+            "sha256:keep": "mine/thing:keep", "sha256:old": "oldapp:1"}}))
+        self.assertEqual(self.ok("images", "clean")["removed"], ["oldapp:1"])
+        self.assertEqual(set(self.state()["images"]), {"sha256:aihub-reserve", "sha256:AIHUB-RESERVE", "sha256:vault", "sha256:keep"})
+        self.assertTrue(self.container("aihub-reserve")["State"]["Running"])
+        self.assertFalse([c for c in self.calls() if c[0] == "docker" and c[1] in ("start", "stop", "restart", "rm", "rename")])
+
+    def test_foreign_container_with_the_apps_name_is_left_alone(self):
+        self.foreign("web")
+        self.refused("app", "install", stdin=self.web(), contains="anden container")
+        self.foreign("db_old")
+        self.refused("app", "install", stdin=self.web(id="db"), contains="anden container")
+        self.install(self.web(id="site"))
+        state = self.state()
+        state["containers"] = [c for c in state["containers"] if c["Name"] != "/site"]
+        self.docker_state(state)
+        self.foreign("site")
+        for verb in ("start", "stop", "restart"):
+            self.refused("app", verb, "site", contains="tilhører ikke")
+        job = self.job(self.ok("app", "update", "site"))
+        self.assertEqual(job["state"], "failed")
+        self.ok("app", "remove", "site")
+        self.assertIsNotNone(self.container("site"))  # still there, untouched
+        self.assertTrue(self.container("site")["State"]["Running"])
+        self.assertIsNotNone(self.container("web"))
+
+
+class JobTest(Machine):
+    def test_two_installs_at_once_give_one_app(self):
+        # The unit starts late, so the second request comes while the first job is queued and nobody holds the lock.
+        (self.fake / "systemd-run-delay").write_text("1.5")
+        spec = json.dumps(self.web())
+        procs = [subprocess.Popen([str(self.wrapper), "app", "install"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                 for _ in range(2)]
+        for proc in procs:
+            proc.stdin.write(spec)
+            proc.stdin.close()
+        replies = [json.loads(p.stdout.read().strip().splitlines()[-1]) for p in procs]
+        for proc in procs:
+            proc.wait(timeout=60)
+            proc.stdout.close()
+        self.assertEqual(sorted(r["ok"] for r in replies), [False, True], replies)
+        self.assertEqual(len([c for c in self.state()["containers"] if c["Name"] == "/web"]), 1)
+        jid = next(r["job"] for r in replies if r["ok"])
+        self.refused("job", jid, contains="allerede kørt")
+
+    def test_second_job_waits_its_turn(self):
+        self.install(self.web())
+        self.docker_state(pull_delay=5.0, registry={"nginx:1.27": "sha256:new"})
+        update = subprocess.Popen([str(self.wrapper), "app", "update", "web"], stdout=subprocess.PIPE, text=True)
+        time.sleep(0.8)
+        self.refused("app", "backup", "web", contains="i gang")
+        self.refused("app", "stop", "web", contains="i gang")
+        self.refused("app", "remove", "web", contains="i gang")
+        reply = json.loads(update.communicate(timeout=60)[0].strip().splitlines()[-1])
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(self.container("web")["Image"], "sha256:new")
+
+    def test_job_whose_unit_died_is_shown_as_failed(self):
+        self.install(self.web())
+        jobs = pathlib.Path(self.patch["STATE"]) / "jobs"
+        (jobs / "20260101-000000-abcdef.json").write_text(json.dumps(
+            {"id": "20260101-000000-abcdef", "app": "web", "what": "backup", "state": "running", "t": time.time()}))
+        (jobs / "20260101-000001-abcdef.json").write_text(json.dumps(
+            {"id": "20260101-000001-abcdef", "app": "web", "what": "backup", "state": "queued", "t": time.time() - 3600}))
+        listed = {j["id"]: j for j in self.ok("list")["jobs"]}
+        self.assertEqual(listed["20260101-000000-abcdef"]["state"], "failed")
+        self.assertEqual(listed["20260101-000001-abcdef"]["state"], "failed")
+        self.assertTrue(self.container("web")["State"]["Running"])
+
+    def test_systemd_run_gets_the_installed_helper_and_nothing_else(self):
+        reply = self.ok("app", "install", stdin=self.web())
+        run = next(c for c in self.calls() if c[0] == "systemd-run")
+        self.assertEqual(run[-3:], [str(self.wrapper), "job", reply["job"]])
+        self.assertIn(f"--unit=kiosk-warden-job-{reply['job']}", run)
+        self.assertNotIn("s3cret-value", json.dumps(self.calls()))
+
+
+class UpdateTest(Machine):
+    def setUp(self):
+        super().setUp()
+        self.install(self.web())
+        self.old_image = self.container("web")["Image"]
+        self.docker_state(registry={"nginx:1.27": "sha256:new"})
+
+    def assert_old_is_back(self):
+        c = self.container("web")
+        self.assertEqual(c["Image"], self.old_image)
+        self.assertTrue(c["State"]["Running"])
+        self.assertIsNone(self.container("web_old"))
+
+    def test_power_cut_before_the_new_container_exists(self):
+        self.docker_state(kill_on="create:web")
+        jid = self.ok("app", "update", "web")["job"]
+        self.assertIsNotNone(self.container("web_old"))
+        jobs = {j["id"]: j for j in self.ok("list")["jobs"]}
+        self.assertEqual(jobs[jid]["state"], "failed")
+        self.assertIn("afbrudt", jobs[jid]["error"])
+        self.assert_old_is_back()
+
+    def test_power_cut_while_the_new_one_starts(self):
+        self.docker_state(kill_on="start:web")
+        self.ok("app", "update", "web")
+        self.ok("recover")
+        self.assert_old_is_back()
+
+    def test_power_cut_after_the_switch_keeps_the_new_version(self):
+        self.docker_state(kill_on="rm:web_old")
+        self.ok("app", "update", "web")
+        self.ok("recover")
+        c = self.container("web")
+        self.assertEqual(c["Image"], "sha256:new")
+        self.assertIsNone(self.container("web_old"))
+
+    def test_new_version_that_stops_is_rolled_back(self):
+        self.docker_state(crash=["sha256:new"])
+        job = self.job(self.ok("app", "update", "web"))
+        self.assertEqual(job["state"], "failed")
+        self.assertIn("gamle version", job["error"])
+        self.assert_old_is_back()
+
+    def test_stopped_app_stays_stopped(self):
+        self.ok("app", "stop", "web")
+        job = self.job(self.ok("app", "update", "web"))
+        self.assertEqual(job["state"], "ok", job)
+        c = self.container("web")
+        self.assertEqual((c["Image"], c["State"]["Running"]), ("sha256:new", False))
+
+    def test_edit_keeps_hidden_secrets_and_checks_new_ports(self):
+        spec = self.ok("app", "get", "web")["app"]
+        self.assertIsNone(spec["env"]["API_TOKEN"])
+        spec["env"]["GREETING"] = "davs"
+        spec["state"] = "running"
+        job = self.job(self.ok("app", "edit", "web", stdin=spec))
+        self.assertEqual(job["state"], "ok", job)
+        env = self.container("web")["Config"]["Env"]
+        self.assertIn("API_TOKEN=s3cret-value", env)
+        self.assertIn("GREETING=davs", env)
+        with socket.socket() as sock:
+            sock.bind(("0.0.0.0", 0))
+            sock.listen()
+            spec["ports"] = [{"host": sock.getsockname()[1], "container": 80}]
+            self.refused("app", "edit", "web", stdin=spec, contains="i brug")
+        self.refused("app", "edit", "web", stdin={**spec, "id": "other"}, contains="ikke ændres")
+
+    def test_no_space_means_no_download(self):
+        self.config({"min_free_gb": 10_000_000})
+        job = self.job(self.ok("app", "update", "web"))
+        self.assertIn("ledig plads", job["error"])
+        self.assertFalse([c for c in self.calls() if c[:2] == ["docker", "pull"] and c[2] == "nginx:1.27"][1:])
+        job = self.job(self.ok("app", "backup", "web"))
+        self.assertIn("plads", job["error"])
+        self.assertTrue(self.container("web")["State"]["Running"])
+
+
+class OtherTest(Machine):
+    def test_backups_keep_three(self):
+        self.install(self.web())
+        folder = self.data / ".backup" / "web"
+        folder.mkdir(parents=True)
+        for name in ("20200101-000000.tar.gz", "20200102-000000.tar.gz", "20200103-000000.tar.gz"):
+            (folder / name).write_bytes(b"")
+        self.assertEqual(self.job(self.ok("app", "backup", "web"))["state"], "ok")
+        self.assertEqual(len(self.ok("app", "backups", "web")["backups"]), 3)
+        self.assertFalse((folder / "20200101-000000.tar.gz").exists())
+
+    def test_services_only_from_roots_list(self):
+        self.config({"services": [{"unit": "docker.service", "name": "Docker", "stop": False},
+                                  {"unit": "cups.service", "name": "Printer", "stop": True}]})
+        (self.fake / "units.json").write_text(json.dumps({"docker.service": {"LoadState": "loaded", "ActiveState": "active"},
+                                                          "cups.service": {"LoadState": "loaded", "ActiveState": "active"}}))
+        self.refused("service", "stop", "docker.service", contains="må ikke stoppes")
+        self.refused("service", "restart", "ssh.service")
+        self.ok("service", "restart", "docker.service")
+        self.ok("service", "stop", "cups.service")
+        self.assertEqual([c for c in self.calls() if c[0] == "systemctl" and c[1] != "show"],
+                         [["systemctl", "restart", "docker.service"], ["systemctl", "stop", "cups.service"]])
+        self.assertEqual(len(self.ok("list")["services"]), 2)
+
+    def test_standby_apps_start_in_order_and_stop_in_reverse(self):
+        for app_id, order in (("b-app", 20), ("a-app", 10)):
+            self.install(self.web(id=app_id, mode="standby", order=order, ports=[], folders=[]))
+        self.assertFalse(self.container("a-app")["State"]["Running"])
+        self.assertEqual(self.container("a-app")["Args"][self.container("a-app")["Args"].index("--restart") + 1], "no")
+        self.assertEqual(self.ok("apps", "standby", "start")["done"], ["a-app", "b-app"])
+        self.assertEqual(self.ok("apps", "standby", "stop")["done"], ["b-app", "a-app"])
+
+    def test_failed_backup_still_starts_the_app(self):
+        self.install(self.web())
+        locked = self.data / "web" / "html" / "private"
+        locked.mkdir()
+        (locked / "f").write_text("x")
+        locked.chmod(0)
+        try:
+            job = self.job(self.ok("app", "backup", "web"))
+        finally:
+            locked.chmod(0o700)
+        self.assertEqual(job["state"], "failed")
+        self.assertTrue(self.container("web")["State"]["Running"])
+        self.assertEqual([n for n in os.listdir(self.data / ".backup" / "web")], [])
+
+    def test_read_only_commands(self):
+        (self.t / "dev" / "ttyUSB0").write_text("")
+        (self.t / "dev/serial/by-id/usb-Silicon_Labs_CP2102N-if00-port0").symlink_to("../../ttyUSB0")
+        hw = self.ok("hardware")
+        self.assertEqual(hw["usb"], [{"path": "/dev/serial/by-id/usb-Silicon_Labs_CP2102N-if00-port0", "target": "/dev/ttyUSB0",
+                                      "name": "Silicon Labs CP2102N"}])
+        self.assertTrue(hw["kernel"])
+        self.assertEqual({a["catalog"] for a in self.ok("catalog")["apps"]}, {"homeassistant", "zigbee2mqtt", "mosquitto"})
+        reply = self.ok("app", "install", stdin=self.web())
+        self.assertIn("Henter programmet", self.ok("log", "job", reply["job"])["log"])
+        self.assertEqual(self.ok("log", "docker", "web")["log"].strip(), "log of web")
+        self.assertIn("web", self.ok("stats"))
+        self.refused("log", "service", "ssh.service")
+
+    def test_no_docker_is_reported_plainly(self):
+        (self.t / "bin" / "docker").unlink()
+        listed = self.ok("list")
+        self.assertEqual(listed["docker"], {"installed": False, "ok": False, "items": []})
+        self.refused("app", "install", stdin=self.web(), contains="ikke installeret")
+
+
+if __name__ == "__main__":
+    unittest.main()
