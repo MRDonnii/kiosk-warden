@@ -1,4 +1,6 @@
 """mqtt_pub sends all messages of a service over one MQTT connection (Claude AI, 2026-12-02)."""
+import importlib.util
+import os
 import shutil
 import socket
 import struct
@@ -118,6 +120,74 @@ wait "$MQTT_PUB_PID"
                 ("kiosk/sub/shell", "from subshell", True),
             ],
         )
+
+
+def closed_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def load_publisher(**env):
+    old = {k: os.environ.get(k) for k in env}
+    os.environ.update(env)
+    try:
+        spec = importlib.util.spec_from_file_location("mqtt_publisher_under_test", ROOT / "scripts" / "mqtt-publisher.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    finally:
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    return mod
+
+
+class BrokerDownTest(unittest.TestCase):
+    def test_unreachable_broker_does_not_cost_a_fallback_per_message(self):
+        mod = load_publisher(MQTT_HOST="127.0.0.1", MQTT_PORT=str(closed_port()))
+        fallbacks = []
+        mod.fallback_publish = lambda *a: fallbacks.append(a)
+        mod.log = lambda m: None
+        conn = mod.Connection()
+        for i in range(20):
+            mod.publish(conn, ("kiosk/state/screen", True, str(i)))
+            mod.publish(conn, ("kiosk/stats/n", False, str(i)))
+        self.assertLessEqual(len(fallbacks), 1)
+        self.assertEqual(conn.pending, {"kiosk/state/screen": "19"})
+
+    def test_retained_state_is_sent_when_the_broker_is_back(self):
+        mod = load_publisher(MQTT_HOST="127.0.0.1", MQTT_PORT=str(closed_port()))
+        mod.fallback_publish = lambda *a: None
+        mod.log = lambda m: None
+        conn = mod.Connection()
+        mod.publish(conn, ("kiosk/state/screen", True, "OFF"))
+        mod.publish(conn, ("kiosk/state/url", True, "http://a.test/"))
+        mod.publish(conn, ("kiosk/state/screen", True, "ON"))
+        broker = FakeBroker()
+        self.addCleanup(broker.close)
+        mod.PORT = broker.port
+        conn.next_retry = 0.0
+        mod.publish(conn, ("kiosk/state/url", True, "http://b.test/"))
+        conn.disconnect()
+        for _ in range(40):
+            if len(broker.messages) >= 2:
+                break
+            time.sleep(0.05)
+        self.assertEqual(sorted(broker.messages), [("kiosk/state/screen", "ON", True), ("kiosk/state/url", "http://b.test/", True)])
+        self.assertEqual(conn.pending, {})
+
+    def test_last_will_marks_the_kiosk_offline(self):
+        mod = load_publisher(MQTT_WILL_TOPIC="kiosk/online/status")
+        packet = mod.connect_packet("id")
+        self.assertIn(b"kiosk/online/status", packet)
+        self.assertIn(b"offline", packet)
+        flags = packet[packet.index(b"MQTT") + 5]
+        self.assertEqual(flags & 0x24, 0x24)  # will + will retain
+        self.assertNotIn(b"offline", load_publisher(MQTT_WILL_TOPIC="").connect_packet("id"))
 
 
 if __name__ == "__main__":

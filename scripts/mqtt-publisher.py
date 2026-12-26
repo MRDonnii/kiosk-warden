@@ -29,6 +29,8 @@ PORT = int(os.environ.get("MQTT_PORT") or 1883)
 USER = os.environ.get("MQTT_USER", "")
 PASSWORD = os.environ.get("MQTT_PASS", "")
 TAG = os.environ.get("MQTT_CLIENT_TAG", "pub")
+# Last Will: the broker publishes "offline" (retained) here when the connection dies without a goodbye.
+WILL_TOPIC = os.environ.get("MQTT_WILL_TOPIC", "")
 KEEPALIVE = 60
 RETRY_MIN = 5
 RETRY_MAX = 60
@@ -81,6 +83,9 @@ def mqtt_string(value):
 def connect_packet(client_id):
     flags = 0x02  # clean session
     payload = mqtt_string(client_id)
+    if WILL_TOPIC:
+        flags |= 0x04 | 0x20  # will flag, will retain (QoS 0)
+        payload += mqtt_string(WILL_TOPIC) + mqtt_string("offline")
     if USER:
         flags |= 0x80
         payload += mqtt_string(USER)
@@ -103,6 +108,8 @@ class Connection:
         self.last_sent = 0.0
         self.next_retry = 0.0
         self.retry_delay = RETRY_MIN
+        # Latest retained payload per topic that could not be sent; sent once the broker is back.
+        self.pending = {}
 
     def close(self):
         if self.sock is not None:
@@ -191,16 +198,35 @@ def fallback_publish(topic, payload, retain):
         pass
 
 
+def flush(conn):
+    while conn.pending and conn.sock is not None:
+        topic, payload = next(iter(conn.pending.items()))
+        if not conn.send(publish_packet(topic, payload, True)):
+            return
+        del conn.pending[topic]
+
+
 def publish(conn, record):
     topic, retain, payload = record
+    if retain:
+        conn.pending.pop(topic, None)
     packet = publish_packet(topic, payload, retain)
+    was_open = conn.sock is not None
+    # While waiting to retry, an unreachable broker would cost up to 50 s per message and block the writing service.
+    attempt = was_open or time.monotonic() >= conn.next_retry
     if conn.send(packet):
+        flush(conn)
         return
-    # One immediate reconnect attempt (a broker restart closes the socket).
-    conn.next_retry = 0.0
-    if conn.send(packet):
-        return
-    fallback_publish(topic, payload, retain)
+    if was_open:
+        # One immediate reconnect attempt (a broker restart closes the socket).
+        conn.next_retry = 0.0
+        if conn.send(packet):
+            flush(conn)
+            return
+    if attempt:
+        fallback_publish(topic, payload, retain)
+    if retain:
+        conn.pending[topic] = payload
 
 
 def main():
@@ -229,6 +255,8 @@ def main():
                         publish(conn, record)
                     except Exception as err:  # never die while the service is writing
                         log(f"publish error: {err}")
+        if conn.pending and conn.sock is None and conn.connect():
+            flush(conn)
         conn.ping_if_due()
     if buffer.strip():
         record = parse_record(buffer.decode("utf-8", "replace"))
