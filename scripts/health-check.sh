@@ -19,6 +19,18 @@ activate_fallback() {
   return 0
 }
 
+# Chrome shows URLs normalized (lower-case scheme and host, no default port, "/" for an empty path), so compare
+# against KIOSK_URL in that form. Same function in warden-state.sh and health-check.sh.
+url_prefix() {
+  local scheme host path
+  [[ "$1" =~ ^([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]*)(.*)$ ]] || { printf '%s' "$1"; return; }
+  scheme="${BASH_REMATCH[1],,}"; host="${BASH_REMATCH[2],,}"; path="${BASH_REMATCH[3]}"
+  [[ "$scheme" == http ]] && host="${host%:80}"
+  [[ "$scheme" == https ]] && host="${host%:443}"
+  [[ "$path" == /* ]] || path="/$path"
+  printf '%s://%s%s' "$scheme" "$host" "$path"
+}
+
 primary_available() { curl -fsS -o /dev/null --max-time 5 "$KIOSK_URL"; }
 
 chrome_json() {
@@ -111,7 +123,7 @@ while true; do
   elif [[ "$url" == "chrome-error://"* || "$title" == *"Aw, Snap"* || "$title" == *"This site can"* ]]; then
     publish_health "OFF" "Chrome error page: $title $url"
     confirm_recover "Chrome error page: $title $url" error
-  elif [[ "$url" != "$KIOSK_URL"* ]]; then
+  elif [[ "$url" != "$(url_prefix "$KIOSK_URL")"* ]]; then
     publish_health "OFF" "Unexpected URL: $url"
     confirm_recover "Unexpected URL: $url" url
   elif [[ -z "$title" || "$title" == "about:blank" || "$title" == "New Tab" ]]; then

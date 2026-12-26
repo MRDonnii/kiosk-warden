@@ -135,6 +135,24 @@ esac
         self.assertEqual((k.dir / "page_state").read_text(), "active")
         self.assertEqual((k.dir / "screen_state").read_text().strip(), "ON")
 
+    def test_wake_accepts_the_url_as_chrome_shows_it(self):
+        k = Kiosk(screen="OFF", page_state="idle")
+        self.addCleanup(k.close)
+        (k.dir / "kiosk.conf").write_text('KIOSK_URL="http://DASH.test:80?kiosk"\nKIOSK_WAKE_VERIFY_TRIES=2\n')
+        k.stub("curl", """echo '[{"type":"page","url":"http://dash.test/?kiosk"}]'""")
+        r = k.run("on", "test")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(k.state(), "ON")
+
+    def test_health_check_compares_urls_the_same_way(self):
+        def prefix(script, url):
+            fn = subprocess.run(["sed", "-n", "/^url_prefix()/,/^}/p", str(script)], capture_output=True, text=True).stdout
+            self.assertIn("url_prefix", fn, script)
+            return subprocess.run(["bash", "-c", fn + '\nurl_prefix "$1"', "_", url], capture_output=True, text=True).stdout
+        for url in ("http://HA.test:8123", "https://ha.test:443/x?y", "http://ha.test:8080/a", "http://ha.test/"):
+            self.assertEqual(prefix(ROOT / "scripts" / "health-check.sh", url), prefix(WARDEN, url), url)
+        self.assertEqual(prefix(WARDEN, "http://HA.test:8123"), "http://ha.test:8123/")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -51,12 +51,24 @@ wait_geometry() {
 WANT=active
 want_state() { [[ "$(cat "$SCREEN_FILE" 2>/dev/null || echo ON)" == OFF ]] && echo idle || echo active; }
 
+# Chrome shows URLs normalized (lower-case scheme and host, no default port, "/" for an empty path), so compare
+# against KIOSK_URL in that form. Same function in warden-state.sh and health-check.sh.
+url_prefix() {
+  local scheme host path
+  [[ "$1" =~ ^([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]*)(.*)$ ]] || { printf '%s' "$1"; return; }
+  scheme="${BASH_REMATCH[1],,}"; host="${BASH_REMATCH[2],,}"; path="${BASH_REMATCH[3]}"
+  [[ "$scheme" == http ]] && host="${host%:80}"
+  [[ "$scheme" == https ]] && host="${host%:443}"
+  [[ "$path" == /* ]] || path="/$path"
+  printf '%s://%s%s' "$scheme" "$host" "$path"
+}
+
 verify_page() {
   local page url fallback
   page="$(chrome_page_json)"; [[ -n "$page" ]] || return 1
   url="$(jq -r '.url // ""' <<<"$page")"
   fallback="${KIOSK_WEBUI_SCHEME:-http}://127.0.0.1:${KIOSK_WEBUI_PORT:-8080}/offline"
-  [[ "$url" == "$KIOSK_URL"* || ( -f "$KIOSK_DIR/fallback_active" && "$url" == "$fallback"* ) ]] || return 1
+  [[ "$url" == "$(url_prefix "$KIOSK_URL")"* || ( -f "$KIOSK_DIR/fallback_active" && "$url" == "$fallback"* ) ]] || return 1
   "$CHROME_LIFECYCLE" verify "$WANT" >/dev/null
 }
 
