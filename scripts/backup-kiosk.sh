@@ -2,8 +2,11 @@
 set -euo pipefail
 source "$HOME/kiosk/mqtt-lib.sh"
 
+# The archive holds kiosk.conf (password hash, MQTT password): only this user may read it.
+umask 077
 dir="$HOME/kiosk/backups"
 mkdir -p "$dir"
+chmod 700 "$dir"
 file="$dir/kiosk-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
 # Extra patterns kept out of the backup (files with secrets, for instance), from kiosk.conf:
 #   KIOSK_BACKUP_EXCLUDE="kiosk/some-secret* kiosk/.other*"
