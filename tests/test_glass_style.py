@@ -67,10 +67,10 @@ class GlassStyleTest(unittest.TestCase):
         self.assertNotIn("glass", SERVER.ui_assets.APP_CSS)
         self.assertIn("kwGlass", SERVER.STATIC_ASSETS["/static/app.js"][1].decode())
 
-    def test_command_stays_the_default_and_glass_uses_its_own_side_menu(self):
+    def test_ember_is_the_default_and_glass_uses_its_own_side_menu(self):
         head = SERVER.PAGE_HEAD.format(title_suffix="")
-        self.assertIn("g('kw-skin','command')", head)
-        self.assertIn("s==='glass'?'side':g('kw-nav','side')", head)
+        self.assertIn("g('kw-skin','ember')", head)
+        self.assertIn("s==='glass'?'side':g('kw-nav','top')", head)
 
     def test_the_style_can_be_chosen_everywhere(self):
         for html in (SERVER._look_menu_items(), SERVER.render_look_panel(), SERVER.render_look_panel_compact()):

@@ -171,6 +171,9 @@ CSS = r"""
 """
 
 EN = {
+    "De nuværende data gemmes separat. Appen skal være installeret og stoppet.": "Current data will be saved separately. Install and stop the app first.",
+    "Hent tilbage": "Recover data", "Jeg vil skifte data": "Replace the current data",
+    "Overtagelse kræver et aktuelt signal om, at hovedserveren er nede.": "A recent signal confirming the main server is down is required.",
     "Kopiér": "Copy", "Kopieret": "Copied", "Tjek igen": "Check again",
     "Serverdelen er ikke sat op endnu": "The server part is not set up yet",
     "Serverdelen skal opdateres": "The server part needs an update",
@@ -445,6 +448,10 @@ JS = r"""
   function run(body, okText) {
     toast(t('Arbejder…'));
     return act(body).then(function (r) {
+      if (Array.isArray(r.failed) && r.failed.length) {
+        toast(r.failed.map(function(x){return (x.id || x.image || '') + ' · ' + (x.error || t('Fejlet'));}).join(', '),'bad');
+        refresh(); return r;
+      }
       toast(r.job ? t('Startet. Du kan følge med her på siden.') : (okText || t('Færdig.')), 'ok');
       refresh();
       return r;
@@ -676,11 +683,12 @@ JS = r"""
   function appCard(a, dockOk) {
     var st = appState(a), job = jobFor(a.id), busy = !!(job && job.state === 'running') || !dockOk;
     var on = a.state === 'running' || a.state === 'restarting', name = a.name || a.id, url = webUrl(a);
+    var blocked = a.mode === 'standby' && S.d.main_down !== true;
     var acts = h('div', {class: 'srv-acts'},
       url && on ? h('a', {class: 'btn light', href: url, target: '_blank', rel: 'noopener'}, ico('external-link'), t('Åbn')) : null,
       on ? btn(t('Stop'), 'player-stop', function () { appVerb(a, 'stop'); }, null, {disabled: busy})
-         : btn(t('Start'), 'player-play', function () { appVerb(a, 'start'); }, 'primary', {disabled: busy}),
-      on ? btn(t('Genstart'), 'rotate-clockwise', function () { appVerb(a, 'restart'); }, null, {disabled: busy}) : null,
+         : btn(t('Start'), 'player-play', function () { appVerb(a, 'start'); }, 'primary', {disabled: busy || blocked}),
+      on ? btn(t('Genstart'), 'rotate-clockwise', function () { appVerb(a, 'restart'); }, null, {disabled: busy || blocked}) : null,
       moreMenu([
         ['Opdatér', 'download', function () { appVerb(a, 'update'); }],
         ['Backup og gendan', 'archive', function () { openBackups(a); }],
@@ -690,7 +698,7 @@ JS = r"""
         ['Fjern', 'trash', function () { appVerb(a, 'remove'); }, 'srv-red']
       ], busy));
     return h('article', {class: 'paper srv-app', 'aria-label': name},
-      h('div', {class: 'srv-app-head'}, appIcon(a), h('div', {class: 'srv-app-name'}, h('b', null, name), h('span', {class: 'xs dim'}, t(MODE[a.mode] || 'Startes af dig'))), badge(st)),
+      h('div', {class: 'srv-app-head'}, h('button',{type:'button',style:'border:none;padding:0;background:none;cursor:pointer','aria-label':t('Flere handlinger')+' · '+name,onclick:function(e){e.stopPropagation();acts.querySelector('[data-menu-toggle]').click();}},appIcon(a)), h('div', {class: 'srv-app-name'}, h('b', null, name), h('span', {class: 'xs dim'}, t(MODE[a.mode] || 'Startes af dig'))), badge(st)),
       h('div', {class: 'srv-use dim', 'data-stat': a.id}, useText(a)),
       job ? jobBox(job, name) : null,
       acts);
@@ -722,16 +730,17 @@ JS = r"""
     var dockOk = !!(d.docker && d.docker.ok), ids = {};
     panel('srv-add').disabled = !dockOk;
     var items = apps().slice().sort(function (a, b) { return (a.order || 0) - (b.order || 0) || String(a.name || a.id).localeCompare(String(b.name || b.id)); })
-      .map(function (a) { ids[a.id] = 1; return {key: 'a:' + a.id, sig: sig([a, jobFor(a.id), dockOk, EN]), build: function () { return appCard(a, dockOk); }}; });
+      .map(function (a) { ids[a.id] = 1; return {key: 'a:' + a.id, sig: sig([a, jobFor(a.id), dockOk, d.main_down, EN]), build: function () { return appCard(a, dockOk); }}; });
     jobs().filter(function (j) { return j.what === 'install' && !ids[j.app] && (j.state === 'running' || (j.state === 'failed' && !seen[j.id])); })
       .forEach(function (j) { items.push({key: 'j:' + j.id, sig: sig(j), build: function () { return pendingCard(j); }}); });
     if (!items.length) items.push({key: 'empty', sig: '1', build: function () {
       return h('div', {class: 'paper srv-empty'}, h('span', {class: 'srv-ico plain'}, ico('apps')), h('b', null, t('Ingen apps endnu')), h('p', null, t('Tryk på Tilføj app for at vælge en fra listen.')));
     }});
     keyed(panel('srv-app-grid'), items);
+    if (dockOk && location.hash === '#butik' && !root.dataset.shop) { root.dataset.shop='1'; panel('srv-apps-btn').click(); openAdd(); }
     updateStats();
     var others = list(d.docker && d.docker.items).filter(function (c) { return !c.app; }), removed = list(d.removed);
-    region(panel('srv-app-more'), sig([others, removed, dockOk]), function () {
+    region(panel('srv-app-more'), sig([others, removed, dockOk, apps().map(function(a){return [a.id,a.state];})]), function () {
       return [
         others.length ? h('fieldset', null, h('legend', null, t('Andre programmer i Docker')),
           h('p', {class: 'status srv-note'}, t('Containere, som ikke er sat op her på siden. De kan startes og stoppes, men ikke ændres.')),
@@ -755,8 +764,13 @@ JS = r"""
   }
   function removedRow(r) {
     var name = typeof r === 'string' ? r : String(r.name || r.id || '');
-    var info = typeof r === 'string' ? '' : [r.time ? when(r.time) : '', r.size != null ? (typeof r.size === 'number' ? bytes(r.size) : String(r.size)) : ''].filter(Boolean).join(' · ');
+    var info = typeof r === 'string' ? '' : [r.kind === 'backup' ? r.backups + ' × backup' : '', r.time ? when(r.time) : '', r.size != null ? (typeof r.size === 'number' ? bytes(r.size) : String(r.size)) : ''].filter(Boolean).join(' · ');
     return h('div', {class: 'list-row'}, ico('archive'), h('div', {class: 'grow'}, h('b', null, typeof r === 'string' ? name : String(r.app || name)), info ? h('div', {class: 'xs dim'}, info) : h('div', {class: 'xs dim srv-mono'}, name)),
+      r.kind === 'data' ? btn(t('Hent tilbage'), 'archive', function () {
+        ask({title:t('Hent tilbage'),text:t('De nuværende data gemmes separat. Appen skal være installeret og stoppet.'),ok:t('Hent tilbage'),check:t('Jeg vil skifte data')}).then(function(ok){
+          if(ok) run({do:'data',verb:'restore',name:name,app:r.app});
+        });
+      }, 'light', {disabled: !apps().some(function(a){return a.id===r.app && !a.running && a.state!=='running';})}) : null,
       btn(t('Slet for altid'), 'trash', function () {
         ask({title: t('Slet {0} for altid?', name), text: t('Dataene kan ikke hentes tilbage bagefter.'), ok: t('Slet for altid'), check: t('Ja, slet dataene')})
           .then(function (ok) { if (ok) run({do: 'data', verb: 'delete', name: name}, t('Dataene er slettet.')); });
@@ -849,6 +863,8 @@ JS = r"""
     return s.length >= 2 ? s : (s + '-app').replace(/^-/, '');
   }
   function openAdd() {
+    if (document.querySelector('dialog.srv-dlg[open]')) return;
+    root.dataset.shop='1';
     var grid = h('div', {class: 'srv-cat'}, h('p', {class: 'status'}, t('Henter…'))), d;
     d = dialog(t('Tilføj app'), [h('p', {class: 'status'}, t('Vælg en færdig app. Den er sat op på forhånd, så du kun skal tage stilling til få ting.')), grid], null, {wide: true, light: true});
     var installed = {};
@@ -1097,7 +1113,7 @@ JS = r"""
     tab.hidden = !sb;
     if (!sb) { if (tab.getAttribute('aria-selected') === 'true') panel('srv-apps-btn').click(); return; }
     var standbyApps = apps().filter(function (a) { return a.mode === 'standby'; });
-    region(panel('srv-reserve'), sig([sb, d.main_down, standbyApps.map(function (a) { return [a.id, a.name, a.state]; }), EN]), function () {
+    region(panel('srv-reserve'), sig([sb, d.standby_services, d.main_down, standbyApps.map(function (a) { return [a.id, a.name, a.state]; }), EN]), function () {
       var info = standbyInfo(sb);
       var kv = function (label, icon, value) { return h('div', null, h('div', {class: 'k'}, ico(icon), label), h('div', {class: 'v'}, value)); };
       var mainUp = sb.online === false || sb.main === false || d.main_down === true ? t('Svarer ikke') : (sb.online === true || sb.main === true || d.main_down === false ? t('Svarer') : t('Ukendt'));
@@ -1109,9 +1125,11 @@ JS = r"""
         : btn(t('Overtag nu'), 'shield-check', function () {
             ask({title: t('Overtag fra hovedserveren?'), text: t('Denne maskine begynder at køre i stedet for hovedserveren. Gør det kun, hvis hovedserveren er nede.'), ok: t('Overtag nu'), check: t('Ja, hovedserveren er nede')})
               .then(function (ok) { if (ok) run({do: 'standby', verb: 'overtag'}, t('Reserven har fået besked.')); });
-          }, 'danger', {disabled: !sb.ok});
+          }, 'danger', {disabled: !sb.ok || d.main_down !== true});
       return [
         h('fieldset', null, h('legend', null, t('Reserve')),
+          !info.active && d.main_down !== true ? h('p',null,t('Overtagelse kræver et aktuelt signal om, at hovedserveren er nede.')) : null,
+          list(d.standby_services).map(function(x){return h('div',null,x.name || x.unit || String(x), ' · ', x.state || '');}),
           h('div', {class: 'srv-app-head'}, h('span', {class: 'fd-dot c-' + info.cls}), h('div', {class: 'srv-app-name'}, h('b', null, info.title), h('span', {class: 'xs dim'}, info.sub))),
           h('p', {class: 'status srv-note'}, t('Reserven står klar på denne maskine og overtager selv, hvis hovedserveren går ned.')),
           h('div', {class: 'kv-grid'},

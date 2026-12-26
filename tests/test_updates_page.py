@@ -137,10 +137,10 @@ class UpdatesPageTest(unittest.TestCase):
         self.assertEqual(SERVER.ui_assets.INTER_WOFF2[:4], b"wOF2")
         for path in ("/static/app.css", "/static/app.js", "/static/inter.woff2"):
             self.assertIn(path, SERVER.STATIC_ASSETS)
-        # Forslag A (Command, dark, side menu) is the default until another look is saved in the browser.
-        self.assertIn("g('kw-skin','command')", SERVER.PAGE_HEAD)
+        # Glød (dark, top menu) is the default until another look is saved in the browser.
+        self.assertIn("g('kw-skin','ember')", SERVER.PAGE_HEAD)
         self.assertIn("g('kw-theme','dark')", SERVER.PAGE_HEAD)
-        self.assertIn("g('kw-nav','side')", SERVER.PAGE_HEAD)
+        self.assertIn("g('kw-nav','top')", SERVER.PAGE_HEAD)
         settings = SERVER.render_settings(dict(SERVER.DEFAULTS, KIOSK_NAME="Test kiosk"))
         self.assertIn('id="udseende"', settings)
         self.assertIn('data-look="preset" data-value="b"', settings)

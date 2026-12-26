@@ -68,9 +68,9 @@ APP_CSS = r"""/* Fælles designsystem for Spamfilter, Kiosk Warden og Dantherm �
   --red-f: #ff6b6b; --red-fh: #fa5252;
 }
 /* Command (fleetdeck.css + skin.tsx: primær fleet) */
-[data-theme='light'][data-skin='command'] { --body: #f7f7f8; --fd-side: #fbfbfc; --fd-card: #ffffff; --fd-border: #e4e4e7; --fd-chip: #f4f4f5; --fd-shadow: 0 1px 2px rgba(0,0,0,.04);
+[data-theme='light']:is([data-skin='command'],[data-skin='ember']) { --body: #f7f7f8; --fd-side: #fbfbfc; --fd-card: #ffffff; --fd-border: #e4e4e7; --fd-chip: #f4f4f5; --fd-shadow: 0 1px 2px rgba(0,0,0,.04);
   --primary: #2563eb; --primary-hover: #1854d1; --primary-light: #d2e0ff; --primary-light-hover: #a3bffa; --primary-lc: #003fa6; }
-[data-theme='dark'][data-skin='command'] { --body: #0b0b0d; --fd-side: #0f0f12; --fd-card: #141417; --fd-border: #232328; --fd-chip: #1c1c21; --fd-shadow: none;
+[data-theme='dark']:is([data-skin='command'],[data-skin='ember']) { --body: #0b0b0d; --fd-side: #0f0f12; --fd-card: #141417; --fd-border: #232328; --fd-chip: #1c1c21; --fd-shadow: none;
   --default: #1c1c21; --default-border: #2c2c33; --input: #1c1c21; --input-bd: #2c2c33; --tab-border: #2c2c33; --switch-off-bd: #2c2c33; --menu-bd: #2c2c33; --kbd-bg: #1c1c21; --kbd-bd: #2c2c33;
   --primary: #3270f0; --primary-hover: #2563eb; --primary-light: rgb(0,32,83); --primary-light-hover: rgb(0,44,116); --primary-lc: #e8f1ff; }
 /* Aurora (fleetdeck.css + skin.tsx: primær indigo) */
@@ -729,7 +729,7 @@ APP_JS = r"""// Kiosk Warden UI: appearance (Fleetdeck Command/Aurora), menus, "
   'use strict';
   var root = document.documentElement;
   var KEYS = { skin: 'kw-skin', theme: 'kw-theme', nav: 'kw-nav' };
-  var DEFAULTS = { skin: 'command', theme: 'dark', nav: 'side' };
+  var DEFAULTS = { skin: 'ember', theme: 'dark', nav: 'top' };
   var PRESETS = { a: { skin: 'command', theme: 'dark', nav: 'side' }, b: { skin: 'aurora', theme: 'light', nav: 'top' } };
 
   function get(key) { try { return localStorage.getItem(KEYS[key]) || DEFAULTS[key]; } catch (_) { return DEFAULTS[key]; } }
@@ -1747,3 +1747,105 @@ def icon(name, cls=""):
     """Inline Tabler icon as SVG (16 px by default, styled by svg.i)."""
     extra = f" {cls}" if cls else ""
     return f'<svg class="i{extra}" viewBox="0 0 24 24" aria-hidden="true">{ICONS.get(name, "")}</svg>'
+
+APP_CSS += r"""
+.ember-map,.ember-nav {display:none}
+[data-skin=ember] {--heat:#ff883e;--primary:#b8430a!important;--primary-hover:#953404!important;--primary-light:#ff883e24!important;--primary-lc:var(--heat)!important}
+[data-theme=dark][data-skin=ember]{--body:#111419;--fd-card:#1c2027;--fd-side:#15181e;--fd-border:#313741;--text:#e2e5eb;--dimmed:#abb4c1}
+[data-theme=light][data-skin=ember]{--heat:#ad3800;--dimmed:#536071}
+[data-skin=ember] .fd-header{border-top:3px solid #ff883e}
+[data-skin=ember] .ember-map{display:block;padding:0;overflow:hidden}
+@media(min-width:1100px){
+[data-skin=ember][data-nav=top] .ember-nav{display:flex;align-items:center}
+[data-skin=ember] .fd-topnav{display:none!important}
+[data-skin=ember] .fd-header .ctx{display:none}
+[data-skin=ember] .fd-top{padding:9px}
+}
+[data-skin=ember] .fd-top[data-active]{color:var(--heat);box-shadow:inset 0 -2px var(--heat);background:transparent}
+.em-alert{padding:14px 22px;font-size:17px;font-weight:650;border-bottom:1px solid var(--fd-border)}
+.em-alert.warn{background:#ff883e13;color:var(--heat)}
+.em-flow{display:grid;grid-template-columns:1fr .65fr 1.5fr .65fr 1fr;align-items:center;padding:26px 5%;background:radial-gradient(var(--fd-border) .8px,transparent 1px) 0 0/14px 14px}
+.em-flow a{display:grid;text-align:center;justify-items:center;gap:6px;color:var(--bright);text-decoration:none;font-size:17px}
+.em-flow a:hover{color:var(--heat)}
+.em-flow small,.em-box div{color:var(--dimmed);font-size:13px}
+.em-flow .tower{width:60px;fill:var(--fd-chip);stroke:var(--dimmed)}
+.tower .led{fill:var(--heat);stroke:none}
+.em-flow .em-box,#emApps a{border:1px solid var(--fd-border);background:var(--fd-side);border-radius:11px;padding:12px}
+.em-flow .em-box{border-top:3px solid var(--heat);padding:20px;justify-items:stretch;box-shadow:0 10px 24px #0002}
+.em-box strong{font-size:24px}
+.em-box div{text-align:left;margin-top:6px}
+.em-box meter{width:100%;height:12px}
+.em-box meter::-webkit-meter-optimum-value{background:var(--heat)}
+#emApps{display:grid;gap:6px;min-width:0}
+#emApps a{display:flex;font-size:14px;text-align:left;overflow-wrap:anywhere}
+#emApps a:before{content:'';flex:none;width:8px;height:8px;border-radius:100%;background:var(--dimmed)}
+#emApps .on:before{background:#52d6af}
+.em-wire{height:2px;background:var(--fd-border);overflow:hidden}
+.em-wire.live:after{content:'';display:block;width:28%;height:100%;background:var(--heat);animation:emPulse 3s linear infinite}
+@keyframes emPulse{from{transform:translateX(-100%)}to{transform:translateX(360%)}}
+@media(prefers-reduced-motion:reduce){.em-wire.live:after{animation:none;width:100%}}
+@media(max-width:680px){.em-flow{grid-template-columns:1fr;padding:16px;gap:8px}.em-wire{display:none}.em-flow>a:first-child{display:flex;justify-content:center}.em-flow .tower{width:26px}#emApps{grid-template-columns:1fr 1fr}.em-flow .em-box{padding:12px}}
+"""
+APP_JS += r"""
+(function(){
+ const map=document.querySelector('.ember-map'), nav=document.querySelector('.ember-nav');
+ function route(){
+   const hash=location.hash, shop=hash==='#butik';
+   if(location.pathname==='/server'){
+     const key=shop?'srv-apps':hash.slice(1);
+     if(['srv-apps','srv-services','srv-machine','srv-reserve'].includes(key))document.getElementById(key+'-btn')?.click();
+     if(shop)document.getElementById('srv-add')?.click();
+   }
+   if(nav)nav.querySelectorAll('a[href]').forEach(a=>a.toggleAttribute('data-active',a.pathname===location.pathname && a.hash===(hash|| (location.pathname==='/server'?'#srv-apps':''))));
+ }
+ route();window.addEventListener('hashchange',route);
+ if(!map)return;
+ const alert=document.getElementById('emAlert'), host=document.getElementById('emHost'), box=document.getElementById('emApps');
+ const wires=map.querySelectorAll('.em-wire');
+ async function poll(){
+ if(document.hidden||document.documentElement.dataset.skin!=='ember')return;
+ let d={};
+ try{const r=await fetch('/api/server',{cache:'no-store'});if(r.ok)d=await r.json()}catch{}
+ const en=document.documentElement.lang==='en';
+ const issues=[];
+ const kiosk=document.querySelector('.fd-kpi-hero .val')?.textContent;
+ if(!['Kører','Running'].includes(kiosk))issues.push('Kiosk · '+kiosk);
+ if(!d.ok)issues.push(d.setup?(en?'Server setup required':'Serverdelen mangler opsætning'):(en?'Server status unavailable':'Serverstatus er utilgængelig'));
+ if(d.main_down===true)issues.push((en?'TH-Beast is offline':'TH-Beast svarer ikke'));
+ if(d.ok&&!d.docker?.ok)issues.push((en?'Docker unavailable':'Docker er ikke klar'));
+ const apps=d.apps||[];
+ function dismissed(id){try{return !!JSON.parse(sessionStorage.getItem('kw-srv-seen')||'{}')[id]}catch{return false}}
+ const checked=new Set();
+ for(const j of (d.jobs||[])){
+   if(checked.has(j.app))continue;
+   checked.add(j.app);
+   if(j.state==='failed' && !dismissed(j.id))issues.push((j.app||j.what)+(en?' · job failed':' · opgave fejlet'));
+ }
+ for(const a of apps)if(a.state==='failed'||a.state==='dead'||a.state==='missing')issues.push(a.name+' · '+a.state);
+ host.textContent=d.main_down===true?(en?'Offline':'Svarer ikke'):d.main_down===false?(en?'Online':'Svarer'):(en?'Unknown':'Ukendt');
+ wires[0].classList.toggle('live',d.main_down===false);
+ wires[1].classList.toggle('live',!!d.docker?.ok);
+ const rows=apps.slice(0,4).map(a=>[a.name,a.running||a.state==='running']);
+ if(!rows.length||apps.length>4)rows.push([apps.length>4?(en?'All apps (':'Alle apps (')+apps.length+')':'Docker',false]);
+ const sig=JSON.stringify(rows);
+ if(box.dataset.sig!==sig){box.dataset.sig=sig;box.replaceChildren(...rows.map(([name,on])=>{const a=document.createElement('a');a.href='/server#srv-apps';a.textContent=name;if(on)a.className='on';return a}))}
+ alert.classList.toggle('warn',!!issues.length);
+ alert.textContent=issues.length?(en?'Needs attention · ':'Kræver din handling · ')+issues.join(' · '):(en?'Kiosk running · ':'Kiosken kører · ')+apps.filter(a=>a.running||a.state==='running').length+(en?' apps running':' apps i drift');
+ }
+ poll();setInterval(poll,15000);
+})();
+"""
+
+APP_CSS += """
+[data-skin=ember]{--fd-logo-a:#d75919;--fd-logo-b:#9d3005}
+@media(min-width:1000px){
+[data-skin=ember] #srv-app-grid{grid-template-columns:1fr;gap:6px}
+[data-skin=ember] .srv-app{display:grid;grid-template-columns:minmax(290px,1fr) minmax(115px,.5fr) minmax(350px,1fr);align-items:center;padding:14px 18px}
+[data-skin=ember] .srv-app .srv-acts{grid-column:3;grid-row:1;justify-content:flex-end;margin:0}
+[data-skin=ember] .srv-app .srv-job{grid-column:1/-1}
+}
+@media(prefers-reduced-motion:no-preference){
+[data-skin=ember] .srv-app,[data-skin=ember] .tab-panel:not([hidden]){animation:glowIn .22s ease-out}
+@keyframes glowIn{from{opacity:.55;transform:translateY(4px)}}
+}
+"""

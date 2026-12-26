@@ -126,6 +126,8 @@ DEFAULTS = {
 # at the response boundary so dynamic messages and every page follow the same
 # setting without duplicating templates or rebuilding the browser DOM.
 ENGLISH_TEXT = {
+    "Overblik": "Overview", "Lager": "Storage", "Skærm": "Display", "Glød": "Ember",
+    "– varm orange og serveroverblik": "– warm orange and server overview",
     "Opsætning": "Setup",
     "Velkommen til Kiosk Warden": "Welcome to Kiosk Warden",
     "Opret administrator-login for at beskytte Kiosk Warden, før du gør noget andet.": "Create an administrator login to protect Kiosk Warden before doing anything else.",
@@ -1234,7 +1236,7 @@ def render_logo(size=30, cls=""):
 PAGE_HEAD = """<!doctype html>
 <html lang="en">
 <head>
-<script>(function(){{var d=document.documentElement,g=function(k,v){{try{{return localStorage.getItem(k)||v}}catch(e){{return v}}}},t=g('kw-theme','dark');if(t==='auto')t=window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';var s=g('kw-skin','command');d.setAttribute('data-skin',s);d.setAttribute('data-theme',t);d.setAttribute('data-nav',s==='glass'?'side':g('kw-nav','side'));if(g('kioskwarden.nav.collapsed','')==='1')d.classList.add('nav-collapsed');}})();</script>
+<script>(function(){{var d=document.documentElement,g=function(k,v){{try{{return localStorage.getItem(k)||v}}catch(e){{return v}}}},t=g('kw-theme','dark');if(t==='auto')t=window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';var s=g('kw-skin','ember');d.setAttribute('data-skin',s);d.setAttribute('data-theme',t);d.setAttribute('data-nav',s==='glass'?'side':g('kw-nav','top'));if(g('kioskwarden.nav.collapsed','')==='1')d.classList.add('nav-collapsed');}})();</script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0b0b0d">
@@ -1354,6 +1356,7 @@ def _look_menu_items():
         '<div class="lbl">Stil</div>'
         + item("skin", "command", "Command", "– skarp og rolig")
         + item("skin", "aurora", "Aurora", "– farver og glas")
+        + item("skin", "ember", "Glød", "– varm orange og serveroverblik")
         + item("skin", "glass", "Glas", "– blåt glas, grå skinne")
         + '<hr><div class="lbl">Tema</div>'
         + item("theme", "light", "Lyst", left="sun")
@@ -1377,7 +1380,7 @@ def render_look_panel():
   <p class="status">Gemmes i denne browser. Standard er forslag A.</p>
   <div class="look-row"><span>Forslag</span>{seg("preset", [("a", "A · Command, mørk, sidemenu"), ("b", "B · Aurora, lys, topmenu")])}</div>
   <div class="look-row look-nav"><span>Menu</span>{seg("nav", [("side", "I siden"), ("top", "I toppen")])}</div>
-  <div class="look-row"><span>Stil</span>{seg("skin", [("command", "Command"), ("aurora", "Aurora"), ("glass", "Glas")])}</div>
+  <div class="look-row"><span>Stil</span>{seg("skin", [("ember", "Glød"), ("command", "Command"), ("aurora", "Aurora"), ("glass", "Glas")])}</div>
   <div class="look-row"><span>Tema</span>{seg("theme", [("light", "Lyst"), ("dark", "Mørkt"), ("auto", "Som systemet")])}</div>
 </fieldset>
 """
@@ -1482,6 +1485,9 @@ def render_nav(active, conf=None):
         )
     top = '<div class="fd-topnav only-desktop">' + "".join(top_parts) + "</div>"
 
+    links = [("/", "Overblik"), ("/server#srv-apps", "Docker"), ("/server#butik", "Apps"),
+             ("/server#srv-machine", "Lager"), ("/server#srv-services", "Tjenester"), ("/control", "Skærm")]
+    top += '<div class="ember-nav">' + ''.join(f'<a class="fd-top" href="{url}">{label}</a>' for url,label in links) + top_parts[-1].replace('class="fd-drop">', 'class="fd-drop"><a href="/vnc">Fjernstyring</a>') + '</div>'
     search = render_search(items)
 
     tone, health = _header_status()
@@ -1601,7 +1607,7 @@ def render_look_panel_compact():
     def seg(key, options):
         return '<div class="seg">' + "".join(f'<button type="button" data-look="{key}" data-value="{v}">{l}</button>' for v, l in options) + "</div>"
     return (seg("preset", [("a", "Forslag A"), ("b", "Forslag B")])
-            + seg("skin", [("command", "Command"), ("aurora", "Aurora"), ("glass", "Glas")])
+            + seg("skin", [("ember", "Glød"), ("command", "Command"), ("aurora", "Aurora"), ("glass", "Glas")])
             + seg("theme", [("light", "Lyst"), ("dark", "Mørkt"), ("auto", "Som systemet")]))
 
 
@@ -1843,6 +1849,23 @@ def render_dashboard(conf, message=None, error=None, chart_range=None):
     hero_value = "Kører" if healthy else ("Fejl" if health_state == "OFF" or not stats["chrome_running"] else (health_state if health_state not in ("", "?") else "Ukendt"))
     hero_sub = f'Chrome {chrome_label.lower()} · {health_state if health_state not in ("", "?") else "ukendt"}'
 
+    body += f"""
+<section class="ember-map paper">
+<div class="em-alert" id="emAlert" role="status"></div>
+<div class="em-flow">
+<a href="/server#srv-reserve"><svg class="tower" viewBox="0 0 74 96" aria-hidden="true">
+          <rect class="body" x="8" y="4" width="58" height="88" rx="9"/>
+          <rect class="slot" x="17" y="16" width="40" height="7" rx="2"/>
+          <rect class="slot" x="17" y="28" width="40" height="7" rx="2"/>
+          <rect class="slot" x="17" y="40" width="40" height="7" rx="2"/>
+          <circle class="led" cx="25" cy="76" r="3"/><circle class="led b" cx="37" cy="76" r="3"/><circle class="led c" cx="49" cy="76" r="3"/>
+        </svg><strong>TH-Beast</strong><small id="emHost">Ukendt</small></a>
+<div class="em-wire"></div>
+<a class="em-box" href="/control"><strong>{esc(conf.get('KIOSK_NAME') or 'Kiosk')}</strong><small>{esc(hero_sub)}</small>
+<div>CPU · {esc(cpu_val)}</div><meter min="0" max="100" value="{float(live.get('cpu') or 0)}"></meter>
+<div>RAM · {esc(ram_val)}</div><meter min="0" max="100" value="{float(stats['ram_percent'] or 0)}"></meter></a>
+<div class="em-wire"></div><div id="emApps"><a href="/server#srv-apps">Docker</a></div>
+</div></section>"""
     body += '<div class="kpis">'
     body += (f'<div class="paper kpi fd-kpi-hero"><div class="lbl">{icon("device-tv")}Kiosk</div><div class="val">{esc(hero_value)}</div>'
              f'<div class="sub">{esc(hero_sub)}</div></div>')
