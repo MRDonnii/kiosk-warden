@@ -25,6 +25,7 @@ DISK_MIN_BYTES = 1_000_000_000
 DISK_MIB = 1024 * 1024
 DISK_WAIT = 30  # seconds for a new partition to show up
 DISK_SIZE_SECONDS = 8  # for counting what takes up the space, all places together
+DISK_VM_SYSTEM = "/srv/kiosk-vm"  # VM_SYSTEM of the vms module: the system disk's machines
 DISK_HEALTH_SECONDS = 40  # for asking all disks how they are; the page waits for the answer
 DISK_MKFS_SECONDS = 3600
 
@@ -567,6 +568,17 @@ def disk_measure(root, deadline):
     return sizes, complete
 
 
+def disk_measure_beside(folder, place, deadline):
+    """(bytes, complete) of a folder outside a place that still counts as part of it. 0 when it is on another file system."""
+    try:
+        if os.lstat(folder).st_dev != os.stat(place).st_dev:
+            return 0, True
+    except OSError:
+        return 0, True
+    sizes, complete = disk_measure(folder, deadline)
+    return sum(sizes.values()), complete
+
+
 def disk_place_rows(conf, units):
     deadline = time.monotonic() + DISK_SIZE_SECONDS
     rows = []
@@ -584,6 +596,11 @@ def disk_place_rows(conf, units):
             rows.append(row)
             continue
         sizes, complete = disk_measure(path, deadline) if probe == path else ({}, True)
+        if place["id"] == "system":  # the system disk's machines have their own folder beside the place
+            machines, all_of_it = disk_measure_beside(DISK_VM_SYSTEM, probe, deadline)
+            if machines:
+                sizes["vms"] = sizes.get("vms", 0) + machines
+            complete = complete and all_of_it
         sizes["other"] = sizes.get("other", 0) + max(0, usage.used - sum(sizes.values()))
         row.update(total=usage.total, free=usage.free, partial=not complete,
                    parts=[{"what": k, "bytes": v} for k, v in sorted(sizes.items()) if v] + [{"what": "free", "bytes": usage.free}])
