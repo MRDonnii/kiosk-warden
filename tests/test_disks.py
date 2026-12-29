@@ -337,6 +337,7 @@ class ListTest(Pretend):
 
     def test_places_and_what_fills_them(self):
         data = self.t / "srv/reserve/kiosk"
+        self.write("etc/stacks/jellyfin.json", json.dumps({"id": "jellyfin", "name": "Jellyfin"}))
         for rel, size in (("filer/a.bin", 300_000), ("jellyfin/b.bin", 200_000), ("vm/disk.img", 100_000)):
             path = self.write(f"srv/reserve/kiosk/{rel}", "")
             path.write_bytes(b"x" * size)
@@ -1033,7 +1034,10 @@ class SharingGroupTest(Pretend):
         other = types.SimpleNamespace(gr_gid=os.getgid() + 1)
         with mock.patch.object(self.m.grp, "getgrnam", lambda name: other):
             self.assertIn("andre end root", self.m.place_error(drive, []))
-        (self.t / "mounts").write_text(f"/dev/sdb1 {drive} ext4 rw 0 0\n")  # rights somebody chose, not the mount
+        (self.t / "mounts").write_text(f"/dev/sdb1 {drive} ext4 rw 0 0\n")  # a whole drive that is shared
+        self.assertIsNone(self.m.place_error(drive, []))
+        self.assertTrue(self.m.root_only_path(inside))
+        (self.t / "mounts").write_text("/dev/sda1 / ext4 rw 0 0\n")  # the drive is not there: a folder on the system disk
         self.assertIn("andre end root", self.m.place_error(drive, []))
         self.assertFalse(self.m.root_only_path(inside))
 
@@ -1042,9 +1046,12 @@ class SharingGroupTest(Pretend):
         for name in ("delt", "filer", "vm", "plex"):
             (place / name).mkdir(exist_ok=True)
             (place / name / "a.bin").write_bytes(b"x" * 8192)
+        self.write("etc/apps/plex.json", json.dumps({"id": "plex", "name": "Plex"}))
+        (place / "Ferie").mkdir()
+        (place / "Ferie/a.bin").write_bytes(b"x" * 8192)
         sizes, complete = self.m.disk_measure(str(place), self.m.time.monotonic() + 30)
         self.assertTrue(complete)
-        self.assertEqual(sorted(sizes), ["apps", "files", "vms"])
+        self.assertEqual(sorted(sizes), ["apps", "files", "folders", "vms"])
         self.assertGreater(sizes["files"], sizes["apps"])
 
 
@@ -1167,7 +1174,9 @@ class ReleaseTest(Pretend):
                   "Plex"),
                  ("samba/kiosk-warden.conf", f"[film]\n   path = {self.path}/film\n", "kiosk-warden.conf"),
                  ("libvirt/kw-win.xml", f"<source file='{self.path}/vm/win.qcow2'/>", "kw-win.xml"),
-                 ("state/stacks/jellyfin.json", json.dumps({"place": "usb"}), "jellyfin.json")]
+                 ("state/stacks/jellyfin.json", json.dumps({"place": "usb", "name": "Jellyfin"}), "appen Jellyfin"),
+                 ("state/shares.json", json.dumps({"shares": {"film": {"name": "Film", "place": "usb"}, "x": {"name": "Andet", "place": "data"}}}),
+                  "den delte mappe Film")]
         for rel, text, name in cases:
             path = self.write(rel, text)
             self.assertIn(name, self.refused(self.release), rel)

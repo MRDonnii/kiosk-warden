@@ -90,8 +90,8 @@ EN = {
     "Mappen findes ikke på disken.": "The folder does not exist on the disk.",
     "Mappen er blevet til en genvej, så den deles ikke.": "The folder has turned into a link, so it is not shared.",
     "Ingen har adgang. Vælg en bruger, ellers deles mappen ikke.": "Nobody has access. Pick a user, or the folder is not shared.",
-    "Drevet lader kun delingsbrugerne læse, så ingen kan skrive i mappen endnu. Tag drevet i brug igen under Diske.":
-        "The drive only lets the sharing users read, so nobody can write in the folder yet. Take the drive into use again under Disks.",
+    "Drevet lader kun delingsbrugerne læse, så ingen kan skrive i mappen endnu. Tag drevet i brug igen under Drev.":
+        "The drive only lets the sharing users read, so nobody can write in the folder yet. Take the drive into use again under Drives.",
     "Gruppen til delte mapper kunne ikke oprettes.": "The group for shared folders could not be created.",
     "Delingens navn må være højst 40 bogstaver, tal, mellemrum, - og _, og skal starte med et bogstav eller tal.":
         "A share name is at most 40 letters, digits, spaces, - and _, and starts with a letter or a digit.",
@@ -130,8 +130,8 @@ EN = {
     "Mappen overlapper den delte mappe": "The folder overlaps the shared folder",
     ". Vælg en anden mappe.": ". Pick another folder.",
     "Mappen kunne ikke oprettes": "The folder could not be created",
-    "Drevet styrer selv rettighederne og lukker delingsbrugerne ude. Tag drevet i brug igen under Diske.":
-        "The drive decides the permissions itself and locks the sharing users out. Take the drive into use again under Disks.",
+    "Drevet styrer selv rettighederne og lukker delingsbrugerne ude. Tag drevet i brug igen under Drev.":
+        "The drive decides the permissions itself and locks the sharing users out. Take the drive into use again under Drives.",
     "Der er allerede en delt mappe med det navn.": "There is already a shared folder with that name.",
     "Der kan ikke være flere delte mapper.": "There cannot be more shared folders.",
     "Stedet og mappen kan ikke ændres. Fjern delingen, og opret den igen.":
@@ -140,8 +140,8 @@ EN = {
         "The folder cannot be reached right now, so Time Machine cannot be changed.",
     "Mappen kan ikke nås lige nu. Sæt drevet i, og prøv igen.": "The folder cannot be reached right now. Connect the drive and try again.",
     "Retter rettigheder": "Fixing permissions",
-    "Drevet tillader ikke at rettighederne ændres. Tag drevet i brug igen under Diske.":
-        "The drive does not allow the permissions to be changed. Take the drive into use again under Disks.",
+    "Drevet tillader ikke at rettighederne ændres. Tag drevet i brug igen under Drev.":
+        "The drive does not allow the permissions to be changed. Take the drive into use again under Drives.",
     "Tømmer papirkurven": "Emptying the trash",
     "Papirkurven kunne ikke tømmes helt": "The trash could not be emptied completely",
     "Samba kunne ikke gemme adgangskoden.": "Samba could not save the password.",

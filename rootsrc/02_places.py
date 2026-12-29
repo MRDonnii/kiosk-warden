@@ -8,9 +8,21 @@ PLACE_NEVER = ("/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib32", "/lib
                "/sys", "/usr", "/var")
 MAX_PLACES = 24
 SHARE_GROUP = "kw-share"  # who may write in shared folders: the sharing users and the files page's own user
-# NTFS and exFAT have one set of rights for the whole drive, chosen when it is mounted (group kw-share may write).
-DRIVE_GROUP_FS = ("ntfs3", "exfat")
 DRIVE_MOUNTS = "/proc/self/mounts"
+
+# Warden's own top folders in a place, by what they hold (the apps have a folder with their id beside these).
+PLACE_OWN = {".backup": "backups", ".stack-backup": "backups", ".removed": "trash", ".stack-removed": "trash",
+             "vm": "vms", "vms": "vms"}
+
+
+def app_ids():
+    """The ids of all installed apps, of both kinds. Their folders are never shared, opened or given other rights."""
+    folder = os.path.join(os.path.dirname(APPS), "stacks")
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        names = []
+    return {s["id"] for s in all_specs() if isinstance(s.get("id"), str)} | {n.split(".")[0] for n in names if n.endswith(".json")}
 
 
 def share_gid(create=True):
@@ -28,13 +40,12 @@ def share_gid(create=True):
 
 
 def drive_shared(folder, info):
-    """True when a folder's group write bit is the one its NTFS or exFAT drive is mounted with: kw-share, whose accounts
-    reach files only through Samba and the files page. On any other file system, or for any other group, it is not."""
+    """True when the group that may write in the top folder of a mounted drive is kw-share, whose accounts reach files only
+    through Samba and the files page. NTFS and exFAT are mounted that way; on others it means the whole drive is shared."""
     if folder == DRIVES or not path_inside(folder, DRIVES) or info.st_mode & 0o002 or info.st_gid != share_gid(create=False):
         return False
     mountpoint = os.path.join(DRIVES, folder[len(DRIVES) + 1:].split("/")[0])
-    types = [f[2] for f in (line.split() for line in read_text(DRIVE_MOUNTS).splitlines()) if len(f) > 2 and f[1] == mountpoint]
-    return bool(types) and types[-1] in DRIVE_GROUP_FS
+    return any(len(f) > 1 and f[1] == mountpoint for f in (line.split() for line in read_text(DRIVE_MOUNTS).splitlines()))
 
 
 def path_inside(path, root):

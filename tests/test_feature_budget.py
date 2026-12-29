@@ -62,7 +62,7 @@ class Feature(FeatureCase):
         self.feature("shares")
         self.before("systemctl mask", "install ")
         self.assertIn("samba-vfs-modules", next(x for x in self.order if x.startswith("install ")))
-        for unit in ("smbd.service", "nmbd.service", "wsdd.service", "samba-ad-dc.service"):
+        for unit in ("smbd.service", "nmbd.service", "wsdd-server.service", "wsdd.service", "samba-ad-dc.service"):
             self.assertEqual(self.units()[unit]["UnitFileState"], "masked", unit)
         self.assertEqual(self.host.calls("systemctl enable") + self.host.calls("systemctl start"), [])
         self.assertTrue(self.installed()["shares"])

@@ -516,6 +516,9 @@ def build_spec(raw, conf, catalog, old=None):
     # An app that already has such a name keeps working; a new one would share a folder or a lock with Warden's own things.
     if not old and isinstance(wanted, str) and (wanted in OWN_IDS or wanted.startswith(OWN_ID_STARTS)):
         raise Refused("Navnet bruges af Kiosk Warden selv. Vælg et andet navn.")
+    if not old and isinstance(wanted, str) and APP_ID.fullmatch(wanted) and \
+            os.path.lexists(os.path.join(os.path.dirname(APPS), "stacks", wanted + ".json")):  # also one without containers now
+        raise Refused("Der er allerede en app med det navn")
     if spec.get("id") in conf["reserve"] and spec.get("mode", "always") != "standby":
         raise Refused("Appen er en del af reserven og skal blive ved med at være det.")
     return check_spec(spec, conf, entry)
@@ -757,12 +760,20 @@ def docker(*args, timeout=60, log=None, merge=True):
     return run(["docker", *args], timeout=timeout, log=log, merge=merge)
 
 
+def docker_says(out, fallback):
+    """Docker's own last line, except where the page can say it better."""
+    taken = re.search(r":([0-9]{1,5})(?:/(?:tcp|udp))?\b[^\n]*(?:address already in use|port is already allocated)", out)
+    if taken:
+        return f"Porten {taken[1]} bruges lige nu af et andet program på maskinen. Stop det, eller giv appen en anden port."
+    return last_line(out, fallback)
+
+
 def docker_ok(*args, timeout=60, log=None, fallback="Docker kunne ikke udføre det"):
     code, out = docker(*args, timeout=timeout, log=log)
     if code == 127:
         raise Refused("Docker er ikke installeret")
     if code:
-        raise Refused(last_line(out, fallback))
+        raise Refused(docker_says(out, fallback))
     return out
 
 
@@ -866,6 +877,8 @@ def pull(conf, image, job, required):
         if required or not after:
             raise Refused("Programmet kunne ikke hentes: " + last_line(out, "ukendt fejl"))
         job.say("Kunne ikke hente en ny version; bruger den, der allerede er her")
+        if isinstance(job, Job):  # "ok" alone would read as "updated"
+            job.save(warning="En ny version kunne ikke hentes, så den, der allerede var her, bruges stadig.")
         return after["id"]
     if not before or before["id"] != after["id"]:
         remember_image(after["id"], image)  # an image that was already here is not ours to clean up
@@ -1029,6 +1042,15 @@ def prune_jobs():
                 pass
 
 
+def interrupted(job):
+    """What an ended job says. Only an app's own jobs put things back; the others are simply started again."""
+    what = str(job.get("what"))
+    if job.get("phase") == "committed":
+        return "Jobbet blev afbrudt til sidst, men ændringen er gennemført. Se, om appen kører."
+    return "Jobbet blev afbrudt (fx af en genstart). " + (
+        "Det, der var gjort, er rullet tilbage." if what in APP_JOBS or what.startswith("stack-") else "Start det igen.")
+
+
 def settle_app(conf, app, held):
     """Marks dead jobs of an app as failed and rolls back what they left. The caller holds the app's lock when held=True."""
     if not held:
@@ -1041,7 +1063,7 @@ def settle_app(conf, app, held):
             continue
         if job["state"] == "running" or time.time() - job.get("t", 0) > QUEUE_TIMEOUT:
             job.update(state="failed", finished=now(),
-                       error="Jobbet blev afbrudt (fx af en genstart). Det, der var gjort, er rullet tilbage." if job["state"] == "running"
+                       error=interrupted(job) if job["state"] == "running"
                        else "Jobbet startede ikke")
             save_job(job)
             try:
@@ -1253,7 +1275,7 @@ def swap(conf, job, spec, entry, current):
             except Refused as again:
                 job.say(f"Den gamle version kunne ikke starte: {again}")
         if isinstance(exc, Refused):
-            raise Refused(f"{exc}. Den gamle version kører videre.") from None
+            raise Refused(f"{str(exc).rstrip('.')}. Den gamle version kører videre.") from None
         raise
     write_spec(spec)
     job.save(phase="committed")
@@ -2604,6 +2626,7 @@ def recover_all(conf, boot=False):
         if stop:
             run(["systemctl", "stop", "--no-block", row["unit"]])
     clean_backup_tmp()
+    clean_tmp()
     if containers() is None:
         settle_all(conf, modules_only=True)
         return {"recovered": 0}
@@ -2617,12 +2640,26 @@ def recover_all(conf, boot=False):
             c = next((c for c in items if c["name"] == spec["id"] and c["app"] == spec["id"]), None)
             if c and c["running"]:
                 docker("stop", c["id"], timeout=180)
+    return {}
+
+
+def clean_tmp():
+    """What killed jobs left in the work folder. Nothing in use is this old: no job lives a day or through a restart."""
     tmp = os.path.join(STATE, "tmp")
+    up = read_text("/proc/uptime").split()
+    booted = time.time() - float(up[0]) if up else 0
     for name in os.listdir(tmp) if os.path.isdir(tmp) else []:
         path = os.path.join(tmp, name)
-        if name.endswith(".env") and time.time() - os.lstat(path).st_mtime > 3600:
-            os.unlink(path)
-    return {}
+        try:
+            info = os.lstat(path)
+            if info.st_mtime >= booted and time.time() - info.st_mtime < (3600 if name.endswith(".env") else 86400):
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                os.unlink(path)
+        except OSError:
+            continue
 
 
 def update_helper(version):
@@ -2875,9 +2912,21 @@ PLACE_NEVER = ("/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib32", "/lib
                "/sys", "/usr", "/var")
 MAX_PLACES = 24
 SHARE_GROUP = "kw-share"  # who may write in shared folders: the sharing users and the files page's own user
-# NTFS and exFAT have one set of rights for the whole drive, chosen when it is mounted (group kw-share may write).
-DRIVE_GROUP_FS = ("ntfs3", "exfat")
 DRIVE_MOUNTS = "/proc/self/mounts"
+
+# Warden's own top folders in a place, by what they hold (the apps have a folder with their id beside these).
+PLACE_OWN = {".backup": "backups", ".stack-backup": "backups", ".removed": "trash", ".stack-removed": "trash",
+             "vm": "vms", "vms": "vms"}
+
+
+def app_ids():
+    """The ids of all installed apps, of both kinds. Their folders are never shared, opened or given other rights."""
+    folder = os.path.join(os.path.dirname(APPS), "stacks")
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        names = []
+    return {s["id"] for s in all_specs() if isinstance(s.get("id"), str)} | {n.split(".")[0] for n in names if n.endswith(".json")}
 
 
 def share_gid(create=True):
@@ -2895,13 +2944,12 @@ def share_gid(create=True):
 
 
 def drive_shared(folder, info):
-    """True when a folder's group write bit is the one its NTFS or exFAT drive is mounted with: kw-share, whose accounts
-    reach files only through Samba and the files page. On any other file system, or for any other group, it is not."""
+    """True when the group that may write in the top folder of a mounted drive is kw-share, whose accounts reach files only
+    through Samba and the files page. NTFS and exFAT are mounted that way; on others it means the whole drive is shared."""
     if folder == DRIVES or not path_inside(folder, DRIVES) or info.st_mode & 0o002 or info.st_gid != share_gid(create=False):
         return False
     mountpoint = os.path.join(DRIVES, folder[len(DRIVES) + 1:].split("/")[0])
-    types = [f[2] for f in (line.split() for line in read_text(DRIVE_MOUNTS).splitlines()) if len(f) > 2 and f[1] == mountpoint]
-    return bool(types) and types[-1] in DRIVE_GROUP_FS
+    return any(len(f) > 1 and f[1] == mountpoint for f in (line.split() for line in read_text(DRIVE_MOUNTS).splitlines()))
 
 
 def path_inside(path, root):
@@ -2995,14 +3043,17 @@ def place_of(conf, pid):
 # setup: it unmasks and enables them itself. libvirt is started, but its default network (with its own DNS server) never is.
 FEATURE_SETS = {
     "compose": {"name": "Apps (Docker Compose)", "packages": ("docker-compose-v2",), "optional": (), "masks": (), "space_gb": 0.5},
-    "shares": {"name": "Netværksdeling (Samba)", "packages": ("samba", "wsdd"), "optional": ("samba-vfs-modules",),
-               "masks": ("smbd.service", "nmbd.service", "samba-ad-dc.service", "wsdd.service"), "space_gb": 0.5},
+    "shares": {"name": "Netværksdeling (Samba)", "packages": ("samba", "wsdd"), "optional": ("samba-vfs-modules", "wsdd-server", "avahi-daemon"),
+               "masks": ("smbd.service", "nmbd.service", "samba-ad-dc.service", "wsdd.service", "wsdd-server.service"),
+               "space_gb": 0.5},
     "vms": {"name": "Virtuelle maskiner",
             "packages": ("qemu-system-x86", "qemu-utils", "libvirt-daemon-system", "libvirt-clients", "virtinst", "ovmf", "swtpm",
                          "swtpm-tools", "dnsmasq-base", "ipxe-qemu", "novnc", "genisoimage"), "optional": (),
             "masks": ("libvirtd.service", "libvirtd.socket", "libvirtd-ro.socket", "libvirtd-admin.socket",
                       "virtnetworkd.service", "virtnetworkd.socket"), "space_gb": 2.0},
 }
+# wsdd-server: where newer Ubuntus keep the service that makes the machine show up in Windows. avahi-daemon: the name
+# <machine>.local for Macs; the desktop has it, a server install does not.
 # Upgrading one of these would restart containers, DNS or the network while the house depends on them.
 FEATURE_CRITICAL = ("docker.io", "docker-ce", "containerd", "containerd.io", "runc", "unbound", "network-manager", "systemd",
                     "netplan.io")
@@ -3169,6 +3220,7 @@ def feature_work_install(conf, job, spec):
         raise Refused(f"Pakken {missing[0]} blev ikke installeret. Se jobbets log.")
     job.step("Gør klar")
     feature_finish(fid)
+    run_hooks(AFTER_FEATURE, conf, fid)  # the module sets its own things up; if that fails, the page still offers it
 
 
 def feature_command(conf, args):
@@ -3781,6 +3833,11 @@ STACK_UP_SECONDS = 900
 STACK_NO_COMPOSE = "Docker Compose er ikke installeret. Installér pakken Apps først."
 
 
+def stack_secret(key, value):
+    """A password by its name, or an address with one in it (postgres://user:password@host)."""
+    return bool(SECRET.search(key) or isinstance(value, str) and re.search(r"://[^/\s:@]*:[^@\s]+@", value))
+
+
 def stack_dir():
     return os.path.join(os.path.dirname(APPS), "stacks")
 
@@ -3854,9 +3911,10 @@ def stack_sandbox(work):
     """(command prefix, where work is seen inside). Nothing of the machine but /usr is visible to the program."""
     if not STACK_SANDBOX:
         return [], work
-    return (["systemd-run", "--pipe", "--wait", "--quiet", "--collect", "--property=DynamicUser=yes",
+    # ProtectHome: DynamicUser alone means "read-only", which wins over a TemporaryFileSystem on the home folders.
+    return (["systemd-run", "--pipe", "--wait", "--quiet", "--collect", "--property=DynamicUser=yes", "--property=ProtectHome=tmpfs",
              "--property=PrivateNetwork=yes", "--property=PrivateDevices=yes", "--property=ProtectProc=invisible",
-             "--property=TemporaryFileSystem=/etc /var /srv /home /root /mnt /media /opt /run /tmp",
+             "--property=TemporaryFileSystem=/etc /var /srv /boot /mnt /media /opt /run /tmp",
              f"--property=BindReadOnlyPaths={work}:/tmp/kw", "--property=MemoryMax=512M", "--property=RuntimeMaxSec=60",
              "--property=WorkingDirectory=/tmp/kw", "--setenv=HOME=/tmp/kw", "--"], "/tmp/kw")
 
@@ -4554,7 +4612,7 @@ def stack_analyse(conf, project, ctx):
         for key, value in env.items():
             if key == "TZ" and key not in given and key not in (raw.get("environment") or {}):
                 continue
-            envs.append({"service": name, "key": key, "value": value, "secret": bool(SECRET.search(key)),
+            envs.append({"service": name, "key": key, "value": value, "secret": stack_secret(key, value),
                          "help": stack_local(helps.get(key))})
         out["environment"] = env
         depends = {}
@@ -4981,7 +5039,7 @@ def stack_compose_ok(sid, *args, timeout=180, log=None, fallback="Docker kunne i
     if code == 127:
         raise Refused(STACK_NO_COMPOSE)
     if code:
-        raise Refused(clean(last_line(out, fallback), 300))
+        raise Refused(clean(docker_says(out, fallback), 300))
     return out
 
 
@@ -5142,7 +5200,7 @@ def stack_work_install(conf, job, spec):
         except (Refused, OSError) as again:
             job.say(f"Oprydningen lykkedes ikke helt: {again}")
         if isinstance(exc, Refused):
-            raise Refused(f"{exc}. Intet er installeret.") from None
+            raise Refused(f"{str(exc).rstrip('.')}. Intet er installeret.") from None
         if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
             raise Refused("Disken er fuld. Intet er installeret.") from None
         raise
@@ -5196,10 +5254,13 @@ def stack_change(conf, job, record, spec, source, meta, env, ports, accept, pull
     stack_room(place)
     new = stack_record(conf, spec, plan, source, meta, place, env, record)
     project = stack_project(plan, new)
-    running = [c for c in stack_containers(sid) if c["running"]]
-    was = bool(running)
+    mine = stack_containers(sid)
+    was = any(c["running"] for c in mine)
+    # What the app runs on right now, not what the image's name points at: another app with the same image may have moved it.
+    before = read_json(stack_file(sid, ".compose.json")).get("services") or {}
+    runs = {before[c["service"]].get("image"): c["image_id"] for c in mine if c["service"] in before and c["image_id"]}
     refs = sorted({s["image"] for s in project["services"].values()})
-    old_images = [[ref, (image_info(ref) or {}).get("id", "")] for ref in refs]
+    old_images = [[ref, runs.get(ref) or (image_info(ref) or {}).get("id", "")] for ref in refs]
     job.save(stack_place=place["path"], was_running=was, old_images=old_images, phase="pull")
     try:
         fresh = stack_make_folders(new)
@@ -5234,9 +5295,9 @@ def stack_change(conf, job, record, spec, source, meta, env, ports, accept, pull
             job.save(phase=None)
         except (Refused, OSError) as again:
             job.say(f"Den gamle version kunne ikke sættes helt tilbage: {again}")
-            raise Refused(f"{exc}. Den gamle version kunne ikke startes igen: {again}") from None
+            raise Refused(f"{str(exc).rstrip('.')}. Den gamle version kunne ikke startes igen: {again}") from None
         if isinstance(exc, Refused):
-            raise Refused(f"{exc}. Den gamle version kører videre.") from None
+            raise Refused(f"{str(exc).rstrip('.')}. Den gamle version kører videre.") from None
         if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
             raise Refused("Disken er fuld. Den gamle version kører videre.") from None
         raise
@@ -5371,7 +5432,7 @@ def stack_work_restore(conf, job, _spec):
             os.close(dfd)
     except OSError:
         raise Refused("Sikkerhedskopien findes ikke") from None
-    work = f".restore-{job.data['id']}"
+    work, skipped = f".restore-{job.data['id']}", []
     with os.fdopen(fd, "rb") as raw:
         if not stat.S_ISREG(os.fstat(raw.fileno()).st_mode):
             raise Refused("Sikkerhedskopien findes ikke")
@@ -5381,15 +5442,18 @@ def stack_work_restore(conf, job, _spec):
                 job.save(stack_place=path, restore_dir=work, phase="extract")
                 os.close(open_dir(path, work, create=True))
                 job.step("Pakker sikkerhedskopien ud")
-                tar.extractall(os.path.join(path, work), filter=restore_filter(sid), numeric_owner=True)
-        except (tarfile.TarError, EOFError, gzip.BadGzipFile, zlib.error):
+                tar.extractall(os.path.join(path, work), filter=restore_filter(sid, skipped), numeric_owner=True)
+        except BaseException as exc:  # nothing of the app is touched yet: only the unpacked half goes away
             shutil.rmtree(os.path.join(path, work), ignore_errors=True)
-            raise Refused("Sikkerhedskopien er beskadiget") from None
-        except OSError as exc:
-            shutil.rmtree(os.path.join(path, work), ignore_errors=True)
-            if exc.errno == errno.ENOSPC:
+            if isinstance(exc, (tarfile.TarError, EOFError, gzip.BadGzipFile, zlib.error)):
+                raise Refused("Sikkerhedskopien er beskadiget") from None
+            if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
                 raise Refused("Disken er fuld") from None
             raise
+    for line in skipped:
+        job.say(f"Ikke gendannet: {line}")
+    if skipped:
+        job.save(warning=f"Ikke alt blev gendannet. Det mangler: {len(skipped)} filer eller genveje. Se jobbets log.")
     restored = os.path.join(path, work, sid)
     info = os.lstat(restored) if os.path.lexists(restored) else None
     if not info or not stat.S_ISDIR(info.st_mode):
@@ -5584,7 +5648,7 @@ def stack_apps(conf):
     specs = all_specs()
     for spec in specs:
         c = next((c for c in items or [] if c["name"] == spec["id"] and c["app"] == spec["id"]), None)
-        web = None
+        web = {"port": c["web_port"], "path": "/", "scheme": "https" if c.get("web_https") else "http"} if c and c.get("web_port") else None
         if spec.get("web_port"):
             web = {"port": spec["web_port"], "path": spec.get("web_path") or "/",
                    "scheme": "https" if spec["web_port"] in HTTPS else "http"}
@@ -5612,8 +5676,8 @@ def stack_get(conf, sid):
         items = stack_containers(sid)
     except Refused:
         items = []
-    env = [{**row, "secret": bool(SECRET.search(row["key"])), "value": None if SECRET.search(row["key"]) else row["value"]}
-           for row in record.get("env", [])]
+    env = [{**row, "secret": hide, "value": None if hide else row["value"]}
+           for row in record.get("env", []) for hide in [stack_secret(row["key"], row["value"])]]
     return {**{k: record.get(k) for k in ("id", "name", "store_id", "version", "place", "web", "folders", "memory_mb", "ports",
                                            "paths", "shared", "devices", "created", "updated", "main", "icon")},
             "compose": record["source"], "env": env, "vars": sorted(record.get("vars", {})), "state": stack_state(record, items),
@@ -5639,7 +5703,13 @@ def stack_simple(conf, verb, sid):
         stack_verify_folders(conf, record)
         if verb == "restart":
             stack_compose_ok(sid, "stop", "--timeout", "60", timeout=170)
-        stack_compose_ok(sid, "up", "-d", "--remove-orphans", "--pull", "never", timeout=170, fallback="Appen kunne ikke startes")
+        idle = not any(c["running"] for c in stack_containers(sid))
+        try:
+            stack_compose_ok(sid, "up", "-d", "--remove-orphans", "--pull", "never", timeout=170, fallback="Appen kunne ikke startes")
+        except Refused:
+            if idle:  # half an app that nobody asked for would keep running (a database without its page)
+                stack_compose(sid, "stop", "--timeout", "30", timeout=100)
+            raise
         return {}
 
     return stack_locked_run(conf, sid, work)
@@ -5924,7 +5994,7 @@ def disk_tree(raw, parent=None, depth=0):
 
 def disk_lsblk():
     data = disk_json(["lsblk", "--json", "-b", "-o", "NAME,KNAME,TYPE,SIZE,MODEL,SERIAL,TRAN,RM,RO,HOTPLUG,FSTYPE,LABEL,UUID,"
-                      "PARTTYPE,PARTLABEL,PARTUUID,MOUNTPOINTS,MAJ:MIN"], 30, "Diskene kunne ikke læses")
+                      "PARTTYPE,PARTLABEL,PARTUUID,MOUNTPOINTS,MAJ:MIN"], 30, "Drevene kunne ikke læses")
     disks = {}
     for raw in data.get("blockdevices") or []:
         if not isinstance(raw, dict) or raw.get("type") != "disk":
@@ -6348,8 +6418,7 @@ def disk_recover_smart(conf, job):
 
 def disk_measure(root, deadline):
     """({kind: bytes}, complete) for what is in a place. Never follows links or leaves the file system."""
-    special = {"filer": "files", "delt": "files", ".backups": "backups", "backups": "backups", ".removed": "trash",
-               "vm": "vms", "vms": "vms", "lost+found": "other"}
+    special = {"filer": "files", "delt": "files", "lost+found": "other", **PLACE_OWN, **dict.fromkeys(app_ids(), "apps")}
     sizes, seen = {}, set()
     try:
         device = os.lstat(root).st_dev
@@ -6364,7 +6433,7 @@ def disk_measure(root, deadline):
             folder = top.is_dir(follow_symlinks=False)
         except OSError:
             continue
-        kind = special.get(top.name) or ("apps" if folder and APP_ID.fullmatch(top.name) else "folders")
+        kind = special.get(top.name, "folders")
         while todo:
             if time.monotonic() > deadline:
                 return sizes, False
@@ -6577,11 +6646,16 @@ def disk_mounted_at(mountpoint, node):
 
 def disk_own_root(mountpoint, fstype):
     """A place belongs to root and only root changes its top folder. What is in it is left as it is."""
-    if fstype in DISK_FS_OPTIONS:
+    if fstype in DISK_FS_OPTIONS and fstype != "ntfs3":
         return False
     fd = os.open(mountpoint, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         info = os.fstat(fd)
+        if fstype == "ntfs3":  # the kernel shows the top folder of an NTFS drive as 0777 whatever dmask says; this is kept on the drive
+            if info.st_mode & 0o002 or info.st_uid != ROOT_UID or info.st_gid != share_gid():
+                os.fchown(fd, ROOT_UID, share_gid())
+                os.fchmod(fd, 0o775)
+            return False
         if info.st_uid in (0, ROOT_UID) and not info.st_mode & 0o022:
             return False
         os.fchown(fd, ROOT_UID, -1)
@@ -6672,7 +6746,7 @@ def disk_wanted(req):
 def disk_lock(wait=5):
     with Lock("diskops", wait) as lock:
         if not lock.got:
-            raise Refused("Der arbejdes allerede med diskene. Vent et øjeblik, og prøv igen.")
+            raise Refused("Der arbejdes allerede med drevene. Vent et øjeblik, og prøv igen.")
         yield
 
 
@@ -6689,6 +6763,24 @@ def disk_adopt(conf, req):
         taken = disk_take(load_conf(), uuid_, name, title, free)
     disk_smart_wanted(conf)
     return taken
+
+
+def disk_user_names(path, text, pattern):
+    """What the page calls the owner of one of our own files; the file's name when it is not one we know."""
+    kind = os.path.basename(os.path.dirname(path))
+    base = os.path.basename(path).split(".")[0]
+    if kind == "stacks":
+        return [f"appen {clean((read_json(os.path.join(os.path.dirname(path), base + '.json')) or {}).get('name') or base, 40)}"]
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    if isinstance(data, dict) and base == "shares" and isinstance(data.get("shares"), dict):
+        return [f"den delte mappe {clean(row.get('name') or key, 40)}" for key, row in data["shares"].items()
+                if isinstance(row, dict) and pattern.search(json.dumps(row))]
+    if isinstance(data, dict) and kind == "vms":
+        return [f"maskinen {clean(data.get('name') or base, 40)}"]
+    return [os.path.basename(path)]
 
 
 def disk_users(conf, name):
@@ -6715,9 +6807,13 @@ def disk_users(conf, name):
     for folder, _dirs, names in os.walk(STATE):
         if os.path.relpath(folder, STATE).split(os.sep)[0] not in ("jobs", "tmp", "locks"):
             files += [os.path.join(folder, n) for n in names if n.endswith((".json", ".conf", ".xml", ".yml", ".yaml"))]
-    for path in files:
-        if os.path.abspath(path) != os.path.abspath(CONFIG) and pattern.search(read_text(path)):
-            found.append(os.path.basename(path))
+    for path in sorted(files):
+        if os.path.abspath(path) != os.path.abspath(CONFIG):
+            text = read_text(path)
+            if pattern.search(text):
+                found += disk_user_names(path, text, pattern)
+    if any(f.startswith("den delte mappe ") for f in found):  # Samba's own file only repeats what the shares say
+        found = [f for f in found if f != "kiosk-warden.conf"]
     return list(dict.fromkeys(found))
 
 
@@ -6968,7 +7064,7 @@ def work_disk_format(conf, job, spec):
     except (Refused, OSError) as exc:
         why = str(exc) if isinstance(exc, Refused) else "Fejl på maskinen"
         raise Refused(f"Disken er formateret, men kunne ikke tages i brug: {why.rstrip('.')}. "
-                      "Tryk Tag i brug på disksiden.") from None
+                      "Tryk Tag i brug på siden Drev.") from None
     job.save(phase="adopted")
     disk_smart_wanted(conf)
 
@@ -6979,7 +7075,7 @@ def disk_recover_format(conf, job):
     if phase == "wiping":
         job["error"] = "Formateringen blev afbrudt, og disken er delvist slettet. Formatér den igen."
     elif phase == "formatted" and job.get("uuid") and job.get("drive"):
-        job["error"] = "Disken er formateret, men ikke taget i brug. Tryk Tag i brug på disksiden."
+        job["error"] = "Disken er formateret, men ikke taget i brug. Tryk Tag i brug på siden Drev."
         try:
             with disk_lock():
                 fresh = load_conf()
@@ -7025,6 +7121,9 @@ SHARE_STATE = "/etc/kiosk-warden/shares.json"
 SHARE_SMB_CONF = "/etc/samba/smb.conf"
 SHARE_OWN_CONF = "/etc/samba/kiosk-warden.conf"
 SHARE_MAP = "/etc/samba/kiosk-warden.users"
+SHARE_WSDD = ("wsdd-server.service", "wsdd.service")
+SHARE_UNITS = "/etc/systemd/system"
+SHARE_NET = "/sys/class/net"
 SHARE_PREFIX = "kw-"
 SHARE_MARK = "Kiosk Warden share user"
 SHARE_TRASH = "Papirkurv"
@@ -7044,7 +7143,7 @@ SHARE_NO_USER = "Brugeren findes ikke."
 SHARE_REFUSED_CONF = "Samba afviste den nye opsætning, så den gamle bruges stadig."
 SHARE_NO_SMB_CONF = "Sambas opsætning mangler. Installér delte mapper igen."
 SHARE_NO_RELOAD = "Ændringen er gemt, men Samba kunne ikke genindlæse den. Genstart maskinen, hvis den ikke virker."
-SHARE_ONLY_READ = "Drevet lader kun delingsbrugerne læse, så ingen kan skrive i mappen endnu. Tag drevet i brug igen under Diske."
+SHARE_ONLY_READ = "Drevet lader kun delingsbrugerne læse, så ingen kan skrive i mappen endnu. Tag drevet i brug igen under Drev."
 SHARE_WHY = {
     "ok": "", "full": "Disken er næsten fuld, så mappen kan kun læses lige nu. Ryd op på stedet.",
     "nodrive": "Stedet kan ikke bruges. Er drevet sat i?", "missing": "Mappen findes ikke på disken.",
@@ -7207,7 +7306,7 @@ def share_is_drive(place):
 
 def share_warden_folders():
     """Top folders Warden keeps its own things in: never shared as part of a whole drive."""
-    return {"vm", "vms", ".backup", ".removed"} | {s["id"] for s in all_specs() if isinstance(s.get("id"), str)}
+    return set(PLACE_OWN) | app_ids()
 
 
 def share_folders(conf):
@@ -7332,12 +7431,14 @@ def share_render(conf, state, main, was_full):
         "# Written by Kiosk Warden. Changes here are overwritten.", "[global]",
         "   server role = standalone server", "   security = user",
         f"   map to guest = {'Bad User' if any(row['guest'] for _, row in shown) else 'Never'}",
+        f"   restrict anonymous = {0 if any(row['guest'] for _, row in shown) else 2}",  # no list of shares without a login
         "   guest account = nobody", "   server min protocol = SMB3_00", "   ntlm auth = ntlmv2-only",
         f"   hosts allow = {SHARE_PRIVATE}", "   hosts deny = ALL",
         "   disable netbios = yes", "   smb ports = 445",
         "   load printers = no", "   printing = bsd", "   printcap name = /dev/null", "   disable spoolss = yes",
         "   usershare max shares = 0", "   usershare allow guests = no",
         "   unix password sync = no", "   pam password change = no",
+        "   obey pam restrictions = no",  # Ubuntu's PAM session sets umask 022: nobody else could change a user's new files
         "   allow insecure wide links = no",
         "   fruit:aapl = yes", "   fruit:model = MacSamba", "   fruit:nfs_aces = no",
         "   fruit:posix_rename = yes", "   fruit:veto_appledouble = no", "   fruit:delete_empty_adfiles = yes",
@@ -7424,13 +7525,53 @@ def share_running():
     return not run(["systemctl", "is-active", "--quiet", "smbd.service"], timeout=30)[0]
 
 
+def share_cards():
+    """The network cards with the machine's own addresses: real ones, or the bridge or bond a real one is part of.
+    Never Docker's bridges, which only hold the containers' ends."""
+    def has(name, what):
+        return os.path.lexists(os.path.join(SHARE_NET, name, what))
+
+    try:
+        names = [n for n in sorted(os.listdir(SHARE_NET)) if re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", n)]
+    except OSError:
+        return []
+    real = {n for n in names if has(n, "device")}
+    for _ in range(2):  # a bridge on top of a bond
+        real |= {n for n in names if (has(n, "bridge") or has(n, "bonding")) and any(has(n, "lower_" + r) for r in real)}
+    return [n for n in names if n in real and not has(n, "master")]
+
+
+def share_discovery():
+    """wsdd under the name this Ubuntu gives it, and only on the machine's real network cards: by default it also opens a
+    port on every Docker network."""
+    run(["systemctl", "unmask", *SHARE_WSDD], timeout=60)
+    for unit in SHARE_WSDD:
+        show = unit_show(unit)
+        if show.get("LoadState") != "loaded":
+            continue
+        cards = share_cards()
+        folder = os.path.join(SHARE_UNITS, unit + ".d")
+        text = "# Written by Kiosk Warden: only the machine's own network cards.\n[Service]\nExecStart=\n" \
+               "ExecStart=/usr/bin/wsdd --shortlog --chroot=/run/wsdd " + " ".join(f"-i {c}" for c in cards) + "\n"
+        path = os.path.join(folder, "kiosk-warden.conf")
+        changed = bool(cards) and read_text(path) != text
+        if changed:
+            os.makedirs(folder, mode=0o755, exist_ok=True)
+            os.chmod(folder, 0o755)
+            atomic_write(path, text, 0o644)
+            os.chmod(path, 0o644)  # the helper's umask hides it
+            run(["systemctl", "daemon-reload"], timeout=60)
+        run(["systemctl", "enable", unit], timeout=60)
+        run(["systemctl", "restart" if changed else "start", unit], timeout=60)
+        return
+
+
 def share_services():
     """Lets the servers run, only ever after Warden's setup is in place (the installer leaves them masked).
     Returns a warning or None. wsdd only makes the machine show up in Windows, so it may fail."""
     run(["systemctl", "unmask", "smbd.service"], timeout=60)
     code, _ = run(["systemctl", "enable", "--now", "smbd.service"], timeout=60)
-    run(["systemctl", "unmask", "wsdd.service"], timeout=60)
-    run(["systemctl", "enable", "--now", "wsdd.service"], timeout=60)
+    share_discovery()
     return "Samba kunne ikke startes. Se systemets log." if code else None
 
 
@@ -7480,6 +7621,7 @@ def share_watch(conf):
 def share_at_boot(conf):
     if share_installed() and os.path.lexists(SHARE_STATE):
         share_watch(conf)
+        share_discovery()  # a network card may have a new name since the last start
         share_watch_start()
 
 
@@ -7713,7 +7855,7 @@ def share_make_folder(place, folder, path, gid):
         os.close(fd)
     if (info.st_mode >> 3 if info.st_gid == gid else info.st_mode) & 0o5 != 0o5:  # not even to read
         share_unmake(made)
-        raise Refused("Drevet styrer selv rettighederne og lukker delingsbrugerne ude. Tag drevet i brug igen under Diske.")
+        raise Refused("Drevet styrer selv rettighederne og lukker delingsbrugerne ude. Tag drevet i brug igen under Drev.")
     return made
 
 
@@ -7863,7 +8005,7 @@ def share_work_rights(conf, job, spec):
     finally:
         os.close(top)
     if failed and not changed:
-        raise Refused("Drevet tillader ikke at rettighederne ændres. Tag drevet i brug igen under Diske.")
+        raise Refused("Drevet tillader ikke at rettighederne ændres. Tag drevet i brug igen under Drev.")
 
 
 def share_work_empty(conf, job, spec):
@@ -8147,7 +8289,7 @@ def file_error(exc):
             errno.ENOENT: FILE_GONE, errno.EEXIST: FILE_EXISTS, errno.ENOTEMPTY: FILE_EXISTS,
             errno.ELOOP: FILE_LINK, errno.ENAMETOOLONG: FILE_BAD_NAME, errno.EINVAL: "Navnet kan ikke bruges på det drev.",
             errno.EXDEV: "Det ligger på to forskellige drev. Kopiér det i stedet, og slet originalen bagefter.", errno.EFBIG: "Filen er for stor til drevets filsystem.",
-            errno.EIO: "Drevet gav en læse- eller skrivefejl. Tjek drevet under Diske.",
+            errno.EIO: "Drevet gav en læse- eller skrivefejl. Tjek det under Drev.",
             errno.EBUSY: "Mappen er i brug. Prøv igen om lidt."}.get(exc.errno, "Filhandlingen lykkedes ikke.")
 
 

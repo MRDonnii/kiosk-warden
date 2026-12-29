@@ -106,7 +106,7 @@ EN = {
     "Disken melder selv fejl. Tag en kopi af dine filer nu.": "The disk itself reports that it is failing. Copy your files now.",
     "Disken oplyser ikke sit helbred": "The disk does not report its health",
     # refusals
-    "Diskene kunne ikke læses": "The disks could not be read",
+    "Drevene kunne ikke læses": "The disks could not be read",
     "Monteringerne kunne ikke læses": "The mounts could not be read",
     "kunne ikke læses": "could not be read",
     "Systemd-enhederne kunne ikke læses": "The systemd units could not be read",
@@ -138,13 +138,25 @@ EN = {
     "Navnet på stedet er ikke gyldigt": "The place's name is not valid",
     "Navnet på stedet": "The place's name",
     "Den frie plads skal være et tal mellem 0 og 100000 GB": "The free space must be a number between 0 and 100000 GB",
-    "Der arbejdes allerede med diskene. Vent et øjeblik, og prøv igen.": "The disks are already being worked on. Wait a moment and try again.",
+    "Der arbejdes allerede med drevene. Vent et øjeblik, og prøv igen.": "The disks are already being worked on. Wait a moment and try again.",
     "Vælg et drev på listen": "Pick a drive from the list",
     "Navnet bruges af en formatering, der er i gang": "The name is used by a format that is running",
     "Docker svarer ikke, så det kan ikke ses, om drevet er i brug": "Docker is not answering, so it cannot be seen whether the drive is in use",
     "Drevet findes ikke": "There is no such drive",
     "Drevet er monteret i hånden og fjernes i fstab og machine.json": "The drive was mounted by hand and is removed in fstab and machine.json",
     "Drevet bruges stadig og kan ikke frigives. Fjern det først fra:": "The drive is still in use and cannot be released. First remove it from:",
+    "Drevet bruges stadig og kan ikke frigives. Fjern det først fra: appen ":
+        "The drive is still in use and cannot be released. First remove it from: the app ",
+    ", appen ": ", the app ",
+    "Drevet bruges stadig og kan ikke frigives. Fjern det først fra: den delte mappe ":
+        "The drive is still in use and cannot be released. First remove it from: the shared folder ",
+    ", den delte mappe ": ", the shared folder ",
+    "Drevet bruges stadig og kan ikke frigives. Fjern det først fra: maskinen ":
+        "The drive is still in use and cannot be released. First remove it from: the machine ",
+    ", maskinen ": ", the machine ",
+    "Drevet bruges stadig og kan ikke frigives. Fjern det først fra: containeren ":
+        "The drive is still in use and cannot be released. First remove it from: the container ",
+    ", containeren ": ", the container ",
     "Drevet er i brug og kan ikke frigives. Luk det, der bruger det, og prøv igen.": "The drive is busy and cannot be released. Close whatever is using it and try again.",
     "Vælg en disk på listen": "Pick a disk from the list",
     "Serienummeret passer ikke. Skriv hele serienummeret, som det står på listen.": "The serial number does not match. Type the whole serial number as the list shows it.",
@@ -159,9 +171,9 @@ EN = {
     "Der kunne ikke skrives på disken. Tjek disken og kablet.": "The disk could not be written to. Check the disk and the cable.",
     "Disken er delvist slettet: formatér den igen.": "The disk is partly erased: format it again.",
     "Disken er formateret, men kunne ikke tages i brug": "The disk is formatted but could not be taken into use",
-    "Tryk Tag i brug på disksiden.": "Press Use on the disks page.",
+    "Tryk Tag i brug på siden Drev.": "Press Use on the Drives page.",
     "Formateringen blev afbrudt, og disken er delvist slettet. Formatér den igen.": "The format was interrupted and the disk is partly erased. Format it again.",
-    "Disken er formateret, men ikke taget i brug. Tryk Tag i brug på disksiden.": "The disk is formatted but not in use. Press Use on the disks page.",
+    "Disken er formateret, men ikke taget i brug. Tryk Tag i brug på siden Drev.": "The disk is formatted but not in use. Press Use on the Drives page.",
     "Formateringen kom ikke i gang. Der er ikke slettet noget.": "The format never started. Nothing was erased.",
     # the job's steps
     "Tjekker disken igen": "Checking the disk again",

@@ -256,7 +256,7 @@ class Whitelist(AppsCase):
                        "--property=BindReadOnlyPaths=/var/lib/kiosk-warden/tmp/compose-x:/tmp/kw"):
             self.assertIn(wanted, prefix)
         hidden = next(a for a in prefix if "TemporaryFileSystem=" in a)
-        for folder in ("/etc", "/var", "/srv", "/home", "/root", "/run", "/mnt"):
+        for folder in ("/etc", "/var", "/srv", "/boot", "/run", "/mnt"):
             self.assertIn(folder, hidden.split("=", 2)[2].split())
         self.assertFalse(any("setenv" in a and "HOME" not in a for a in prefix))
 

@@ -301,7 +301,7 @@ class ShareTest(Case):
         names = [" ".join(c[:2]) for c in self.calls()]
         self.assertLess(names.index("testparm -s"), names.index("systemctl unmask"))
         self.assertIn(["systemctl", "enable", "--now", "smbd.service"], self.calls("systemctl"))
-        self.assertIn(["systemctl", "enable", "--now", "wsdd.service"], self.calls("systemctl"))
+        self.assertIn(["systemctl", "unmask", "wsdd-server.service", "wsdd.service"], self.calls("systemctl"))
         self.assertIn(["systemctl", "disable", "--now", "nmbd.service"], self.calls("systemctl"))
         self.assertTrue(self.call("status")["ready"])
 

@@ -43,6 +43,18 @@ EN.update({
     "Den lykkedes ikke": "It did not succeed",
     "Prøv handlingen igen.": "Try the action again.",
     "Systemdisken": "System disk",
+    "Jobbet blev afbrudt (fx af en genstart).": "The job was interrupted (for example by a restart).",
+    "Det, der var gjort, er rullet tilbage.": "What it had done has been undone.",
+    "Start det igen.": "Start it again.",
+    "Jobbet blev afbrudt til sidst, men ændringen er gennemført. Se, om appen kører.":
+        "The job was interrupted at the very end, but the change was made. Check that the app is running.",
+    "Navnet ": "The name ",
+    " bruges lige nu af et andet program på maskinen. Stop det, eller giv appen en anden port.":
+        " is in use by another program on the machine right now. Stop it, or give the app another port.",
+    "En ny version kunne ikke hentes, så den, der allerede var her, bruges stadig.":
+        "A newer version could not be fetched, so the one already here is still used.",
+    "Ikke alt blev gendannet. Det mangler: ": "Not everything was restored. Missing: ",
+    " filer eller genveje. Se jobbets log.": " files or links. See the job's log.",
 })
 
 

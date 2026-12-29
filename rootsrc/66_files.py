@@ -105,7 +105,7 @@ def file_error(exc):
             errno.ENOENT: FILE_GONE, errno.EEXIST: FILE_EXISTS, errno.ENOTEMPTY: FILE_EXISTS,
             errno.ELOOP: FILE_LINK, errno.ENAMETOOLONG: FILE_BAD_NAME, errno.EINVAL: "Navnet kan ikke bruges på det drev.",
             errno.EXDEV: "Det ligger på to forskellige drev. Kopiér det i stedet, og slet originalen bagefter.", errno.EFBIG: "Filen er for stor til drevets filsystem.",
-            errno.EIO: "Drevet gav en læse- eller skrivefejl. Tjek drevet under Diske.",
+            errno.EIO: "Drevet gav en læse- eller skrivefejl. Tjek det under Drev.",
             errno.EBUSY: "Mappen er i brug. Prøv igen om lidt."}.get(exc.errno, "Filhandlingen lykkedes ikke.")
 
 

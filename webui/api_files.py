@@ -198,7 +198,7 @@ EN = {
     "Disken er fuld. Slet noget, eller vælg et andet sted.": "The disk is full. Delete something, or pick another place.",
     "Navnet kan ikke bruges på det drev.": "The name cannot be used on that drive.",
     "Filen er for stor til drevets filsystem.": "The file is too large for the drive's filesystem.",
-    "Drevet gav en læse- eller skrivefejl. Tjek drevet under Diske.": "The drive gave a read or write error. Check the drive under Disks.",
+    "Drevet gav en læse- eller skrivefejl. Tjek det under Drev.": "The drive gave a read or write error. Check the drive under Drives.",
     "Mappen er i brug. Prøv igen om lidt.": "The folder is in use. Try again shortly.",
     "Filhandlingen lykkedes ikke.": "The file operation did not succeed.",
     "Det ligger på to forskellige drev. Kopiér det i stedet, og slet originalen bagefter.": "It is on two different drives. Copy it instead, and delete the original afterwards.",

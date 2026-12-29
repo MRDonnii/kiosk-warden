@@ -54,6 +54,11 @@ STACK_UP_SECONDS = 900
 STACK_NO_COMPOSE = "Docker Compose er ikke installeret. Installér pakken Apps først."
 
 
+def stack_secret(key, value):
+    """A password by its name, or an address with one in it (postgres://user:password@host)."""
+    return bool(SECRET.search(key) or isinstance(value, str) and re.search(r"://[^/\s:@]*:[^@\s]+@", value))
+
+
 def stack_dir():
     return os.path.join(os.path.dirname(APPS), "stacks")
 
@@ -127,9 +132,10 @@ def stack_sandbox(work):
     """(command prefix, where work is seen inside). Nothing of the machine but /usr is visible to the program."""
     if not STACK_SANDBOX:
         return [], work
-    return (["systemd-run", "--pipe", "--wait", "--quiet", "--collect", "--property=DynamicUser=yes",
+    # ProtectHome: DynamicUser alone means "read-only", which wins over a TemporaryFileSystem on the home folders.
+    return (["systemd-run", "--pipe", "--wait", "--quiet", "--collect", "--property=DynamicUser=yes", "--property=ProtectHome=tmpfs",
              "--property=PrivateNetwork=yes", "--property=PrivateDevices=yes", "--property=ProtectProc=invisible",
-             "--property=TemporaryFileSystem=/etc /var /srv /home /root /mnt /media /opt /run /tmp",
+             "--property=TemporaryFileSystem=/etc /var /srv /boot /mnt /media /opt /run /tmp",
              f"--property=BindReadOnlyPaths={work}:/tmp/kw", "--property=MemoryMax=512M", "--property=RuntimeMaxSec=60",
              "--property=WorkingDirectory=/tmp/kw", "--setenv=HOME=/tmp/kw", "--"], "/tmp/kw")
 
@@ -827,7 +833,7 @@ def stack_analyse(conf, project, ctx):
         for key, value in env.items():
             if key == "TZ" and key not in given and key not in (raw.get("environment") or {}):
                 continue
-            envs.append({"service": name, "key": key, "value": value, "secret": bool(SECRET.search(key)),
+            envs.append({"service": name, "key": key, "value": value, "secret": stack_secret(key, value),
                          "help": stack_local(helps.get(key))})
         out["environment"] = env
         depends = {}
@@ -1254,7 +1260,7 @@ def stack_compose_ok(sid, *args, timeout=180, log=None, fallback="Docker kunne i
     if code == 127:
         raise Refused(STACK_NO_COMPOSE)
     if code:
-        raise Refused(clean(last_line(out, fallback), 300))
+        raise Refused(clean(docker_says(out, fallback), 300))
     return out
 
 
@@ -1415,7 +1421,7 @@ def stack_work_install(conf, job, spec):
         except (Refused, OSError) as again:
             job.say(f"Oprydningen lykkedes ikke helt: {again}")
         if isinstance(exc, Refused):
-            raise Refused(f"{exc}. Intet er installeret.") from None
+            raise Refused(f"{str(exc).rstrip('.')}. Intet er installeret.") from None
         if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
             raise Refused("Disken er fuld. Intet er installeret.") from None
         raise
@@ -1469,10 +1475,13 @@ def stack_change(conf, job, record, spec, source, meta, env, ports, accept, pull
     stack_room(place)
     new = stack_record(conf, spec, plan, source, meta, place, env, record)
     project = stack_project(plan, new)
-    running = [c for c in stack_containers(sid) if c["running"]]
-    was = bool(running)
+    mine = stack_containers(sid)
+    was = any(c["running"] for c in mine)
+    # What the app runs on right now, not what the image's name points at: another app with the same image may have moved it.
+    before = read_json(stack_file(sid, ".compose.json")).get("services") or {}
+    runs = {before[c["service"]].get("image"): c["image_id"] for c in mine if c["service"] in before and c["image_id"]}
     refs = sorted({s["image"] for s in project["services"].values()})
-    old_images = [[ref, (image_info(ref) or {}).get("id", "")] for ref in refs]
+    old_images = [[ref, runs.get(ref) or (image_info(ref) or {}).get("id", "")] for ref in refs]
     job.save(stack_place=place["path"], was_running=was, old_images=old_images, phase="pull")
     try:
         fresh = stack_make_folders(new)
@@ -1507,9 +1516,9 @@ def stack_change(conf, job, record, spec, source, meta, env, ports, accept, pull
             job.save(phase=None)
         except (Refused, OSError) as again:
             job.say(f"Den gamle version kunne ikke sættes helt tilbage: {again}")
-            raise Refused(f"{exc}. Den gamle version kunne ikke startes igen: {again}") from None
+            raise Refused(f"{str(exc).rstrip('.')}. Den gamle version kunne ikke startes igen: {again}") from None
         if isinstance(exc, Refused):
-            raise Refused(f"{exc}. Den gamle version kører videre.") from None
+            raise Refused(f"{str(exc).rstrip('.')}. Den gamle version kører videre.") from None
         if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
             raise Refused("Disken er fuld. Den gamle version kører videre.") from None
         raise
@@ -1644,7 +1653,7 @@ def stack_work_restore(conf, job, _spec):
             os.close(dfd)
     except OSError:
         raise Refused("Sikkerhedskopien findes ikke") from None
-    work = f".restore-{job.data['id']}"
+    work, skipped = f".restore-{job.data['id']}", []
     with os.fdopen(fd, "rb") as raw:
         if not stat.S_ISREG(os.fstat(raw.fileno()).st_mode):
             raise Refused("Sikkerhedskopien findes ikke")
@@ -1654,15 +1663,18 @@ def stack_work_restore(conf, job, _spec):
                 job.save(stack_place=path, restore_dir=work, phase="extract")
                 os.close(open_dir(path, work, create=True))
                 job.step("Pakker sikkerhedskopien ud")
-                tar.extractall(os.path.join(path, work), filter=restore_filter(sid), numeric_owner=True)
-        except (tarfile.TarError, EOFError, gzip.BadGzipFile, zlib.error):
+                tar.extractall(os.path.join(path, work), filter=restore_filter(sid, skipped), numeric_owner=True)
+        except BaseException as exc:  # nothing of the app is touched yet: only the unpacked half goes away
             shutil.rmtree(os.path.join(path, work), ignore_errors=True)
-            raise Refused("Sikkerhedskopien er beskadiget") from None
-        except OSError as exc:
-            shutil.rmtree(os.path.join(path, work), ignore_errors=True)
-            if exc.errno == errno.ENOSPC:
+            if isinstance(exc, (tarfile.TarError, EOFError, gzip.BadGzipFile, zlib.error)):
+                raise Refused("Sikkerhedskopien er beskadiget") from None
+            if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
                 raise Refused("Disken er fuld") from None
             raise
+    for line in skipped:
+        job.say(f"Ikke gendannet: {line}")
+    if skipped:
+        job.save(warning=f"Ikke alt blev gendannet. Det mangler: {len(skipped)} filer eller genveje. Se jobbets log.")
     restored = os.path.join(path, work, sid)
     info = os.lstat(restored) if os.path.lexists(restored) else None
     if not info or not stat.S_ISDIR(info.st_mode):
@@ -1857,7 +1869,7 @@ def stack_apps(conf):
     specs = all_specs()
     for spec in specs:
         c = next((c for c in items or [] if c["name"] == spec["id"] and c["app"] == spec["id"]), None)
-        web = None
+        web = {"port": c["web_port"], "path": "/", "scheme": "https" if c.get("web_https") else "http"} if c and c.get("web_port") else None
         if spec.get("web_port"):
             web = {"port": spec["web_port"], "path": spec.get("web_path") or "/",
                    "scheme": "https" if spec["web_port"] in HTTPS else "http"}
@@ -1885,8 +1897,8 @@ def stack_get(conf, sid):
         items = stack_containers(sid)
     except Refused:
         items = []
-    env = [{**row, "secret": bool(SECRET.search(row["key"])), "value": None if SECRET.search(row["key"]) else row["value"]}
-           for row in record.get("env", [])]
+    env = [{**row, "secret": hide, "value": None if hide else row["value"]}
+           for row in record.get("env", []) for hide in [stack_secret(row["key"], row["value"])]]
     return {**{k: record.get(k) for k in ("id", "name", "store_id", "version", "place", "web", "folders", "memory_mb", "ports",
                                            "paths", "shared", "devices", "created", "updated", "main", "icon")},
             "compose": record["source"], "env": env, "vars": sorted(record.get("vars", {})), "state": stack_state(record, items),
@@ -1912,7 +1924,13 @@ def stack_simple(conf, verb, sid):
         stack_verify_folders(conf, record)
         if verb == "restart":
             stack_compose_ok(sid, "stop", "--timeout", "60", timeout=170)
-        stack_compose_ok(sid, "up", "-d", "--remove-orphans", "--pull", "never", timeout=170, fallback="Appen kunne ikke startes")
+        idle = not any(c["running"] for c in stack_containers(sid))
+        try:
+            stack_compose_ok(sid, "up", "-d", "--remove-orphans", "--pull", "never", timeout=170, fallback="Appen kunne ikke startes")
+        except Refused:
+            if idle:  # half an app that nobody asked for would keep running (a database without its page)
+                stack_compose(sid, "stop", "--timeout", "30", timeout=100)
+            raise
         return {}
 
     return stack_locked_run(conf, sid, work)

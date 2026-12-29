@@ -3,14 +3,17 @@
 # setup: it unmasks and enables them itself. libvirt is started, but its default network (with its own DNS server) never is.
 FEATURE_SETS = {
     "compose": {"name": "Apps (Docker Compose)", "packages": ("docker-compose-v2",), "optional": (), "masks": (), "space_gb": 0.5},
-    "shares": {"name": "Netværksdeling (Samba)", "packages": ("samba", "wsdd"), "optional": ("samba-vfs-modules",),
-               "masks": ("smbd.service", "nmbd.service", "samba-ad-dc.service", "wsdd.service"), "space_gb": 0.5},
+    "shares": {"name": "Netværksdeling (Samba)", "packages": ("samba", "wsdd"), "optional": ("samba-vfs-modules", "wsdd-server", "avahi-daemon"),
+               "masks": ("smbd.service", "nmbd.service", "samba-ad-dc.service", "wsdd.service", "wsdd-server.service"),
+               "space_gb": 0.5},
     "vms": {"name": "Virtuelle maskiner",
             "packages": ("qemu-system-x86", "qemu-utils", "libvirt-daemon-system", "libvirt-clients", "virtinst", "ovmf", "swtpm",
                          "swtpm-tools", "dnsmasq-base", "ipxe-qemu", "novnc", "genisoimage"), "optional": (),
             "masks": ("libvirtd.service", "libvirtd.socket", "libvirtd-ro.socket", "libvirtd-admin.socket",
                       "virtnetworkd.service", "virtnetworkd.socket"), "space_gb": 2.0},
 }
+# wsdd-server: where newer Ubuntus keep the service that makes the machine show up in Windows. avahi-daemon: the name
+# <machine>.local for Macs; the desktop has it, a server install does not.
 # Upgrading one of these would restart containers, DNS or the network while the house depends on them.
 FEATURE_CRITICAL = ("docker.io", "docker-ce", "containerd", "containerd.io", "runc", "unbound", "network-manager", "systemd",
                     "netplan.io")
@@ -177,6 +180,7 @@ def feature_work_install(conf, job, spec):
         raise Refused(f"Pakken {missing[0]} blev ikke installeret. Se jobbets log.")
     job.step("Gør klar")
     feature_finish(fid)
+    run_hooks(AFTER_FEATURE, conf, fid)  # the module sets its own things up; if that fails, the page still offers it
 
 
 def feature_command(conf, args):

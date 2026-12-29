@@ -104,7 +104,7 @@ def disk_tree(raw, parent=None, depth=0):
 
 def disk_lsblk():
     data = disk_json(["lsblk", "--json", "-b", "-o", "NAME,KNAME,TYPE,SIZE,MODEL,SERIAL,TRAN,RM,RO,HOTPLUG,FSTYPE,LABEL,UUID,"
-                      "PARTTYPE,PARTLABEL,PARTUUID,MOUNTPOINTS,MAJ:MIN"], 30, "Diskene kunne ikke læses")
+                      "PARTTYPE,PARTLABEL,PARTUUID,MOUNTPOINTS,MAJ:MIN"], 30, "Drevene kunne ikke læses")
     disks = {}
     for raw in data.get("blockdevices") or []:
         if not isinstance(raw, dict) or raw.get("type") != "disk":
@@ -528,8 +528,7 @@ def disk_recover_smart(conf, job):
 
 def disk_measure(root, deadline):
     """({kind: bytes}, complete) for what is in a place. Never follows links or leaves the file system."""
-    special = {"filer": "files", "delt": "files", ".backups": "backups", "backups": "backups", ".removed": "trash",
-               "vm": "vms", "vms": "vms", "lost+found": "other"}
+    special = {"filer": "files", "delt": "files", "lost+found": "other", **PLACE_OWN, **dict.fromkeys(app_ids(), "apps")}
     sizes, seen = {}, set()
     try:
         device = os.lstat(root).st_dev
@@ -544,7 +543,7 @@ def disk_measure(root, deadline):
             folder = top.is_dir(follow_symlinks=False)
         except OSError:
             continue
-        kind = special.get(top.name) or ("apps" if folder and APP_ID.fullmatch(top.name) else "folders")
+        kind = special.get(top.name, "folders")
         while todo:
             if time.monotonic() > deadline:
                 return sizes, False
@@ -757,11 +756,16 @@ def disk_mounted_at(mountpoint, node):
 
 def disk_own_root(mountpoint, fstype):
     """A place belongs to root and only root changes its top folder. What is in it is left as it is."""
-    if fstype in DISK_FS_OPTIONS:
+    if fstype in DISK_FS_OPTIONS and fstype != "ntfs3":
         return False
     fd = os.open(mountpoint, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         info = os.fstat(fd)
+        if fstype == "ntfs3":  # the kernel shows the top folder of an NTFS drive as 0777 whatever dmask says; this is kept on the drive
+            if info.st_mode & 0o002 or info.st_uid != ROOT_UID or info.st_gid != share_gid():
+                os.fchown(fd, ROOT_UID, share_gid())
+                os.fchmod(fd, 0o775)
+            return False
         if info.st_uid in (0, ROOT_UID) and not info.st_mode & 0o022:
             return False
         os.fchown(fd, ROOT_UID, -1)
@@ -852,7 +856,7 @@ def disk_wanted(req):
 def disk_lock(wait=5):
     with Lock("diskops", wait) as lock:
         if not lock.got:
-            raise Refused("Der arbejdes allerede med diskene. Vent et øjeblik, og prøv igen.")
+            raise Refused("Der arbejdes allerede med drevene. Vent et øjeblik, og prøv igen.")
         yield
 
 
@@ -869,6 +873,24 @@ def disk_adopt(conf, req):
         taken = disk_take(load_conf(), uuid_, name, title, free)
     disk_smart_wanted(conf)
     return taken
+
+
+def disk_user_names(path, text, pattern):
+    """What the page calls the owner of one of our own files; the file's name when it is not one we know."""
+    kind = os.path.basename(os.path.dirname(path))
+    base = os.path.basename(path).split(".")[0]
+    if kind == "stacks":
+        return [f"appen {clean((read_json(os.path.join(os.path.dirname(path), base + '.json')) or {}).get('name') or base, 40)}"]
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    if isinstance(data, dict) and base == "shares" and isinstance(data.get("shares"), dict):
+        return [f"den delte mappe {clean(row.get('name') or key, 40)}" for key, row in data["shares"].items()
+                if isinstance(row, dict) and pattern.search(json.dumps(row))]
+    if isinstance(data, dict) and kind == "vms":
+        return [f"maskinen {clean(data.get('name') or base, 40)}"]
+    return [os.path.basename(path)]
 
 
 def disk_users(conf, name):
@@ -895,9 +917,13 @@ def disk_users(conf, name):
     for folder, _dirs, names in os.walk(STATE):
         if os.path.relpath(folder, STATE).split(os.sep)[0] not in ("jobs", "tmp", "locks"):
             files += [os.path.join(folder, n) for n in names if n.endswith((".json", ".conf", ".xml", ".yml", ".yaml"))]
-    for path in files:
-        if os.path.abspath(path) != os.path.abspath(CONFIG) and pattern.search(read_text(path)):
-            found.append(os.path.basename(path))
+    for path in sorted(files):
+        if os.path.abspath(path) != os.path.abspath(CONFIG):
+            text = read_text(path)
+            if pattern.search(text):
+                found += disk_user_names(path, text, pattern)
+    if any(f.startswith("den delte mappe ") for f in found):  # Samba's own file only repeats what the shares say
+        found = [f for f in found if f != "kiosk-warden.conf"]
     return list(dict.fromkeys(found))
 
 
@@ -1148,7 +1174,7 @@ def work_disk_format(conf, job, spec):
     except (Refused, OSError) as exc:
         why = str(exc) if isinstance(exc, Refused) else "Fejl på maskinen"
         raise Refused(f"Disken er formateret, men kunne ikke tages i brug: {why.rstrip('.')}. "
-                      "Tryk Tag i brug på disksiden.") from None
+                      "Tryk Tag i brug på siden Drev.") from None
     job.save(phase="adopted")
     disk_smart_wanted(conf)
 
@@ -1159,7 +1185,7 @@ def disk_recover_format(conf, job):
     if phase == "wiping":
         job["error"] = "Formateringen blev afbrudt, og disken er delvist slettet. Formatér den igen."
     elif phase == "formatted" and job.get("uuid") and job.get("drive"):
-        job["error"] = "Disken er formateret, men ikke taget i brug. Tryk Tag i brug på disksiden."
+        job["error"] = "Disken er formateret, men ikke taget i brug. Tryk Tag i brug på siden Drev."
         try:
             with disk_lock():
                 fresh = load_conf()

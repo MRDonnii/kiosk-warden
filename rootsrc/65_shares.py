@@ -7,6 +7,9 @@ SHARE_STATE = "/etc/kiosk-warden/shares.json"
 SHARE_SMB_CONF = "/etc/samba/smb.conf"
 SHARE_OWN_CONF = "/etc/samba/kiosk-warden.conf"
 SHARE_MAP = "/etc/samba/kiosk-warden.users"
+SHARE_WSDD = ("wsdd-server.service", "wsdd.service")
+SHARE_UNITS = "/etc/systemd/system"
+SHARE_NET = "/sys/class/net"
 SHARE_PREFIX = "kw-"
 SHARE_MARK = "Kiosk Warden share user"
 SHARE_TRASH = "Papirkurv"
@@ -26,7 +29,7 @@ SHARE_NO_USER = "Brugeren findes ikke."
 SHARE_REFUSED_CONF = "Samba afviste den nye opsætning, så den gamle bruges stadig."
 SHARE_NO_SMB_CONF = "Sambas opsætning mangler. Installér delte mapper igen."
 SHARE_NO_RELOAD = "Ændringen er gemt, men Samba kunne ikke genindlæse den. Genstart maskinen, hvis den ikke virker."
-SHARE_ONLY_READ = "Drevet lader kun delingsbrugerne læse, så ingen kan skrive i mappen endnu. Tag drevet i brug igen under Diske."
+SHARE_ONLY_READ = "Drevet lader kun delingsbrugerne læse, så ingen kan skrive i mappen endnu. Tag drevet i brug igen under Drev."
 SHARE_WHY = {
     "ok": "", "full": "Disken er næsten fuld, så mappen kan kun læses lige nu. Ryd op på stedet.",
     "nodrive": "Stedet kan ikke bruges. Er drevet sat i?", "missing": "Mappen findes ikke på disken.",
@@ -189,7 +192,7 @@ def share_is_drive(place):
 
 def share_warden_folders():
     """Top folders Warden keeps its own things in: never shared as part of a whole drive."""
-    return {"vm", "vms", ".backup", ".removed"} | {s["id"] for s in all_specs() if isinstance(s.get("id"), str)}
+    return set(PLACE_OWN) | app_ids()
 
 
 def share_folders(conf):
@@ -314,12 +317,14 @@ def share_render(conf, state, main, was_full):
         "# Written by Kiosk Warden. Changes here are overwritten.", "[global]",
         "   server role = standalone server", "   security = user",
         f"   map to guest = {'Bad User' if any(row['guest'] for _, row in shown) else 'Never'}",
+        f"   restrict anonymous = {0 if any(row['guest'] for _, row in shown) else 2}",  # no list of shares without a login
         "   guest account = nobody", "   server min protocol = SMB3_00", "   ntlm auth = ntlmv2-only",
         f"   hosts allow = {SHARE_PRIVATE}", "   hosts deny = ALL",
         "   disable netbios = yes", "   smb ports = 445",
         "   load printers = no", "   printing = bsd", "   printcap name = /dev/null", "   disable spoolss = yes",
         "   usershare max shares = 0", "   usershare allow guests = no",
         "   unix password sync = no", "   pam password change = no",
+        "   obey pam restrictions = no",  # Ubuntu's PAM session sets umask 022: nobody else could change a user's new files
         "   allow insecure wide links = no",
         "   fruit:aapl = yes", "   fruit:model = MacSamba", "   fruit:nfs_aces = no",
         "   fruit:posix_rename = yes", "   fruit:veto_appledouble = no", "   fruit:delete_empty_adfiles = yes",
@@ -406,13 +411,53 @@ def share_running():
     return not run(["systemctl", "is-active", "--quiet", "smbd.service"], timeout=30)[0]
 
 
+def share_cards():
+    """The network cards with the machine's own addresses: real ones, or the bridge or bond a real one is part of.
+    Never Docker's bridges, which only hold the containers' ends."""
+    def has(name, what):
+        return os.path.lexists(os.path.join(SHARE_NET, name, what))
+
+    try:
+        names = [n for n in sorted(os.listdir(SHARE_NET)) if re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", n)]
+    except OSError:
+        return []
+    real = {n for n in names if has(n, "device")}
+    for _ in range(2):  # a bridge on top of a bond
+        real |= {n for n in names if (has(n, "bridge") or has(n, "bonding")) and any(has(n, "lower_" + r) for r in real)}
+    return [n for n in names if n in real and not has(n, "master")]
+
+
+def share_discovery():
+    """wsdd under the name this Ubuntu gives it, and only on the machine's real network cards: by default it also opens a
+    port on every Docker network."""
+    run(["systemctl", "unmask", *SHARE_WSDD], timeout=60)
+    for unit in SHARE_WSDD:
+        show = unit_show(unit)
+        if show.get("LoadState") != "loaded":
+            continue
+        cards = share_cards()
+        folder = os.path.join(SHARE_UNITS, unit + ".d")
+        text = "# Written by Kiosk Warden: only the machine's own network cards.\n[Service]\nExecStart=\n" \
+               "ExecStart=/usr/bin/wsdd --shortlog --chroot=/run/wsdd " + " ".join(f"-i {c}" for c in cards) + "\n"
+        path = os.path.join(folder, "kiosk-warden.conf")
+        changed = bool(cards) and read_text(path) != text
+        if changed:
+            os.makedirs(folder, mode=0o755, exist_ok=True)
+            os.chmod(folder, 0o755)
+            atomic_write(path, text, 0o644)
+            os.chmod(path, 0o644)  # the helper's umask hides it
+            run(["systemctl", "daemon-reload"], timeout=60)
+        run(["systemctl", "enable", unit], timeout=60)
+        run(["systemctl", "restart" if changed else "start", unit], timeout=60)
+        return
+
+
 def share_services():
     """Lets the servers run, only ever after Warden's setup is in place (the installer leaves them masked).
     Returns a warning or None. wsdd only makes the machine show up in Windows, so it may fail."""
     run(["systemctl", "unmask", "smbd.service"], timeout=60)
     code, _ = run(["systemctl", "enable", "--now", "smbd.service"], timeout=60)
-    run(["systemctl", "unmask", "wsdd.service"], timeout=60)
-    run(["systemctl", "enable", "--now", "wsdd.service"], timeout=60)
+    share_discovery()
     return "Samba kunne ikke startes. Se systemets log." if code else None
 
 
@@ -462,6 +507,7 @@ def share_watch(conf):
 def share_at_boot(conf):
     if share_installed() and os.path.lexists(SHARE_STATE):
         share_watch(conf)
+        share_discovery()  # a network card may have a new name since the last start
         share_watch_start()
 
 
@@ -695,7 +741,7 @@ def share_make_folder(place, folder, path, gid):
         os.close(fd)
     if (info.st_mode >> 3 if info.st_gid == gid else info.st_mode) & 0o5 != 0o5:  # not even to read
         share_unmake(made)
-        raise Refused("Drevet styrer selv rettighederne og lukker delingsbrugerne ude. Tag drevet i brug igen under Diske.")
+        raise Refused("Drevet styrer selv rettighederne og lukker delingsbrugerne ude. Tag drevet i brug igen under Drev.")
     return made
 
 
@@ -845,7 +891,7 @@ def share_work_rights(conf, job, spec):
     finally:
         os.close(top)
     if failed and not changed:
-        raise Refused("Drevet tillader ikke at rettighederne ændres. Tag drevet i brug igen under Diske.")
+        raise Refused("Drevet tillader ikke at rettighederne ændres. Tag drevet i brug igen under Drev.")
 
 
 def share_work_empty(conf, job, spec):
