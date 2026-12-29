@@ -246,12 +246,17 @@ class WebTest(FakeMachine):
         return reply.status, data
 
     def test_page_menu_and_json(self):
-        for path, mark in (("/apps", 'id="apRows"'), ("/reserve", 'id="rsVerdict"'), ("/machine", 'id="srv-services"')):
+        for path, mark in (("/store", 'id="apRows"'), ("/reserve", 'id="rsVerdict"'), ("/machine", 'id="srv-services"')):
             status, page = self.request("GET", path)
             self.assertEqual(status, 200)
             self.assertIn(mark, page)
             self.assertIn(f'href="{path}"', page)
-        self.assertEqual(self.request("GET", "/server")[0], 303)  # the old address moved to /apps
+        for old in ("/apps", "/server"):  # the old addresses lead to "Mine apps" in the store
+            conn = http.client.HTTPConnection("127.0.0.1", self.httpd.server_address[1], timeout=20)
+            conn.request("GET", old, headers={"Cookie": f"{SERVER.SESSION_COOKIE}={self.token}"})
+            reply = conn.getresponse()
+            self.assertEqual((reply.status, reply.getheader("Location")), (303, "/store?tab=mine"), old)
+            conn.close()
         status, data = self.request("GET", "/api/server")
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(data)["apps"][0]["id"], "mosquitto")
@@ -295,7 +300,7 @@ class WebTest(FakeMachine):
     def test_english_page(self):
         self.conf["UI_LANGUAGE"] = "en"
         SERVER.write_conf(self.conf)
-        page = self.request("GET", "/apps")[1]
+        page = self.request("GET", "/store?tab=mine")[1]
         self.assertIn("Fetching apps…", page)
         self.assertIn('<html lang="en">', page)
         self.assertIn("Restart machine", self.request("GET", "/machine")[1])
@@ -304,8 +309,9 @@ class WebTest(FakeMachine):
 class AssetsTest(unittest.TestCase):
     def test_nav_has_the_server_pages(self):
         paths = [page["path"] for page in SERVER.ui_shell.PAGES]
-        for path in ("/apps", "/reserve", "/machine"):
+        for path in ("/store", "/reserve", "/machine"):
             self.assertIn(path, paths)
+        self.assertNotIn("/apps", paths)
 
     def test_machine_text_is_never_html(self):
         for path, (_, body) in SERVER.STATIC_ASSETS.items():
@@ -321,8 +327,10 @@ class AssetsTest(unittest.TestCase):
 
 
 class AppsPageTest(unittest.TestCase):
-    JS = SERVER.ui_shell.page_apps.JS
-    EN = SERVER.ui_shell.page_apps.EN
+    """The apps live on the page "Butik" now; page_apps is the part of its script that handles single apps."""
+
+    JS = SERVER.ui_shell.page_for("/store")["module"].JS
+    EN = SERVER.ui_shell.page_for("/store")["module"].EN
 
     def test_machine_text_is_never_html(self):
         for risky in ("innerHTML", "insertAdjacentHTML", "outerHTML=", "outerHTML =", "document.write", "eval(", "new Function"):

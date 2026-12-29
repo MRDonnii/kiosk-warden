@@ -1235,10 +1235,6 @@ def render_vnc(conf, message=None, error=None, active=None):
     return render_page("/vnc", conf, message, error, active=active)
 
 
-def render_apps(conf):
-    return render_page("/apps", conf)
-
-
 def render_reserve(conf):
     return render_page("/reserve", conf)
 
@@ -1538,6 +1534,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         language = read_conf().get("UI_LANGUAGE", "en")
         if language == "en" and isinstance(payload, dict):
             payload = {key: localize_html(value, "en") if isinstance(value, str) else value for key, value in payload.items()}
+            if isinstance(payload.get("jobs"), list):  # what a job says went wrong is the one nested text people read
+                payload["jobs"] = [{key: localize_html(value, "en") if key in ("error", "warning") and isinstance(value, str) else value
+                                    for key, value in job.items()} if isinstance(job, dict) else job for job in payload["jobs"]]
         data = json.dumps(payload).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -1685,10 +1684,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send_json(json.loads(result.stdout) if result.stdout else {"supported": False})
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 return self._send_json({"supported": False})
-        if parsed.path == "/server":
-            return self._redirect("/apps")
-        if parsed.path == "/apps":
-            return self._send_html(render_apps(conf))
+        if parsed.path in ("/apps", "/server"):  # the old page: its apps are now in the store, under "Mine apps"
+            return self._redirect("/store?tab=mine")
         if parsed.path == "/reserve":
             return self._send_html(render_reserve(conf))
         if parsed.path == "/overview":

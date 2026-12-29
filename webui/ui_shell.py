@@ -13,7 +13,6 @@ import json
 import sys
 import traceback
 
-import page_apps
 import page_home
 import page_machine
 import page_overview
@@ -68,7 +67,6 @@ _REGISTRY = [
     ("vms", "/vms", "Maskiner", "server", "page_vms", "virtuelle maskiner linux windows", {"square": "maskiner", "dock": 40, "phone": False}),
     ("screen", "/control", "Skærm", "device-desktop", page_screen, "kiosk fjernstyr vnc profiler lysstyrke lydstyrke fejlfinding",
      {"square": "skaerm", "dock": 50, "also": ("/vnc",)}),
-    ("apps", "/apps", "Apps", "apps", page_apps, "docker programmer butik tilføj", {}),
     ("reserve", "/reserve", "Reserve", "shield-check", page_reserve, "reserveserver hovedserver overtag", {"dock": 60, "size": "smal"}),
     ("machine", "/machine", "Ydelse", "cpu", page_machine, "maskine tjenester disk lager usb temperatur grafer genstart sluk",
      {"square": "ydelse", "dock": 70, "phone": False}),
@@ -200,7 +198,7 @@ var store=KW.store,page=document.body.dataset.page,main=document.getElementById(
 
 /* Old addresses with an anchor (the former /server page). */
 var moved={'#srv-reserve':'/reserve','#srv-services':'/machine#srv-services','#srv-machine':'/machine'};
-if(location.pathname==='/apps'&&moved[location.hash])location.replace(moved[location.hash]);
+if(location.pathname==='/store'&&moved[location.hash])location.replace(moved[location.hash]);
 
 function flag(key,kind,text){
   var f=nav.querySelector('[data-key="'+key+'"] .kw-flag');
@@ -299,7 +297,6 @@ EN = {
     "diske drev usb plads del": "disks drives usb space share",
     "virtuelle maskiner linux windows": "virtual machines linux windows",
     "kiosk fjernstyr vnc profiler lysstyrke lydstyrke fejlfinding": "kiosk remote control vnc profiles brightness volume troubleshooting",
-    "docker programmer butik tilføj": "docker programs store add",
     "reserveserver hovedserver overtag": "standby server main server take over",
     "maskine tjenester disk lager usb temperatur grafer genstart sluk": "machine services disk storage usb temperature graphs restart shut down",
     "opsætning udseende tema baggrund mqtt opdatering adgangskode": "setup appearance theme background mqtt update password",

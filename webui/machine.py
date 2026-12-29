@@ -34,6 +34,7 @@ APP_VERBS = {"install": (False, True), "edit": (True, True), "start": (True, Fal
              "restore": (True, False)}  # verb: (needs an app id, needs a spec)
 JOB_VERBS = {"install", "edit", "update", "backup", "restore"}
 MAX_SPEC = 64 * 1024
+MAX_COMPOSE_SPEC = 1024 * 1024  # a pasted compose file may be 400 KB, and JSON makes it longer
 
 DESCRIPTION = "Apps, tjenester og plads på denne maskine. Alt kan styres herfra, også når hovedserveren er nede."
 ENGLISH_TEXT = {
@@ -234,12 +235,16 @@ def _user_action(verb, unit):
 
 def api_action(raw):
     """POST /api/server/action with JSON {do, verb, name, spec?, file?}: (payload, http status)."""
-    if len(raw) > MAX_SPEC:
+    if len(raw) > MAX_COMPOSE_SPEC:
         return _fail("Forespørgslen er for stor."), 413
     try:
         req = json.loads(raw or "{}")
     except ValueError:
         req = None
+    # only an app of several containers may send more than the rest, for its compose file
+    compose = isinstance(req, dict) and req.get("do") == "stack" and req.get("verb") in ("check", "install", "edit")
+    if len(raw) > MAX_SPEC and not compose:
+        return _fail("Forespørgslen er for stor."), 413
     if not isinstance(req, dict):
         return _fail("Forespørgslen kunne ikke læses."), 400
     do, verb, name = str(req.get("do") or ""), str(req.get("verb") or ""), str(req.get("name") or "")

@@ -35,10 +35,7 @@ def render(ctx):
     if crowded:  # what the phone's dock has no room for
         tiles += "".join(_tile(page["path"], picture(page["square"]), page["label"], " hm-phone")
                          for page in pages if page["dock"] is not None and not page["phone"])
-    if "store" not in keys:
-        tiles += _tile("/apps", picture("apps"), "Alle apps")
-    more = "/store" if "store" in keys else "/apps#butik"
-    tiles += _tile(more, f'<span class="hm-plus">{icon("plus")}</span>', "Hent flere")
+    tiles += _tile("/store", f'<span class="hm-plus">{icon("plus")}</span>', "Hent flere")
     apis = "".join(f' data-{name}="{path}"' for name, path in _apis().items())
     disk = "/disks" if "disks" in keys else "/machine"
     return (
@@ -100,6 +97,19 @@ body[data-page="home"] .kw-tools>.iconbtn:hover{background:var(--glass)}
 .hm-app.off .hm-ic>img,.hm-app.off .hm-letter{filter:grayscale(1);opacity:.55}
 .hm-mark{position:absolute;top:-5px;right:-5px;display:grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--panel);box-shadow:0 1px 4px rgba(0,0,0,.35)}
 .hm-phone{display:none}
+.hm-list .hm-app{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;touch-action:manipulation}
+/* an app being installed or changed: how far it is, on its own icon */
+.hm-ring{position:absolute;inset:0;display:grid;place-items:center;border-radius:17px;background:color-mix(in srgb,var(--screen-glass) 62%,transparent)}
+.hm-ring i{width:42px;height:42px;border-radius:50%;background:conic-gradient(var(--tile-ink) calc(var(--p)*1%),color-mix(in srgb,var(--tile-ink) 28%,transparent) 0);
+ -webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 6px),#000 calc(100% - 5px));mask:radial-gradient(farthest-side,transparent calc(100% - 6px),#000 calc(100% - 5px))}
+.hm-ring.spin i{animation:kw-spin 1.1s linear infinite}
+/* the small menu on an app: right click, long press or the menu key */
+.hm-menu{position:fixed;z-index:60;min-width:210px;max-width:calc(100vw - 16px);max-height:calc(100dvh - 16px);overflow:auto;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:6px;box-shadow:0 18px 44px rgba(0,8,18,.4);display:flex;flex-direction:column}
+.hm-menu b{padding:7px 10px 5px;font-size:13.5px;overflow-wrap:anywhere}
+.hm-menu a,.hm-menu button{display:flex;align-items:center;gap:10px;min-height:44px;padding:0 10px;border:0;border-radius:9px;background:transparent;color:var(--ink);text-decoration:none;text-align:left;font-weight:500}
+.hm-menu a:hover,.hm-menu button:hover,.hm-menu a:focus-visible,.hm-menu button:focus-visible{background:var(--sunk);outline:0}
+.hm-menu a:focus-visible,.hm-menu button:focus-visible{box-shadow:inset 0 0 0 2px var(--accent)}
+.hm-menu p{padding:4px 10px 8px;font-size:12.5px;color:var(--ink2);max-width:240px}
 .hm-widgets{display:grid;gap:12px;justify-self:end;width:100%;max-width:330px}
 .hm-w{display:flex;gap:14px;align-items:center;min-height:78px;border-radius:18px;padding:14px 16px;font-size:13.5px;color:inherit;text-decoration:none;min-width:0}
 .hm-w>span{min-width:0;overflow-wrap:anywhere}
@@ -189,36 +199,149 @@ function address(web,https,path){
 /* The one list from /api/apps; until it answers, the same from what /api/server already says. */
 function appList(sv){
   if(apps)return apps.map(function(a){
-    return {name:String(a.name||a.id),icon:a.icon,web:address(a.web),running:a.state==='running'||a.state==='active',
-      unknown:a.state==='unknown',stopped:!!a.state&&['running','active','restarting','updating','unknown'].indexOf(a.state)<0,update:!!a.update};
+    return {id:String(a.id||''),kind:a.kind,name:String(a.name||a.id),icon:a.icon,web:address(a.web),running:a.state==='running'||a.state==='active'||a.state==='partial',
+      unknown:a.state==='unknown',stopped:!!a.state&&['running','active','partial','restarting','updating','unknown'].indexOf(a.state)<0,update:!!a.update,locked:!!a.locked};
   });
   if(!sv||!sv.ok)return [];
   var docker=!(sv.docker&&sv.docker.installed===false);
   var out=(docker?list(sv.apps):[]).map(function(a){
-    return {name:String(a.name||a.id),web:a.state==='running'?address(a.web_port,a.web_https,a.web_path):null,running:a.state==='running',unknown:a.state==='unknown',stopped:a.state!=='running'&&a.state!=='unknown'};
+    return {id:String(a.id||''),kind:'app',name:String(a.name||a.id),web:a.state==='running'?address(a.web_port,a.web_https,a.web_path):null,running:a.state==='running',unknown:a.state==='unknown',stopped:a.state!=='running'&&a.state!=='unknown'};
   });
   list(sv.services).concat(list(sv.user_services)).forEach(function(s){
-    if(s.web_port&&s.active==='active')out.push({name:String(s.name||s.unit),web:address(s.web_port,s.web_https,s.web_path),running:true});
+    if(s.web_port&&s.active==='active')out.push({id:String(s.unit),kind:'service',name:String(s.name||s.unit),web:address(s.web_port,s.web_https,s.web_path),running:true});
   });
   return out;
 }
-function tile(a){
+
+/* ---------- apps being installed or changed ---------- */
+var WORK={'install':1,'stack-install':1,'update':1,'stack-update':1,'edit':1,'stack-edit':1,'restore':1,'stack-restore':1};
+var FAR={'Venter':4,'Kontrollerer':10,'Henter programmet':45,'Opretter appen':70,'Gør appen klar':75,'Starter appen':80,
+  'Starter appen og holder øje i 15 sekunder':88,'Holder øje med, at appen bliver ved med at køre':90};
+function working(sv){
+  var out={};
+  list(sv&&sv.ok&&sv.jobs).forEach(function(j){if(WORK[j.what]&&(j.state==='running'||j.state==='queued')&&!out[j.app])out[j.app]=j});
+  return out;
+}
+function pretty(id){return String(id).replace(/-/g,' ').replace(/^./,function(c){return c.toUpperCase()})}
+function withJobs(items,sv){
+  var busy=working(sv);
+  items.forEach(function(a){
+    var j=busy[a.id];
+    if(!j||a.kind==='service'||a.kind==='other')return;
+    a.job={install:/install/.test(j.what),percent:FAR[j.step]||null,step:String(j.step||'')};
+    delete busy[a.id];
+  });
+  Object.keys(busy).forEach(function(id){
+    var j=busy[id];
+    if(/install/.test(j.what))items.push({id:id,kind:'pending',name:pretty(id),job:{install:true,percent:FAR[j.step]||null,step:String(j.step||'')}});
+  });
+  return items;
+}
+
+/* ---------- one tile ---------- */
+function picture(a){
   var pic=letter(a.name);
-  if(typeof a.icon==='string'&&/^\/(?!\/)[^\s\\]*$/.test(a.icon)){
+  if(typeof a.icon==='string'&&/^(\/(?!\/)[^\s\\]*|data:image\/(png|webp|svg\+xml);base64,[A-Za-z0-9+\/=]+)$/.test(a.icon)){
     pic=el('img',{class:'pic',src:a.icon,alt:'',width:66,height:66});
     pic.addEventListener('error',function(){pic.replaceWith(letter(a.name))});
   }
-  var note=a.stopped?t('Stoppet'):a.unknown?t('Ukendt tilstand'):'';
-  var mark=a.update?el('span',{class:'hm-mark',role:'img','aria-label':t('Ny opdatering'),title:t('Ny opdatering')},KW.shape('act')):null;
-  var props={class:'hm-app'+(a.stopped?' off':''),href:a.web||'/apps',title:note?a.name+', '+note:a.name};
-  if(a.web){props.target='_blank';props.rel='noopener'}
-  return el('a',props,el('span',{class:'hm-ic'},pic,mark),el('span',{class:'hm-name'},a.name,note?el('span',{class:'sr-only'},', '+note):null));
+  return pic;
+}
+function tile(a){
+  var job=a.job;
+  var note=job?(job.install?t('Installeres'):t('Arbejder')):a.stopped?t('Stoppet'):a.unknown?t('Ukendt tilstand'):'';
+  var mark=a.update&&!job?el('span',{class:'hm-mark',role:'img','aria-label':t('Ny opdatering'),title:t('Ny opdatering')},KW.shape('act')):null;
+  var ring=job?el('span',{class:'hm-ring'+(job.percent?'':' spin'),role:'progressbar','aria-label':note,'aria-valuenow':job.percent||null,style:'--p:'+(job.percent||30)},el('i')):null;
+  var href=job||a.kind==='pending'?'/store#mine':a.web||(a.kind==='service'?'/machine':'/store#mine');
+  var props={class:'hm-app'+(a.stopped&&!job?' off':''),href:href,title:note?a.name+', '+note:a.name,'data-id':a.id,draggable:'false'};
+  if(a.web&&!job){props.target='_blank';props.rel='noopener'}
+  var node=el('a',props,el('span',{class:'hm-ic'},picture(a),ring,mark),el('span',{class:'hm-name'},a.name,note?el('span',{class:'sr-only'},', '+note):null));
+  if(a.kind==='app'||a.kind==='stack'||a.kind==='other')menuOn(node,a);
+  return node;
 }
 function tiles(sv){
-  var items=appList(sv);
+  var items=withJobs(appList(sv),sv);
   items.sort(function(a,b){return a.name.localeCompare(b.name,KW.locale)});
   KW.region($('hmApps'),items,function(){return items.map(tile)});
 }
+
+/* ---------- the small menu: right click, long press or the menu key ---------- */
+var open=null;
+function closeMenu(back){
+  if(!open)return;
+  var was=open;open=null;
+  was.node.remove();
+  if(back){var again=$('hmApps').querySelector('[data-id="'+was.id+'"]');if(again)again.focus()}
+}
+function standby(id){
+  var sv=KW.store.data.server||{};
+  return list(sv.apps).some(function(a){return a.id===id&&a.mode==='standby'})||list(sv.reserve&&sv.reserve.items).some(function(i){return i.kind==='app'&&i.id===id});
+}
+function verb(a,what){
+  var body={do:a.kind==='stack'?'stack':a.kind==='other'?'docker':'app',verb:what,name:a.id};
+  var question=what==='restart'?{title:t('Genstart {0}?',a.name),text:t('Det, der bruger tjenesten, er væk et øjeblik.'),button:t('Genstart')}
+    :what==='stop'?{title:t('Stop {0}?',a.name),text:t('Det, der bruger tjenesten, holder op med at virke, indtil du starter den igen.'),button:t('Stop'),danger:true}:null;
+  (question?KW.confirm(question):Promise.resolve(true)).then(function(yes){
+    if(!yes)return;
+    KW.toast({start:t('Starter {0}…',a.name),stop:t('Stopper {0}…',a.name),restart:t('Genstarter {0}…',a.name)}[what]);
+    KW.post('/api/server/action',body).then(function(r){
+      if(!r||!r.ok)throw new Error(t((r&&r.error)||'Det lykkedes ikke.'));
+      KW.toast({start:t('{0} er startet.',a.name),stop:t('{0} er stoppet.',a.name),restart:t('{0} er genstartet.',a.name)}[what]);
+    }).catch(function(e){KW.toast(e.message,'bad')}).then(function(){KW.store.refresh();extras()});
+  });
+}
+function showMenu(a,node,x,y){
+  if(open&&open.id===a.id)return;
+  closeMenu();
+  var menu=el('div',{class:'hm-menu',role:'menu','aria-label':t('Handlinger for {0}',a.name),'data-open':true},el('b',null,a.name));
+  function item(label,icon,fn){KW.add(menu,el('button',{type:'button',role:'menuitem',onclick:function(){closeMenu();fn()}},KW.icon(icon),label))}
+  function go(label,icon,href,outside){KW.add(menu,el('a',{role:'menuitem',href:href,target:outside?'_blank':null,rel:outside?'noopener':null,onclick:function(){setTimeout(closeMenu,0)}},KW.icon(icon),label))}
+  if(a.web&&!a.job)go(t('Åbn'),'external-link',a.web,true);
+  var reserve=a.kind==='app'&&standby(a.id);
+  if(a.job){go(t('Se, hvor langt den er'),'clock','/store#mine')}
+  else if(reserve){go(t('Se reserven'),'shield-check','/reserve')}
+  else if(a.locked){KW.add(menu,el('p',null,t('Styres af en anden tjeneste og kan ikke styres her.')))}
+  else if(a.running){
+    item(t('Genstart'),'rotate-clockwise',function(){verb(a,'restart')});
+    item(t('Stop'),'player-stop',function(){verb(a,'stop')});
+  }else item(t('Start'),'player-play',function(){verb(a,'start')});
+  if(a.kind!=='pending'){
+    item(t('Log'),'file-text',function(){KW.log(a.kind==='stack'?'stack':'docker',a.id,t('Log for {0}',a.name))});
+    go(t('Indstillinger'),'settings','/store#mine='+encodeURIComponent(a.id));
+  }
+  document.body.appendChild(menu);
+  var at=node.getBoundingClientRect();
+  if(!x&&!y){x=at.left+at.width/2;y=at.top+at.height/2}
+  var w=menu.offsetWidth,h=menu.offsetHeight;
+  menu.style.left=Math.max(8,Math.min(x,window.innerWidth-w-8))+'px';
+  menu.style.top=Math.max(8,Math.min(y,window.innerHeight-h-8))+'px';
+  open={id:a.id,node:menu};
+  var first=menu.querySelector('a,button');if(first)first.focus({preventScroll:true});
+  menu.addEventListener('keydown',function(e){
+    var all=Array.prototype.slice.call(menu.querySelectorAll('a,button')),i=all.indexOf(document.activeElement);
+    if(e.key==='Escape'){e.preventDefault();closeMenu(true)}
+    else if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();all[(i+(e.key==='ArrowDown'?1:all.length-1))%all.length].focus()}
+    else if(e.key==='Tab')closeMenu();
+  });
+}
+function menuOn(node,a){
+  var timer=0,from=null,held=false;
+  function stop(){clearTimeout(timer);from=null}
+  node.addEventListener('contextmenu',function(e){e.preventDefault();stop();showMenu(a,node,e.clientX,e.clientY)});
+  /* not every browser turns a long press on a link into a contextmenu event */
+  node.addEventListener('pointerdown',function(e){
+    held=false;
+    if(e.pointerType==='mouse')return;
+    stop();from=[e.clientX,e.clientY];
+    timer=setTimeout(function(){held=true;showMenu(a,node,from?from[0]:0,from?from[1]:0)},550);
+  });
+  node.addEventListener('pointermove',function(e){if(from&&Math.abs(e.clientX-from[0])+Math.abs(e.clientY-from[1])>10)stop()});
+  ['pointerup','pointercancel','pointerleave'].forEach(function(name){node.addEventListener(name,stop)});
+  node.addEventListener('click',function(e){if(held||open){held=false;e.preventDefault()}});
+}
+document.addEventListener('pointerdown',function(e){if(open&&!open.node.contains(e.target))closeMenu()},true);
+window.addEventListener('resize',function(){closeMenu()});
+box.closest('.kw-home')&&box.closest('.kw-home').addEventListener('scroll',function(){closeMenu()},{passive:true});
 
 /* ---------- the small views ---------- */
 var shotAt=0,shotBusy=false;
@@ -309,8 +432,12 @@ function extras(){
 document.addEventListener('visibilitychange',extras);
 extras();
 
+var was='';
 KW.store.on(function(d){
   if(!d.at)return;
+  /* a job began or ended: the list has changed */
+  var now=Object.keys(working(d.server)).sort().join(' ');
+  if(now!==was){was=now;extras()}
   var state=KW.status.lamp(d),f=state.facts;
   status(state);
   tiles(d.server);
@@ -322,7 +449,16 @@ KW.store.on(function(d){
 """
 
 EN = {
-    "Alle apps": "All apps", "Hent flere": "Get more", "Plads": "Space", "Hukommelse": "Memory", "Henter status…": "Fetching status…",
+    "Installeres": "Installing", "Arbejder": "Working", "Handlinger for {0}": "Actions for {0}", "Åbn": "Open",
+    "Se, hvor langt den er": "See how far it is", "Se reserven": "See the standby",
+    "Styres af en anden tjeneste og kan ikke styres her.": "Managed by another service and cannot be controlled here.",
+    "Genstart": "Restart", "Stop": "Stop", "Start": "Start", "Log": "Log", "Log for {0}": "Log for {0}", "Indstillinger": "Settings",
+    "Genstart {0}?": "Restart {0}?", "Stop {0}?": "Stop {0}?",
+    "Det, der bruger tjenesten, er væk et øjeblik.": "Whatever uses the service is gone for a moment.",
+    "Det, der bruger tjenesten, holder op med at virke, indtil du starter den igen.": "Whatever uses the service stops working until you start it again.",
+    "Starter {0}…": "Starting {0}…", "Stopper {0}…": "Stopping {0}…", "Genstarter {0}…": "Restarting {0}…",
+    "{0} er startet.": "{0} has been started.", "{0} er stoppet.": "{0} has stopped.", "{0} er genstartet.": "{0} has restarted.",
+    "Hent flere": "Get more", "Plads": "Space", "Hukommelse": "Memory", "Henter status…": "Fetching status…",
     "Henter…": "Loading…", "Stoppet": "Stopped", "Ny opdatering": "New update",
     "Skærmen har en fejl": "The screen has a fault", "Skærmen er tændt": "The screen is on", "Skærmen er slukket": "The screen is off",
     "Skærmen: ukendt tilstand": "The screen: unknown state", "Viser {0}": "Showing {0}", "Find fejlen": "Find the fault",

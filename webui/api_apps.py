@@ -22,6 +22,8 @@ ICON_BYTES = 300_000
 MAX_ICONS = 60
 FEATURES = ("compose", "shares", "vms")
 SLOW = 180  # starting or stopping an app of several containers takes a while
+COMPOSE_BYTES = 400_000  # as the helper's own limit for a compose file
+TOO_LARGE = "Compose-filen er for stor. Den må højst fylde 400 KB."
 
 BAD_ID = "Ukendt app."
 BAD_ACTION = "Ukendt handling."
@@ -141,21 +143,31 @@ def _spec(req):
     return spec if isinstance(spec, dict) else None
 
 
+def _refused(spec):
+    """The answer for a spec that is not sent on: missing, or with a compose file too large to be one."""
+    if spec is None:
+        return _fail(NO_SPEC), 400
+    compose = spec.get("compose")
+    if isinstance(compose, str) and len(compose.encode("utf-8", "replace")) > COMPOSE_BYTES:
+        return _fail(TOO_LARGE), 413
+    return None
+
+
 def check(req):
     spec = _spec(req)
-    return (_fail(NO_SPEC), 400) if spec is None else _helper(["stack", "check"], spec, timeout=150)
+    return _refused(spec) or _helper(["stack", "check"], spec, timeout=150)
 
 
 def install(req):
     spec = _spec(req)
-    return (_fail(NO_SPEC), 400) if spec is None else _helper(["stack", "install"], spec, timeout=150)
+    return _refused(spec) or _helper(["stack", "install"], spec, timeout=150)
 
 
 def edit(req):
     sid, spec = str(req.get("name") or ""), _spec(req)
     if not ID.fullmatch(sid):
         return _fail(BAD_ID), 400
-    return (_fail(NO_SPEC), 400) if spec is None else _helper(["stack", "edit", sid], spec, timeout=150)
+    return _refused(spec) or _helper(["stack", "edit", sid], spec, timeout=150)
 
 
 def update(req):
@@ -223,6 +235,7 @@ EN = {
     BAD_ID: "Unknown app.",
     BAD_ACTION: "Unknown action.",
     NO_SPEC: "The app's details are missing.",
+    TOO_LARGE: "The compose file is too large. It may be 400 KB at most.",
     "Loggen findes ikke.": "The log does not exist.",
     "Ukendt backup.": "Unknown backup.",
     "Ukendt handling": "Unknown action",

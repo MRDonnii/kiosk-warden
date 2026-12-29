@@ -51,7 +51,7 @@ class ShellTest(unittest.TestCase):
 
     def test_apps_and_overview_stay_reachable(self):
         home = self.page("/")
-        self.assertIn('href="/apps"', home)
+        self.assertIn('href="/store"', home)
         self.assertIn('href="/overview"', home)
 
     def test_every_dock_icon_is_served(self):
@@ -66,17 +66,27 @@ class ShellTest(unittest.TestCase):
     def test_new_page_modules_register_by_existing(self):
         """A module file is all it takes; one that is broken is left out and the rest keeps working."""
         with tempfile.TemporaryDirectory() as extra:
-            pathlib.Path(extra, "page_store.py").write_text(
-                'CSS = JS = ""\nEN = {}\ndef render(ctx):\n    return "<p>store</p>"\n')
-            pathlib.Path(extra, "page_files.py").write_text("raise RuntimeError('broken')\n")
+            pathlib.Path(extra, "page_kwtest.py").write_text(
+                'CSS = JS = ""\nEN = {}\ndef render(ctx):\n    return "<p>test</p>"\n')
+            pathlib.Path(extra, "page_kwtest_broken.py").write_text("raise RuntimeError('broken')\n")
             code = textwrap.dedent(f"""
                 import sys
                 sys.path[:0] = [{str(WEBUI)!r}, {extra!r}]
                 import ui_shell
-                print([p["key"] for p in ui_shell.DOCK], sorted(ui_shell.BROKEN))
+                found = [ui_shell._optional(name) for name in ("page_kwtest", "page_kwtest_broken", "page_kwtest_missing")]
+                print([module is not None for module in found], sorted(ui_shell.BROKEN))
             """)
-            out = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, check=True).stdout
-        self.assertEqual(out.strip(), "['store', 'screen', 'reserve', 'machine', 'settings'] ['page_files']")
+            done = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, check=True)
+        self.assertEqual(done.stdout.strip(), "[True, False, False] ['page_kwtest_broken']")
+
+    def test_every_registered_page_that_has_a_file_is_there(self):
+        keys = [page["key"] for page in SHELL.PAGES]
+        for key, _path, _label, _icon, module, _words, _extra in SHELL._REGISTRY:
+            if isinstance(module, str) and (WEBUI / f"{module}.py").exists():
+                self.assertIn(key, keys)
+        self.assertEqual(SHELL.BROKEN, {})
+        self.assertIn("store", [page["key"] for page in SHELL.DOCK])
+        self.assertNotIn("apps", keys)  # the old page is part of the store now
 
     def test_scene_is_drawn_once_and_holds_no_text(self):
         scene = SHELL.ui_scene.SCENE

@@ -617,14 +617,16 @@ KW.confirm=function(o){
   });
 };
 
-/* KW.log('docker'|'service'|'user_service'|'job', name, title): the newest lines, with "Hent igen" and copy. */
+/* KW.log('docker'|'service'|'user_service'|'job'|'stack', name, title): the newest lines, with "Hent igen" and copy. */
 KW.log=function(kind,name,title){
   var pre=el('pre',{class:'logview',tabindex:'0'},t('Henter…')),text='';
   var again=el('button',{type:'button',class:'btn',onclick:function(){load()}},KW.icon('refresh'),t('Hent igen'));
   var copy=el('button',{type:'button',class:'btn',disabled:true,onclick:function(){KW.copy(text)}},KW.icon('copy'),t('Kopiér'));
   function load(){
     again.disabled=true;
-    KW.get('/api/server/log?kind='+encodeURIComponent(kind)+'&name='+encodeURIComponent(name)).then(function(r){
+    /* an app of several containers has its own address */
+    var url=kind==='stack'?'/api/apps/log?id='+encodeURIComponent(name):'/api/server/log?kind='+encodeURIComponent(kind)+'&name='+encodeURIComponent(name);
+    KW.get(url).then(function(r){
       text=r.ok?(r.log||''):'';
       pre.textContent=r.ok?(r.log||t('Loggen er tom.')):t(r.error||'Det lykkedes ikke.');
     },function(e){text='';pre.textContent=e.message}).then(function(){again.disabled=false;copy.disabled=!text;pre.scrollTop=pre.scrollHeight});
@@ -637,23 +639,26 @@ KW.log=function(kind,name,title){
 /* KW.job(job, name, {dismiss:function(){}}) -> the box for an install/update/backup job that is queued, running or failed.
    KW.jobTitle(job, name) -> "Opdatering af X" for lists of jobs. */
 var JOB_DOING={install:'Installerer {0}',edit:'Gemmer ændringer i {0}',update:'Opdaterer {0}',backup:'Tager backup af {0}',restore:'Gendanner {0}',
-  'disk-format':'Formaterer en disk','disk-smart':'Henter helbredstjek','file-copy':'Kopierer filer','file-move':'Flytter filer','file-delete':'Sletter filer','share-rights':'Retter rettigheder','share-empty':'Tømmer papirkurven'};
+  'disk-format':'Formaterer en disk','disk-smart':'Henter helbredstjek',
+  'stack-install':'Installerer {0}','stack-edit':'Gemmer ændringer i {0}','stack-update':'Opdaterer {0}','stack-backup':'Tager backup af {0}','stack-restore':'Gendanner {0}','store-refresh':'Henter appbutikken','feature-install':'Installerer pakken','file-copy':'Kopierer filer','file-move':'Flytter filer','file-delete':'Sletter filer','share-rights':'Retter rettigheder','share-empty':'Tømmer papirkurven'};
 var JOB_FAILED={install:'Installationen mislykkedes',edit:'Ændringen mislykkedes',update:'Opdateringen mislykkedes',backup:'Backuppen mislykkedes',restore:'Gendannelsen mislykkedes',
-  'disk-format':'Formateringen mislykkedes','disk-smart':'Helbredstjekket blev ikke hentet','file-copy':'Kopieringen mislykkedes','file-move':'Flytningen mislykkedes','file-delete':'Sletningen mislykkedes','share-rights':'Rettighederne blev ikke rettet','share-empty':'Papirkurven blev ikke tømt'};
+  'disk-format':'Formateringen mislykkedes','disk-smart':'Helbredstjekket blev ikke hentet',
+  'stack-install':'Installationen mislykkedes','stack-edit':'Ændringen mislykkedes','stack-update':'Opdateringen mislykkedes','stack-backup':'Backuppen mislykkedes','stack-restore':'Gendannelsen mislykkedes','store-refresh':'Appbutikken blev ikke hentet','feature-install':'Pakken blev ikke installeret','file-copy':'Kopieringen mislykkedes','file-move':'Flytningen mislykkedes','file-delete':'Sletningen mislykkedes','share-rights':'Rettighederne blev ikke rettet','share-empty':'Papirkurven blev ikke tømt'};
 var JOB_TITLE={install:'Installation af {0}',edit:'Ændring af {0}',update:'Opdatering af {0}',backup:'Backup af {0}',restore:'Gendannelse af {0}',
-  'disk-format':'Formatering af en disk','disk-smart':'Installation af helbredstjek','file-copy':'Kopiering af filer','file-move':'Flytning af filer','file-delete':'Sletning af filer','share-rights':'Rettigheder på en delt mappe','share-empty':'Tømning af papirkurven'};
+  'disk-format':'Formatering af en disk','disk-smart':'Installation af helbredstjek',
+  'stack-install':'Installation af {0}','stack-edit':'Ændring af {0}','stack-update':'Opdatering af {0}','stack-backup':'Backup af {0}','stack-restore':'Gendannelse af {0}','store-refresh':'Hentning af appbutikken','feature-install':'Installation af en pakke','file-copy':'Kopiering af filer','file-move':'Flytning af filer','file-delete':'Sletning af filer','share-rights':'Rettigheder på en delt mappe','share-empty':'Tømning af papirkurven'};
 KW.jobTitle=function(job,name){return JOB_TITLE[job.what]?t(JOB_TITLE[job.what],name):name};
 KW.job=function(job,name,o){
   o=o||{};
   if(job.state!=='failed'){
     var doing=t(JOB_DOING[job.what]||'Arbejder på {0}',name);
     return el('div',{class:'job',role:'status'},el('div',null,el('b',null,doing),
-      job.state==='queued'?t('Venter på tur'):job.step?t(job.step):t('Går i gang…')),
+      job.state==='queued'?t('Venter på tur'):job.step?KW.say(job.step):t('Går i gang…')),
       job.state==='queued'?null:el('div',{class:'bar',role:'progressbar','aria-label':doing},el('i')));
   }
   return el('div',{class:'job fail',role:'alert'},el('div',null,el('b',null,t(JOB_FAILED[job.what]||'Opgaven mislykkedes')),
-      job.error?t(job.error):job.step?t(job.step):'',
-      job.what==='update'||job.what==='edit'?el('div',null,t('Den gamle udgave kører videre.')):null),
+      job.error?KW.say(job.error):job.step?KW.say(job.step):'',
+      /^(stack-)?(update|edit)$/.test(job.what)?el('div',null,t('Den gamle udgave kører videre.')):null),
     el('div',{class:'actions'},el('button',{type:'button',class:'btn',onclick:function(){KW.log('job',job.id,t('Log for {0}',name))}},KW.icon('file-text'),t('Vis log')),
       o.dismiss?el('button',{type:'button',class:'btn quiet',onclick:o.dismiss},t('Luk besked')):null));
 };
@@ -799,6 +804,21 @@ EN = {
     "Undersider": "Sub pages",
     "Henter…": "Fetching…", "Hent igen": "Fetch again", "Kopiér": "Copy", "Loggen er tom.": "The log is empty.",
     "De seneste linjer, programmet har skrevet. Nyttigt, når noget ikke virker.": "The newest lines the program has written. Useful when something does not work.",
+    "Henter appbutikken": "Fetching the app store", "Installerer pakken": "Installing the package", "Appbutikken blev ikke hentet": "The app store was not fetched",
+    "Pakken blev ikke installeret": "The package was not installed", "Hentning af appbutikken": "Fetching the app store", "Installation af en pakke": "Installing a package",
+    # what a job says while it runs
+    "Venter": "Waiting", "Kontrollerer": "Checking", "Henter programmet": "Fetching the program", "Gør appen klar": "Preparing the app",
+    "Starter appen": "Starting the app", "Holder øje med, at appen bliver ved med at køre": "Watching that the app keeps running",
+    "Rydder op efter fejlen": "Cleaning up after the error", "Stopper den gamle version": "Stopping the old version",
+    "Sætter den gamle version tilbage": "Putting the old version back", "Stopper appen imens": "Stopping the app meanwhile", "Pakker data": "Packing the data",
+    "Starter appen igen": "Starting the app again", "Stopper appen": "Stopping the app", "Pakker sikkerhedskopien ud": "Unpacking the backup",
+    "Pakker backuppen ud": "Unpacking the backup", "Opretter appen": "Creating the app", "Starter appen og holder øje i 15 sekunder": "Starting the app and watching for 15 seconds",
+    "Opretter den nye version": "Creating the new version", "Starter og holder øje i 15 sekunder": "Starting and watching for 15 seconds",
+    "Den nyeste version kører allerede": "The newest version is already running", "Henter butikken": "Fetching the store",
+    "Gennemgår apps ({0} af {1})": "Going through the apps ({0} of {1})", "Henter ikoner": "Fetching icons",
+    "Holder de nye tjenester lukket": "Keeping the new services closed", "Færdiggør en afbrudt installation": "Finishing an interrupted installation",
+    "Henter pakkelisterne": "Fetching the package lists", "Undersøger, hvad der skal installeres": "Working out what to install",
+    "Installerer pakkerne": "Installing the packages", "Gør klar": "Getting ready",
     "Installerer {0}": "Installing {0}", "Gemmer ændringer i {0}": "Saving changes to {0}", "Opdaterer {0}": "Updating {0}",
     "Tager backup af {0}": "Backing up {0}", "Gendanner {0}": "Restoring {0}", "Arbejder på {0}": "Working on {0}",
     "Installationen mislykkedes": "The installation failed", "Ændringen mislykkedes": "The change failed",
