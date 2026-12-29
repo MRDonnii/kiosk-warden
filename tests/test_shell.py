@@ -1,0 +1,88 @@
+"""The frame of Warden 3: home screen, dock and windows. What a page function needs stays reachable."""
+
+import importlib.util
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+WEBUI = ROOT / "webui"
+sys.path.insert(0, str(WEBUI))
+SPEC = importlib.util.spec_from_file_location("warden_server_shell", WEBUI / "server.py")
+SERVER = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(SERVER)
+SHELL = SERVER.ui_shell
+
+
+class ShellTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        old = SERVER.KIOSK_DIR
+        SERVER.KIOSK_DIR = self.tmp.name
+        self.addCleanup(setattr, SERVER, "KIOSK_DIR", old)
+        self.conf = dict(SERVER.DEFAULTS, KIOSK_NAME="Test", KIOSK_ID="test", UI_LANGUAGE="da", WEBUI_USERNAME="admin")
+
+    def page(self, path):
+        return SERVER.render_page(path, self.conf)
+
+    def test_home_is_not_a_window_and_every_other_page_is(self):
+        home = self.page("/")
+        self.assertNotIn('class="kw-win', home)
+        for ident in ("hmClock", "hmDate", "hmStatus", "hmApps", "hmMemory", "hmDisk"):
+            self.assertIn(f'id="{ident}"', home)
+        for page in SHELL.PAGES:
+            if page["key"] != "home":
+                html = self.page(page["path"])
+                self.assertIn('class="kw-win', html, page["key"])
+                self.assertIn('class="iconbtn kw-close" href="/"', html, page["key"])
+                self.assertIn('id="kwNav"', html, page["key"])
+
+    def test_home_claims_nothing_before_the_machine_has_answered(self):
+        home = self.page("/")
+        self.assertIn('class="kw-scene lamp-dim"', home)
+        self.assertIn('<span class="st unk"', home)
+        self.assertRegex(home, r'id="hmMemory" hidden')
+        self.assertNotRegex(home, r"\d+ (GB|TB)")
+
+    def test_apps_and_overview_stay_reachable(self):
+        home = self.page("/")
+        self.assertIn('href="/apps"', home)
+        self.assertIn('href="/overview"', home)
+
+    def test_every_dock_icon_is_served(self):
+        for page in SHELL.PAGES:
+            address = SHELL.square(page["square"]).split("?")[0] if page["key"] != "home" else None
+            if address:
+                self.assertIn(address, SHELL.STATIC_ASSETS, page["key"])
+
+    def test_escape_leaves_dialogs_alone(self):
+        self.assertIn("dialog[open],[data-open],.sk-full", SHELL.JS)
+
+    def test_new_page_modules_register_by_existing(self):
+        """A module file is all it takes; one that is broken is left out and the rest keeps working."""
+        with tempfile.TemporaryDirectory() as extra:
+            pathlib.Path(extra, "page_store.py").write_text(
+                'CSS = JS = ""\nEN = {}\ndef render(ctx):\n    return "<p>store</p>"\n')
+            pathlib.Path(extra, "page_files.py").write_text("raise RuntimeError('broken')\n")
+            code = textwrap.dedent(f"""
+                import sys
+                sys.path[:0] = [{str(WEBUI)!r}, {extra!r}]
+                import ui_shell
+                print([p["key"] for p in ui_shell.DOCK], sorted(ui_shell.BROKEN))
+            """)
+            out = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, check=True).stdout
+        self.assertEqual(out.strip(), "['store', 'screen', 'reserve', 'machine', 'settings'] ['page_files']")
+
+    def test_scene_is_drawn_once_and_holds_no_text(self):
+        scene = SHELL.ui_scene.SCENE
+        self.assertIsNone(re.search(r"<text|<script", scene))
+        self.assertEqual(self.page("/").count('id="kwScene"'), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

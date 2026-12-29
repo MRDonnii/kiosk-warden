@@ -92,11 +92,11 @@ class UpdatesPageTest(unittest.TestCase):
         conf = dict(SERVER.DEFAULTS, KIOSK_NAME="Test kiosk", KIOSK_ID="test")
         connections_da = SERVER.render_mqtt(conf)
         system_da = SERVER.render_settings(conf)
-        side = connections_da[connections_da.index('<nav class="kw-nav"'):]
+        side = connections_da[connections_da.index('<nav class="kw-nav'):]
         side = side[:side.index("</nav>")]
-        expected = [f"<span>{label}</span>" for label in ("Overblik", "Skærm", "Apps", "Reserve", "Maskine", "Indstillinger")]
+        expected = [f"<span>{label}</span>" for label in ("Skærm", "Reserve", "Ydelse", "Indstillinger")]
         self.assertEqual(sorted(side.index(label) for label in expected), [side.index(label) for label in expected])
-        self.assertIn('data-key="settings" title="Indstillinger" aria-current="page"', side)
+        self.assertIn('data-key="settings" data-phone="0" aria-current="page"', side)
         self.assertIn('href="/logout"', connections_da)
         self.assertNotIn('href="/logout"', side)
 
@@ -113,8 +113,8 @@ class UpdatesPageTest(unittest.TestCase):
 
     def test_design_assets_and_appearance(self):
         css = SERVER.STATIC_ASSETS["/static/app.css"][1].decode()
-        self.assertIn("/static/inter.woff2", css)
-        self.assertEqual(SERVER.STATIC_ASSETS["/static/inter.woff2"][1][:4], b"wOF2")
+        self.assertIn("/static/schibsted.woff2", css)
+        self.assertEqual(SERVER.STATIC_ASSETS["/static/schibsted.woff2"][1][:4], b"wOF2")
         for path in ("/static/app.css", "/static/app.js"):
             self.assertIn(path, SERVER.STATIC_ASSETS)
         settings = SERVER.render_settings(dict(SERVER.DEFAULTS, KIOSK_NAME="Test kiosk"))

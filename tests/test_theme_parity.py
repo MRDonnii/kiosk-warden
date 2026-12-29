@@ -21,9 +21,9 @@ THEME = SHELL.ui_theme
 # Text pairs that must reach WCAG AA (4.5:1), and marks and large shapes (3:1).
 TEXT_PAIRS = ([(ink, ground) for ink in ("ink", "ink2") for ground in ("bg", "panel", "sunk", "ok-soft", "warn-soft", "bad-soft")]
               + [(tone, ground) for tone in ("ok", "warn", "bad", "accent") for ground in ("bg", "panel")]
-              + [("bad", "bad-soft"), ("on-accent", "accent"), ("on-accent", "bad"), ("side-ink", "side"), ("side-ink2", "side"),
-                 ("side-on-ink", "side-on")])
-SHAPE_PAIRS = [("side-warn", "side"), ("side-mark", "side"), ("alt", "panel")]
+              + [("bad", "bad-soft"), ("on-accent", "accent"), ("on-accent", "bad"), ("ok", "sunk")])
+SHAPE_PAIRS = [("alt", "panel"), ("accent", "sunk"), ("warn", "sunk")]
+BLOCK = r'(?::root|\[data-tid="\w+"\]|\[data-theme="\w+"\]\[data-mode="\w+"\])\s*\{[^}]*\}'  # all ui_theme.CSS may hold
 
 
 def contrast(first, second):
@@ -38,13 +38,20 @@ def contrast(first, second):
     return (high + 0.05) / (low + 0.05)
 
 
+def over(glass, ground):
+    """The colour of an "rgba(r,g,b,a)" card lying on a picture colour."""
+    red, green, blue, alpha = [float(v) for v in glass[glass.index("(") + 1:-1].split(",")]
+    under = [int(ground[i:i + 2], 16) for i in (1, 3, 5)]
+    return "#" + "".join(f"{round(top * alpha + low * (1 - alpha)):02x}" for top, low in zip((red, green, blue), under))
+
+
 def theme_blocks():
     return re.findall(r'\[data-theme="(\w+)"\]\[data-mode="(\w+)"\]\s*\{([^}]*)\}', THEME.CSS)
 
 
 class ThemeIsOnlyVariablesTests(unittest.TestCase):
     def test_only_ui_theme_knows_about_themes(self):
-        pattern = re.compile(r"data-(theme|mode|skin)(?![-\w])|dataset\.(theme|mode|skin)\b|kw-skin|data-nav=")
+        pattern = re.compile(r"data-(theme|mode|skin|tid)(?![-\w])|dataset\.(theme|mode|skin|tid)\b|kw-skin|data-nav=")
         for path in sorted(WEBUI.glob("*.py")):
             if path.name != "ui_theme.py":
                 found = [line.strip()[:90] for line in path.read_text(encoding="utf-8").splitlines() if pattern.search(line)]
@@ -53,10 +60,10 @@ class ThemeIsOnlyVariablesTests(unittest.TestCase):
     def test_theme_blocks_hold_only_custom_properties(self):
         blocks = theme_blocks()
         self.assertEqual(len(blocks), len(THEME.THEMES) * 2)
-        self.assertEqual(re.sub(r'\[data-theme="\w+"\]\[data-mode="\w+"\]\s*\{[^}]*\}', "", THEME.CSS).strip(), "")
-        for theme, mode, body in blocks:
-            for declaration in filter(str.strip, body.split(";")):
-                self.assertTrue(declaration.strip().startswith("--"), f"{theme}/{mode}: {declaration}")
+        self.assertEqual(re.sub(BLOCK, "", THEME.CSS).strip(), "")
+        for block in re.findall(BLOCK, THEME.CSS):
+            for declaration in filter(str.strip, block[block.index("{") + 1:-1].split(";")):
+                self.assertTrue(declaration.strip().startswith("--"), f"{block[:40]}: {declaration}")
 
     def test_every_theme_defines_the_same_variables(self):
         for theme, mode, body in theme_blocks():
@@ -66,9 +73,29 @@ class ThemeIsOnlyVariablesTests(unittest.TestCase):
     def test_every_used_variable_is_defined(self):
         text = "".join(path.read_text(encoding="utf-8") for path in WEBUI.glob("*.py"))
         served = "".join(data.decode() for name, (_, data) in SHELL.STATIC_ASSETS.items() if name.endswith((".css", ".js")))
-        defined = set(THEME.VARIABLES) | set(re.findall(r"--([a-z0-9-]+)\s*:", served + text))
+        defined = set(THEME.VARIABLES) | set(THEME.SCENE_VARIABLES) | set(THEME.CONSTANTS) | set(re.findall(r"--([a-z0-9-]+)\s*:", served + text))
         used = set(re.findall(r"var\(--([a-z0-9-]+)\)", served))
         self.assertEqual(sorted(used - defined), [])
+
+    def test_every_time_of_day_is_readable(self):
+        """Text stands on the sky itself (clock, date) and on the frosted cards over any part of the picture."""
+        for name, _ in THEME.SCENES[1:]:
+            scene = THEME.scene(name)
+            self.assertEqual(len(scene), len(THEME.SCENE_VARIABLES), name)
+            ink = scene["scene-ink"]
+            for sky in ("sky1", "sky2"):
+                ratio = contrast(ink, scene[sky])
+                self.assertGreaterEqual(ratio, 4.5, f"{name}: text on {sky} is {ratio:.2f}")
+            for ground in ("sky1", "sky2", "sky3", "sea1", "sea2", "land1", "land2", "land3"):
+                card = over(scene["glass"], scene[ground])
+                ratio = contrast(ink, card)
+                self.assertGreaterEqual(ratio, 4.5, f"{name}: text on a card over {ground} is {ratio:.2f}")
+                for mark in ("glass-ok", "glass-warn", "glass-bad"):
+                    ratio = contrast(scene[mark], card)
+                    self.assertGreaterEqual(ratio, 3.0, f"{name}: {mark} on a card over {ground} is {ratio:.2f}")
+        fixed = THEME.CONSTANTS
+        for ink, ground in [("on-alarm", "alarm")] + [("tile-ink", f"tile{n}") for n in range(6)]:
+            self.assertGreaterEqual(contrast(fixed[ink], fixed[ground]), 4.5, f"{ink} on {ground}")
 
     def test_contrast_is_at_least_aa(self):
         for theme, mode, body in theme_blocks():
@@ -108,17 +135,19 @@ class SamePageInEveryThemeTests(unittest.TestCase):
     def test_every_page_has_the_same_menu(self):
         menus = set()
         for path, html in self.pages():
-            menu = html[html.index('<nav class="kw-nav"'):html.index("</nav>")]
+            start = html.index('<nav class="kw-nav')
+            menu = html[start:html.index("</nav>", start)]
             menus.add(re.sub(r' aria-current="page"| hidden(?=>)', "", menu))
         self.assertEqual(len(menus), 1)
         menu = menus.pop()
-        self.assertEqual(re.findall(r'class="kw-item" href="([^"]+)"', menu), [page["path"] for page in SHELL.PAGES])
+        self.assertEqual(re.findall(r'class="kw-item" href="([^"]+)"', menu), [page["path"] for page in SHELL.DOCK])
 
 
 class EnglishTests(unittest.TestCase):
     def scripts(self):
         yield "ui_base", SHELL.ui_base.JS, SHELL.ui_base.EN
         yield "ui_shell", SHELL.JS, SHELL.EN
+        yield "ui_status", SHELL.ui_status.JS, SHELL.ui_status.EN
         for page in SHELL.PAGES:
             module = page["module"]
             yield module.__name__, module.JS, module.EN
@@ -137,7 +166,7 @@ class EnglishTests(unittest.TestCase):
         for page in SHELL.PAGES:
             html = SERVER.localize_html(SERVER.render_page(page["path"], conf), "en")
             frame = html[html.index("<body"):html.index('<div class="kw-page">')] + html[html.index("</main>"):]
-            if page["key"] == "overview":
+            if page["key"] in ("home", "overview"):
                 frame = html[html.index("<body"):]
             visible = re.sub(r'<script.*?</script>|data-keywords="[^"]*"', "", frame, flags=re.S)
             self.assertEqual(re.findall(r"[^<>\"]*[æøåÆØÅ][^<>\"]*", visible), [], page["key"])
