@@ -972,7 +972,7 @@ class AdoptTest(Pretend):
     def test_finished_under_another_name(self):
         self.write("units/srv-drev-usb.mount", self.m.disk_unit_text("usb", NTFS_UUID, "ntfs3"))
         self.adopt(name="photos")
-        self.assertEqual(sorted(p.name for p in (self.t / "units").iterdir()), ["srv-drev-photos.mount"])
+        self.assertEqual(sorted(p.name for p in (self.t / "units").glob("*.mount")), ["srv-drev-photos.mount"])
 
     def test_a_unit_that_is_not_ours_is_never_replaced(self):
         self.write("units/srv-drev-usb.mount", "[Mount]\nWhat=server:/x\nWhere=/srv/drev/usb\n")
@@ -1168,6 +1168,23 @@ class ReleaseTest(Pretend):
         self.assertTrue(self.ran("chattr", "-i"))
         self.assertFalse(self.ran("mkfs.ext4"))
         self.assertIn("findes ikke", self.refused(self.release))
+
+    def test_what_starts_the_apps_again_goes_with_the_last_drive(self):
+        back = self.t / "units/kiosk-warden-drive@.service"
+        self.assertIn("disks back %i\n", back.read_text())
+        unit = next((self.t / "units").glob("*.mount")).read_text()
+        self.assertIn("Wants=kiosk-warden-drive@usb.service\n", unit)
+        self.assertRegex(unit, r"Before=.*docker\.service kiosk-warden-drive@usb\.service\n")
+        seen = []
+        self.m.DRIVE_BACK[:] = [lambda conf, path: 1 / 0, lambda conf, path: seen.append(path)]
+        with mock.patch("sys.stderr"):
+            self.m.disk_command(self.m.load_conf(), ["disks", "back", "usb"])
+        self.assertEqual(seen, [self.path])
+        for name in ("../usb", "-x", "", "system", "findes-ikke"):
+            with self.assertRaises(self.m.Refused):
+                self.m.disk_command(self.m.load_conf(), ["disks", "back", name])
+        self.release()
+        self.assertFalse(back.exists())
 
     def test_still_used(self):
         cases = [("etc/apps/plex.json", json.dumps({"id": "plex", "name": "Plex", "folders": [{"host": self.path + "/film"}]}),

@@ -51,6 +51,8 @@ STACK_KEY_TEXT = {
     "gpus": ("kræver et NVIDIA-grafikkort", "needs an NVIDIA graphics card"),
 }
 STACK_UP_SECONDS = 900
+STACK_PROC = "/proc"
+STACK_WAKE_UNIT = "kiosk-warden-apps-start"
 STACK_NO_COMPOSE = "Docker Compose er ikke installeret. Installér pakken Apps først."
 
 
@@ -119,7 +121,7 @@ def stack_save(record, project):
 
 
 def stack_forget(sid):
-    for ext in (".json", ".compose.json", ".old.json", ".old.compose.json"):
+    for ext in (".json", ".compose.json", ".old.json", ".old.compose.json", ".off"):
         try:
             os.unlink(stack_file(sid, ext))
         except FileNotFoundError:
@@ -1288,7 +1290,7 @@ def stack_containers(sid=None):
         found.append({"id": raw.get("Id", ""), "stack": labels[STACK_LABEL], "service": labels.get("com.docker.compose.service", ""),
                       "name": str(raw.get("Name", "")).lstrip("/"), "running": bool(state.get("Running")),
                       "state": state.get("Status", ""), "exit_code": state.get("ExitCode", 0), "restarts": raw.get("RestartCount", 0),
-                      "health": (state.get("Health") or {}).get("Status", ""), "image_id": raw.get("Image", "")})
+                      "health": (state.get("Health") or {}).get("Status", ""), "image_id": raw.get("Image", ""), "pid": state.get("Pid") or 0})
     return found
 
 
@@ -1750,14 +1752,87 @@ def stack_recover(conf, job):
 
 
 def stack_at_boot(conf):
-    """Docker starts apps by itself at boot; one whose folders are missing or changed is stopped again."""
+    """Docker starts apps by itself at boot; one whose folders are missing or changed is stopped again. One that Docker
+    gave up, or that was stopped here at an earlier start, is started in a unit of its own: that may take long."""
+    ready = []
     for record in stack_all():
         try:
             stack_verify_folders(conf, record)
+            ready.append(record)
         except (Refused, OSError):
             with Lock(record["id"], 0) as lock:
                 if lock.got:
                     stack_compose(record["id"], "stop", "--timeout", "30", timeout=80)
+    items = stack_containers() if ready else []
+    if any(stack_asleep(record, items) for record in ready):
+        run(["systemd-run", "--quiet", "--collect", f"--unit={STACK_WAKE_UNIT}", HELPER, "stack", "wake"], timeout=30)
+
+
+def stack_asleep(record, items):
+    """An app that ought to run, and does not: nobody stopped it by hand, and it is more than a helper that has finished."""
+    return not os.path.lexists(stack_file(record["id"], ".off")) and any(
+        c["stack"] == record["id"] and not c["running"] and c["service"] not in record.get("once", []) for c in items)
+
+
+def stack_begin(sid, timeout):
+    idle = not any(c["running"] for c in stack_containers(sid))
+    try:
+        stack_compose_ok(sid, "up", "-d", "--remove-orphans", "--pull", "never", timeout=timeout, fallback="Appen kunne ikke startes")
+    except Refused:
+        if idle:  # half an app that nobody asked for would keep running (a database without its page)
+            stack_compose(sid, "stop", "--timeout", "30", timeout=100)
+        raise
+
+
+def stack_wake(conf, mountpoint=None):
+    """Starts the apps that ought to run and do not. Docker never tries again when a drive was missing, and an app that kept
+    running still has the old, dead drive open. mountpoint: only those with something on the drive that came back."""
+    for record in stack_all():
+        sid = record["id"]
+        if mountpoint and not any(path_inside(p, mountpoint)
+                                  for p in [record["place_path"], *(r["path"] for r in record.get("shared", []))]):
+            continue
+        with Lock(sid, 60) as lock:
+            try:
+                if not lock.got:
+                    continue
+                settle_app(conf, sid, True)
+                if any(j.get("app") == sid and j.get("state") in ("queued", "running") for j in all_jobs()):
+                    continue
+                stack_verify_folders(conf, record)
+                items = stack_containers(sid)
+                dead = mountpoint and any(c["running"] and stack_dead_mount(sid, c, mountpoint) for c in items)
+                if dead:
+                    stack_compose_ok(sid, "stop", "--timeout", "30", timeout=170)
+                if dead or stack_asleep(record, items):
+                    stack_begin(sid, STACK_UP_SECONDS)
+            except (Refused, OSError) as exc:  # the next app may still come up
+                print(f"kiosk-warden: {sid}: {exc}", file=sys.stderr)
+    return {}
+
+
+def mount_numbers(pid, target):
+    """The device number of what is mounted on target, as that process sees it; "" when nothing is."""
+    found = ""
+    for row in (line.split() for line in read_text(os.path.join(STACK_PROC, str(pid), "mountinfo")).splitlines()):
+        if len(row) > 4 and re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), row[4]) == target:
+            found = row[2]
+    return found
+
+
+def stack_dead_mount(sid, container, mountpoint):
+    """True when a running container has a folder open on that drive from before it was taken out."""
+    project = read_json(stack_file(sid, ".compose.json"))
+    volumes = {name: (v.get("driver_opts") or {}).get("device", "") for name, v in (project.get("volumes") or {}).items()}
+    service = (project.get("services") or {}).get(container["service"]) or {}
+    now_there = mount_numbers("self", mountpoint)
+    for row in service.get("volumes") or []:
+        source = volumes.get(row.get("source"), "") if row.get("type") == "volume" else str(row.get("source"))
+        if path_inside(source, mountpoint):
+            inside = mount_numbers(container["pid"], row["target"])
+            if inside and now_there and inside != now_there:
+                return True
+    return False
 
 
 # ---------------------------------------------------------------- what the page asks
@@ -1920,17 +1995,15 @@ def stack_simple(conf, verb, sid):
     def work(record):
         if verb == "stop":
             stack_compose_ok(sid, "stop", "--timeout", "60", timeout=170)
+            with contextlib.suppress(OSError):  # so it is not started when the machine or its drive comes back
+                atomic_write(stack_file(sid, ".off"), "")
             return {}
         stack_verify_folders(conf, record)
         if verb == "restart":
             stack_compose_ok(sid, "stop", "--timeout", "60", timeout=170)
-        idle = not any(c["running"] for c in stack_containers(sid))
-        try:
-            stack_compose_ok(sid, "up", "-d", "--remove-orphans", "--pull", "never", timeout=170, fallback="Appen kunne ikke startes")
-        except Refused:
-            if idle:  # half an app that nobody asked for would keep running (a database without its page)
-                stack_compose(sid, "stop", "--timeout", "30", timeout=100)
-            raise
+        stack_begin(sid, 170)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(stack_file(sid, ".off"))
         return {}
 
     return stack_locked_run(conf, sid, work)
@@ -2035,6 +2108,8 @@ def stack_command(conf, args):
         return {"stacks": stack_list(conf)}
     if n == 2 and verb == "apps":
         return stack_apps(conf)
+    if n == 2 and verb == "wake":
+        return stack_wake(conf)
     if n == 2 and verb == "removed":
         return {"removed": stack_removed(conf)}
     if n == 2 and verb == "check":
@@ -2106,3 +2181,4 @@ WORK.update({"stack-install": stack_work_install, "stack-edit": stack_work_edit,
 RECOVER.update({what: stack_recover for what in
                 ("stack-install", "stack-edit", "stack-update", "stack-backup", "stack-restore")})
 AT_BOOT.append(stack_at_boot)
+DRIVE_BACK.append(stack_wake)

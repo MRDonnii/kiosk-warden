@@ -399,10 +399,11 @@ def share_apply(conf, state):
         for path in (candidate, trial):
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(path)
-    code = 0  # a server that is not running reads the new file when it starts
-    if share_running():
-        code, _ = run(["systemctl", "reload-or-restart", "smbd.service"], timeout=60)
     before, after = share_sections(old), share_sections(text)
+    announced = [sorted(n for n, block in rows.items() if "fruit:time machine = yes" in block) for rows in (before, after)]
+    code = 0  # a server that is not running reads the new file when it starts
+    if share_running():  # Samba only tells the Macs about its Time Machine folders when it starts
+        code, _ = run(["systemctl", "reload-or-restart" if announced[0] == announced[1] else "restart", "smbd.service"], timeout=60)
     share_close(name for name, block in before.items() if after.get(name) != block and name not in ("global", "homes", "printers", "print$"))
     return SHARE_NO_RELOAD if code else None
 
@@ -509,6 +510,11 @@ def share_at_boot(conf):
         share_watch(conf)
         share_discovery()  # a network card may have a new name since the last start
         share_watch_start()
+
+
+def share_drive_back(conf, _mountpoint):
+    if share_installed() and os.path.lexists(SHARE_STATE):
+        share_watch(conf)
 
 
 # ---- shares
@@ -1064,4 +1070,5 @@ HANDLERS["share"] = share_command
 WORK["share-rights"] = share_work_rights
 WORK["share-empty"] = share_work_empty
 AT_BOOT.append(share_at_boot)
+DRIVE_BACK.append(share_drive_back)
 AFTER_FEATURE.append(share_after_feature)

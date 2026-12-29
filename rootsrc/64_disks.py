@@ -1,6 +1,7 @@
 # Disks: list them, take one into use as a place, let it go again, and format one.
 # Fail closed: whenever it cannot be told what a disk is used for, nothing is written to it.
 DISK_UNITS = "/etc/systemd/system"
+DISK_BACK_UNIT = "kiosk-warden-drive"
 DISK_SAMBA = "/etc/samba"
 DISK_LIBVIRT = "/etc/libvirt/qemu"
 DISK_MARK = "# Made by Kiosk Warden (disks page). drive="
@@ -713,11 +714,31 @@ def disk_unit_text(name, uuid_, fstype):
         options = options.format(gid=share_gid())
     return (f"{DISK_MARK}{name}\n"
             f"[Unit]\nDescription=Kiosk Warden drive {name}\nDefaultDependencies=no\nBindsTo={device}\n"
-            f"After=local-fs-pre.target {device}\n"
-            "Conflicts=umount.target\nBefore=umount.target\n\n"
+            f"After=local-fs-pre.target {device}\nWants={DISK_BACK_UNIT}@{name}.service\n"
+            f"Conflicts=umount.target\nBefore=umount.target docker.service {DISK_BACK_UNIT}@{name}.service\n\n"
             f"[Mount]\nWhat=/dev/disk/by-uuid/{uuid_}\nWhere={os.path.join(DRIVES, name)}\nType={fstype}\n"
             f"Options=nofail,nosuid,nodev{options}\nTimeoutSec=30\n\n"
             f"[Install]\nWantedBy={device}\n")
+
+
+def disk_back_text():
+    """Runs each time a drive is mounted. At boot it waits for Docker and for the clean-up after a power cut."""
+    return (f"{DISK_MARK}\n[Unit]\nDescription=Kiosk Warden: start what is on drive %i\n"
+            "After=docker.service smbd.service kiosk-warden-machine-recover.service\n\n"
+            f"[Service]\nType=oneshot\nExecStart={HELPER} disks back %i\n")
+
+
+def disk_back(conf, name):
+    """A drive is there (again): the apps and shared folders on it are started. One that fails does not stop the others."""
+    mountpoint = os.path.join(DRIVES, disk_name(name))
+    if not os.path.ismount(mountpoint):
+        raise Refused("Drevet findes ikke")
+    for hook in list(DRIVE_BACK):
+        try:
+            hook(conf, mountpoint)
+        except Exception as exc:
+            print(f"kiosk-warden: {type(exc).__name__}: {exc}", file=sys.stderr)
+    return {}
 
 
 def disk_systemctl(*args, timeout=60):
@@ -740,6 +761,10 @@ def disk_drop_unit(name):
     if read_text(path).startswith(DISK_MARK):
         with contextlib.suppress(OSError):
             os.unlink(path)
+    back = os.path.join(DISK_UNITS, DISK_BACK_UNIT + "@.service")
+    with contextlib.suppress(OSError, Refused):
+        if not disk_units()[0] and read_text(back).startswith(DISK_MARK):  # that was the last drive
+            os.unlink(back)
     run(["systemctl", "daemon-reload"], timeout=60)
     run(["chattr", "-i", "--", mountpoint], timeout=10)
     with contextlib.suppress(OSError):
@@ -807,6 +832,8 @@ def disk_take(conf, uuid_, name, title, min_free):
         # While the drive is away, nothing (an app that starts early) can fill the system disk through the empty folder.
         run(["chattr", "+i", "--", mountpoint], timeout=10)
     try:
+        disk_save(os.path.join(DISK_UNITS, DISK_BACK_UNIT + "@.service"), disk_back_text(),
+                  "Monteringen kunne ikke gemmes (er systemdisken fuld?)")
         disk_save(os.path.join(DISK_UNITS, disk_unit_name(name)), disk_unit_text(name, node["uuid"], fstype),
                   "Monteringen kunne ikke gemmes (er systemdisken fuld?)")
         disk_systemctl("daemon-reload")
@@ -1203,6 +1230,8 @@ def disk_recover_format(conf, job):
 
 
 def disk_command(conf, args):
+    if len(args) == 3 and args[:2] == ["disks", "back"]:
+        return disk_back(conf, args[2])
     if args == ["disks", "list"]:
         return disk_list(conf)
     actions = {"adopt": disk_adopt, "release": disk_release, "format": disk_format}

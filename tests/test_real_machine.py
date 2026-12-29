@@ -95,6 +95,88 @@ class Docker(AppsCase):
         self.assertNotIn("/home", hidden)  # systemd refuses to start with both
 
 
+class DriveBack(AppsCase):
+    """A drive that is pulled out or comes late: Docker gives the app up for good, or it goes on with the dead drive."""
+
+    def setUp(self):
+        super().setUp()
+        self.m.STACK_PROC = str(self.t / "proc")
+        (self.t / "proc/self").mkdir()
+        (self.t / "proc/self/mountinfo").write_text(f"90 1 8:81 / {self.big} rw - ext4 /dev/sdf1 rw\n")
+        self.install(place="big")
+        self.starts = len(self.host.calls("docker compose")) and len(self.ups())
+
+    def ups(self):
+        return [c for c in self.host.calls("docker compose") if "up" in c]
+
+    def sees(self, device):
+        """The running container, and the device its folder is on."""
+        state = self.host.load()
+        for c in state["containers"]:
+            c["State"]["Pid"] = 77
+        self.host.save(state)
+        (self.t / "proc/77").mkdir(exist_ok=True)
+        (self.t / "proc/77/mountinfo").write_text(f"5 1 0:9 / / rw\n9 5 {device} /demo/data /data rw - ext4 /dev/x rw\n")
+
+    def dies(self):
+        state = self.host.load()
+        for c in state["containers"]:
+            c["State"].update(Running=False, Status="exited", ExitCode=139)
+        self.host.save(state)
+
+    def back(self):
+        self.m.stack_wake(self.m.load_conf(), str(self.big))
+        return len(self.ups()) - self.starts
+
+    def test_an_app_docker_gave_up_is_started(self):
+        self.dies()
+        self.assertEqual((self.back(), self.running()), (1, ["web"]))
+
+    def test_an_app_stopped_by_hand_stays_stopped(self):
+        self.cmd("stack", "stop", "demo")
+        self.assertEqual((self.back(), self.running()), (0, []))
+        self.cmd("stack", "start", "demo")
+        self.dies()
+        self.back()
+        self.assertEqual(self.running(), ["web"])
+
+    def test_an_app_that_went_on_with_the_dead_drive_is_restarted(self):
+        self.sees("8:65")
+        self.assertEqual((self.back(), self.running()), (1, ["web"]))
+        self.assertTrue(any("stop" in c for c in self.host.calls("docker compose")))
+
+    def test_an_app_that_has_the_right_drive_is_left_alone(self):
+        self.sees("8:81")
+        self.assertEqual((self.back(), self.running()), (0, ["web"]))
+
+    def test_apps_elsewhere_and_apps_with_a_job_are_left_alone(self):
+        self.dies()
+        self.m.stack_wake(self.m.load_conf(), str(self.t / "other"))
+        self.cmd("stack", "backup", "demo")
+        self.assertEqual((self.back(), self.running()), (0, []))
+
+    def test_at_boot_an_app_that_was_stopped_for_a_missing_drive_comes_back(self):
+        os.rename(self.big / "demo", self.big / "gone")
+        self.m.stack_at_boot(self.m.load_conf())
+        self.assertEqual((self.running(), self.host.calls("systemd-run")), ([], self.host.calls("systemd-run")[:1]))
+        os.rename(self.big / "gone", self.big / "demo")
+        self.m.stack_at_boot(self.m.load_conf())
+        self.assertEqual(self.host.calls("systemd-run")[-1][-2:], ["stack", "wake"])
+        self.cmd("stack", "wake")
+        self.assertEqual(self.running(), ["web"])
+
+    def test_a_helper_that_has_finished_is_not_run_again(self):
+        self.install("two", services={"web": web(ports=[]), "init": {"image": "busybox:1", "restart": "no"}}, place="big")
+        state = self.host.load()
+        for c in state["containers"]:
+            if c["Service"] == "init":
+                c["State"].update(Running=False, Status="exited")
+        self.host.save(state)
+        before = len(self.ups())
+        self.back()
+        self.assertEqual(len(self.ups()), before)
+
+
 class Restore(AppsCase):
     def test_what_is_left_out_is_told(self):
         self.install()
@@ -215,6 +297,21 @@ class Shares(test_shares.Case):
         self.add()
         self.assertIn("obey pam restrictions = no\n", self.section("global") or self.own())
         self.assertIn("restrict anonymous = 2\n", self.own())
+
+    def test_samba_starts_anew_when_the_time_machine_folders_change(self):
+        """It announces them only when it starts; without that no Mac ever saw the folder."""
+        (self.t / "active").touch()
+        self.user("anna")
+
+        def told(work):
+            before = len(self.calls("systemctl"))
+            work()
+            return [c[1] for c in self.calls("systemctl")[before:] if c[1] in ("restart", "reload-or-restart") and c[-1] == "smbd.service"]
+
+        self.assertEqual(told(lambda: self.add("Film")), ["reload-or-restart"])
+        self.assertEqual(told(lambda: self.add("Backup", time_machine=True, tm_gb=100)), ["restart"])
+        self.assertEqual(told(lambda: self.add("Mere")), ["reload-or-restart"])
+        self.assertEqual(told(lambda: self.call("remove", name="Backup")), ["restart"])
 
     def test_a_whole_drive_keeps_working_when_it_is_shared(self):
         drive = self.t / "drev/usb"

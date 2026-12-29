@@ -53,6 +53,8 @@ EN.update({
         " is in use by another program on the machine right now. Stop it, or give the app another port.",
     "En ny version kunne ikke hentes, så den, der allerede var her, bruges stadig.":
         "A newer version could not be fetched, so the one already here is still used.",
+    "Der er kun ": "There is only ",
+    " GB ledig plads. Der skal være mindst ": " GB of free space. There must be at least ",
     "Ikke alt blev gendannet. Det mangler: ": "Not everything was restored. Missing: ",
     " filer eller genveje. Se jobbets log.": " files or links. See the job's log.",
 })
