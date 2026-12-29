@@ -13,6 +13,7 @@ var list=function(v){return Array.isArray(v)?v:[]};
 
 /* ---------- what the data says ---------- */
 function facts(d){
+  var seen={};try{seen=JSON.parse(localStorage.getItem('kw-srv-seen')||'{}')||{}}catch(e){}
   var sv=d.server,ov=d.overview||{},k=d.kiosk,ok=!!(sv&&sv.ok);
   var res=ok&&sv.reserve&&sv.reserve.configured?sv.reserve:null,main=res&&res.main&&res.main.state!=='unset'?res.main:null;
   var f={sv:sv,ov:ov,k:k,ok:ok,res:res,main:main};

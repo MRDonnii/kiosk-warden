@@ -19,6 +19,7 @@ import page_overview  # noqa: E402
 import page_reserve  # noqa: E402
 import ui_base  # noqa: E402
 import ui_shell  # noqa: E402
+import ui_status  # noqa: E402
 
 RETURNING = ui_base.JS[ui_base.JS.index("KW.returning="):]
 RETURNING = RETURNING[:RETURNING.index("\n};") + 4]
@@ -42,6 +43,14 @@ var out=data.map(function(d){verdicts=[];run();d.forEach(function(step){subscrib
   var v=verdicts[verdicts.length-1];return {kind:v.kind,title:v.title,text:v.text,buttons:(v.actions||[]).map(function(a){return a.textContent})}});
 process.stdout.write(JSON.stringify(out));
 """.replace("/*RETURNING*/", RETURNING)
+
+
+# The sentence and the lamp (ui_status) with stand-ins, for the overview and the frame.
+SENTENCE = ("var data=JSON.parse(require('fs').readFileSync(0,'utf8')),localStorage={getItem:function(){return null}};"
+            "var t=function(s){for(var i=1;i<arguments.length;i++)s=s.split('{'+(i-1)+'}').join(String(arguments[i]));return s};"
+            "var el=function(tag,props){return Array.prototype.slice.call(arguments,2)};"
+            "var window={},KW=window.KW={t:t,el:el,say:function(s){return s||''},ago:String,clock:String,icon:String,shape:String};"
+            + RETURNING + ui_status.JS)
 
 
 def server_data(scene, **run):
@@ -178,11 +187,8 @@ class OverviewTests(unittest.TestCase):
     def test_the_overview_tells_the_same(self):
         js = page_overview.JS
         part = js[js.index("var VERB="):js.index("function cable(")]
-        script = ("var data=JSON.parse(require('fs').readFileSync(0,'utf8')),localStorage={getItem:function(){return null}};"
-                  "var t=function(s){for(var i=1;i<arguments.length;i++)s=s.split('{'+(i-1)+'}').join(String(arguments[i]));return s};"
-                  "var el=function(tag,props){return Array.prototype.slice.call(arguments,2)};"
-                  "var KW={say:function(s){return s||''},ago:String,clock:String,icon:String,shape:String};" + RETURNING + part +
-                  "process.stdout.write(JSON.stringify(data.map(function(d){var f=facts(d);return [sentence(f)[0],sentence(f)[1],JSON.stringify(reserveBranch(f))]})))")
+        script = SENTENCE + part + (
+            "process.stdout.write(JSON.stringify(data.map(function(d){var f=facts(d);return [sentence(f)[0],sentence(f)[1],JSON.stringify(reserveBranch(f))]})))")
         scenes = {"holdt": ("warn", "Reserven er holdt", "Holdt i gang her"),
                   "genstartet": ("bad", "Reserven stoppede, da maskinen genstartede", "Stoppet af en genstart"),
                   "syg": ("bad", "Hovedserveren svarer, men dens tjenester er døde", ""),
@@ -197,15 +203,57 @@ class OverviewTests(unittest.TestCase):
         self.assertIn("på vej tilbage", soon[2])
         self.assertEqual(late[:2], ["bad", "Stop reserven nu"])
 
+    def lamps(self, data):
+        script = SENTENCE + ("process.stdout.write(JSON.stringify(data.map(function(d){var x=KW.status.lamp(d);"
+                             "return [x.lamp,x.sentence[1],x.danger]})))")
+        return self.node(script, data)
+
+    def test_the_lamp_and_the_sentence_follow_the_same_rules(self):
+        screen = {"overview": {"health": "ON", "screen": "on"}}
+        empty = server_data("klar")
+        empty["server"]["reserve"]["hold"] = {"at": 1, "by": "web"}
+        fine = server_data("klar")
+        fine["server"].update(jobs=[], services=[], user_services=[], apps=[])  # the demo has things that need a look
+        unread = server_data("ulaeselig")
+        unread["server"]["reserve"]["main"]["state"] = "unknown"
+        scenes = {"warm": fine, "red": [server_data("nede"), server_data("fare"), server_data("genstartet"), empty],
+                  "amber": [answers_again(60), server_data("syg"), server_data("ikkeklar"), server_data("holdt")],
+                  "dim": [server_data("ukendt"), unread]}
+        for colour, cases in scenes.items():
+            for data, (got, title, _) in zip(cases if isinstance(cases, list) else [cases],
+                                             self.lamps([{**d, **screen} for d in (cases if isinstance(cases, list) else [cases])])):
+                self.assertEqual(got, colour, title)
+
     def test_the_danger_stays_when_the_machine_stops_answering(self):
+        away = {"server": {"ok": False, "error": "Docker svarer ikke"}, "overview": {"health": "ON", "screen": "on"}}
+        got = self.lamps([server_data("fare"), away, server_data("holdt"), away, server_data("klar")])
+        self.assertEqual([danger for _, _, danger in got], [True, True, False, False, False])
+        self.assertEqual(got[1][:2], ["red", "Stop reserven nu"])
+        self.assertEqual([danger for _, _, danger in self.lamps([answers_again(60), answers_again(1000)])], [False, True])
+        down = self.lamps([server_data("nede"), away])[1]
+        self.assertEqual(down[:2], ["red", "Hovedserveren svarer ikke"])
+
+    def test_the_frame_shows_the_bar_for_the_danger_only(self):
         js = ui_shell.JS
-        part = js[js.index("var known={};"):js.index("/* Collapsible side menu")]
-        script = ("var data=JSON.parse(require('fs').readFileSync(0,'utf8')),fn,danger={hidden:true},pill=[];"
-                  "var t=String,health=function(k){pill.push(k)},flag=function(){},store={on:function(f){fn=f}},KW={};" + RETURNING + part +
-                  "process.stdout.write(JSON.stringify(data.map(function(d){fn(d);return danger.hidden})))")
+        part = js[js.index("var scene="):js.index("/* A window closes")]
+        script = SENTENCE + (
+            "var fn,bar={hidden:true},document={getElementById:function(i){return i==='kwDanger'?bar:null}},sessionStorage={getItem:function(){return null},setItem:function(){}},"
+            "flag=function(){},store={on:function(f){fn=f}};") + part + (
+            "process.stdout.write(JSON.stringify(data.map(function(d){fn(d);return bar.hidden})))")
         away = {"server": {"ok": False, "error": "Docker svarer ikke"}}
         self.assertEqual(self.node(script, [server_data("fare"), away, server_data("holdt"), away, server_data("klar")]), [False, False, True, True, True])
-        self.assertEqual(self.node(script, [answers_again(60), answers_again(1000)]), [True, False])
+
+    def test_an_old_server_part_hides_hold(self):
+        script = STAND_IN.replace("/*PAGE*/", page_reserve.JS)
+        old = server_data("koerer")
+        old["server"]["helper_old"] = True
+        held = server_data("holdt")
+        held["server"]["helper_old"] = True
+        done = self.node(script, [[old], [held]])
+        for verdict in done:
+            self.assertNotIn("Behold reserven…", verdict["buttons"])
+            self.assertNotIn("Slip reserven…", verdict["buttons"])
+            self.assertIn("Giv tilbage…", verdict["buttons"])
 
 
 class HelperTextTests(unittest.TestCase):
