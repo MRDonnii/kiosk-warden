@@ -1603,7 +1603,9 @@ def standby_apps(conf, verb, force=False):
         if not force:
             require_main_down(conf)
         return reserve_run(conf, "takeover", force)
-    if reserve_record()["hold"]:
+    record = reserve_record()
+    # A hold keeps what runs. When nothing does (Kiosk restarted), the main server must be let in, or neither side runs.
+    if record["hold"] and (run_active(record) or any(runs is not False for _, runs in item_states(reserve_rows(conf)))):
         return {"ok": False, "hold": True, "done": [], "failed": [], "error": HELD}
     cancel_takeover(conf)
     return reserve_run(conf, "giveback")
@@ -2262,7 +2264,7 @@ def reserve_start(conf, what):
 
 
 def reserve_hold(conf, on):
-    """Keeps the reserve although the main server is back (it may be sick), or lets go again. Only a handback from the page clears it."""
+    """Keeps the reserve although the main server is back (it may be sick), or lets go again. It lapses at a handback, also the main server's own when nothing runs here."""
     if on:
         record = reserve_record()
         if run_active(record) and record["run"]["what"] == "giveback":

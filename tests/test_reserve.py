@@ -714,6 +714,25 @@ class HoldTest(Reserve):
         self.assertEqual(self.ok("apps", "standby", "stop")["failed"], [])
         self.assertEqual(self.running(), [])
 
+    def test_a_hold_with_nothing_to_hold_lets_the_main_server_in(self):
+        self.ok("apps", "standby", "start")
+        self.ok("reserve", "hold")
+        state = self.state()  # Kiosk restarts, and nothing starts by itself
+        for c in state["containers"]:
+            c["State"].update(Status="exited", Running=False)
+        self.docker_state(state)
+        self.set_unit("vm.service", ActiveState="inactive")
+        self.assertEqual(self.running(), [])
+        docker = self.t / "bin" / "docker"
+        real = docker.read_text()
+        docker.write_text("#!/bin/sh\nexit 1\n")  # not up yet: what cannot be read may be running
+        self.assertTrue(self.run_helper("apps", "standby", "stop")["hold"])
+        self.assertIsNotNone(self.status()["hold"])
+        docker.write_text(real)
+        reply = self.ok("apps", "standby", "stop")
+        self.assertEqual((reply["failed"], reply.get("hold")), ([], None))
+        self.assertIsNone(self.status()["hold"])
+
     def test_a_held_reserve_does_not_stop_a_takeover_that_is_going_on(self):
         self.units(Takes=1.2)
         self.background()
