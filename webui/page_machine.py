@@ -311,9 +311,10 @@ function aboutBox(d){
 /* ---------- what needs saying, and the latest jobs ---------- */
 function note(d){
   var sv=d.server;
-  KW.region($('mcNote'),sv?[sv.ok,sv.setup,sv.reason,sv.updating]:'none',function(){
+  KW.region($('mcNote'),sv?[sv.ok,sv.setup,sv.reason,sv.helper_old]:'none',function(){
+    if(sv&&sv.ok&&sv.helper_old)return el('div',{class:'banner info'},KW.shape('off'),el('div',null,el('b',null,t('Serverdelen venter på en opdatering')),
+      el('div',{class:'small'},el('a',{href:'/updates'},t('Opdater den under Opdateringer')))));
     if(!sv||sv.ok)return null;
-    if(sv.updating)return el('div',{class:'banner info'},KW.shape('act'),el('div',null,t('Serverdelen opdaterer sig selv. Det tager under et minut.')));
     if(!sv.setup)return null;
     return [el('div',{class:'banner info'},KW.shape('off'),el('div',null,el('b',null,sv.reason==='old'?t('Serverdelen skal opdateres'):t('Serverdelen er ikke sat op')),
         el('div',{class:'small'},t('Diske, USB, porte og maskinens tjenester kan ikke vises, før denne kommando er kørt i en terminal på maskinen.')))),
@@ -400,7 +401,7 @@ EN = {
     "System": "System", "Kerne": "Kernel", "ny version klar": "new version ready", "Opdateringer": "Updates", "Serverdelen": "Server part",
     "Version {0}": "Version {0}", "Ikke installeret": "Not installed", "Kører ikke": "Not running", "Adresse": "Address", "Kopiér adressen": "Copy the address",
     "Tændt i": "On for", "Porte i brug ({0})": "Ports in use ({0})", "ukendt program": "unknown program", "Om maskinen": "About the machine",
-    "Serverdelen opdaterer sig selv. Det tager under et minut.": "The server part is updating itself. It takes less than a minute.",
+    "Serverdelen venter på en opdatering": "The server part is waiting for an update", "Opdater den under Opdateringer": "Update it under Updates",
     "Serverdelen skal opdateres": "The server part needs an update", "Serverdelen er ikke sat op": "The server part is not set up",
     "Diske, USB, porte og maskinens tjenester kan ikke vises, før denne kommando er kørt i en terminal på maskinen.": "Disks, USB, ports and the machine's services cannot be shown until this command has been run in a terminal on the machine.",
     "Venter på tur": "Waiting its turn", "I gang": "Working", "Færdig": "Done", "Seneste opgaver": "Latest tasks", "Ingen opgaver endnu.": "No tasks yet.",

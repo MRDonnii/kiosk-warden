@@ -215,10 +215,42 @@ class KontrolrumSsoTests(unittest.TestCase):
         self.assertNotIn(self.key, page)
         self.assertEqual(self.call("POST", "/kontrolrum/key", form={}, cookie=cookie)[0], 403, "no CSRF token")
         csrf = re.search(r'name="warden-csrf" content="([^"]+)"', page).group(1)
-        reply = self.call("POST", "/kontrolrum/key", form={"csrf_token": csrf}, cookie=cookie)
+        for path, extra in (("/kontrolrum/key", {}), ("/kontrolrum/peers", {"ips": OTHER_IP, "current_password": "wrong"})):
+            reply = self.call("POST", path, form=dict(extra, csrf_token=csrf), cookie=cookie)
+            self.assertIn("Den nuværende adgangskode er forkert.", reply[1], path)
+        self.assertEqual((self.sso.key(), self.sso.peers()), (self.key, [KONTROLRUM_IP]))
+        form = {"csrf_token": csrf, "current_password": "long-test-password"}
+        self.call("POST", "/kontrolrum/peers", form=dict(form, ips=OTHER_IP), cookie=cookie)
+        self.assertEqual(self.sso.peers(), [OTHER_IP])
+        reply = self.call("POST", "/kontrolrum/key", form=form, cookie=cookie)
         self.assertEqual(reply[0], 200)
         self.assertNotEqual(self.sso.key(), self.key)
         self.assertIn(self.sso.key(), reply[1], "the new key is shown once")
+
+    def test_password_guessing_through_the_key_button_is_limited(self):
+        SERVER._login_failures.clear()
+        self.addCleanup(SERVER._login_failures.clear)
+        cookie = self.call("POST", "/login", form={"username": "kontrolrum", "password": "long-test-password"})[2].split(";", 1)[0]
+        csrf = SERVER.csrf_token(cookie.split("=", 1)[1], SERVER.read_conf())
+        for _ in range(5):
+            self.call("POST", "/kontrolrum/key", form={"csrf_token": csrf, "current_password": "guess"}, cookie=cookie)
+        page = self.call("POST", "/kontrolrum/key", form={"csrf_token": csrf, "current_password": "long-test-password"}, cookie=cookie)[1]
+        self.assertIn("For mange loginforsøg", page)
+        self.assertEqual(self.sso.key(), self.key)
+
+    def test_password_change_turns_sign_in_off_only_when_asked(self):
+        saved = SERVER.run
+        self.addCleanup(setattr, SERVER, "run", saved)
+        SERVER.run = lambda *args, **kwargs: None
+        password = "long-test-password"
+        for extra, enabled in (({}, True), ({"sso_off": "true"}, False)):
+            cookie = self.call("POST", "/login", form={"username": "kontrolrum", "password": password})[2].split(";", 1)[0]
+            self.assertIn('name="sso_off"', self.call("GET", "/settings", cookie=cookie)[1])
+            form = {"csrf_token": SERVER.csrf_token(cookie.split("=", 1)[1], SERVER.read_conf()), "username": "kontrolrum",
+                    "current_password": password, "password": password + "x", "password2": password + "x", **extra}
+            self.assertEqual(self.call("POST", "/change-password", form=form, cookie=cookie)[0], 303)
+            self.assertEqual(self.sso.status()["enabled"], enabled)
+            password += "x"
 
     def test_the_files_are_private(self):
         self.login()

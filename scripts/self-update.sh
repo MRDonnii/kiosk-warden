@@ -6,6 +6,7 @@ KIOSK_DIR="$HOME/kiosk"
 CHANNEL_FILE="$KIOSK_DIR/update_channel"
 BACKUP_DIR="$KIOSK_DIR/backups/releases"
 STATUS_FILE="$KIOSK_DIR/update_status.json"
+MACHINE_HELPER="${MACHINE_HELPER:-/usr/local/sbin/kiosk-warden-machine}"
 ACTION="${1:-install}"
 CHANNEL="${2:-$(cat "$CHANNEL_FILE" 2>/dev/null || echo stable)}"
 [[ "$CHANNEL" == beta ]] || CHANNEL=stable
@@ -160,8 +161,33 @@ restart_warden() {
 restore_snapshot() {
   local archive="$1"
   [[ -f "$archive" ]] || return 1
-  tar -xzf "$archive" -C "$HOME"
+  tar -xzf "$archive" -C "$HOME" || return 1
   restart_warden
+}
+
+# Does the web page answer? /offline needs no login.
+webui_answers() {
+  local host="${KIOSK_WEBUI_HOST:-127.0.0.1}"
+  [[ "$host" != 0.0.0.0 ]] || host=127.0.0.1
+  curl -fsS --noproxy '*' --max-time 5 -o /dev/null "http://$host:${KIOSK_WEBUI_PORT:-8080}/offline" 2>/dev/null
+}
+
+# The takeover button lives in the web page an update restarts, so never while it may be needed.
+reserve_in_use() {
+  local reply
+  [[ -e "$MACHINE_HELPER" ]] || return 1
+  reply="$(timeout 60 sudo -n "$MACHINE_HELPER" reserve status 2>/dev/null)" || return 1
+  jq -e '.main.state? == "down" or .run.state? == "running" or any(.items[]?; .running == true)' <<<"$reply" >/dev/null 2>&1
+}
+
+# A release that cannot even be loaded is refused before anything is replaced.
+release_loads() {
+  local repo="$1" scratch="$2"
+  mkdir -p "$scratch"
+  python3 -B -c 'import sys
+for name in sys.argv[1:]: compile(open(name, "rb").read(), name, "exec")' "$repo"/scripts/*.py "$repo"/webui/*.py || return 1
+  (cd "$repo/webui" && HOME="$scratch" timeout 60 python3 -B -c 'import glob, importlib
+for name in glob.glob("*.py"): importlib.import_module(name[:-3])') >/dev/null
 }
 
 runtime_release_healthy() {
@@ -174,11 +200,12 @@ runtime_release_healthy() {
   fi
   systemctl --user is-active --quiet kiosk-webui.service || { RUNTIME_FAILURE="webui"; return 1; }
   [[ -s "$KIOSK_DIR/webui/server.py" ]] || { RUNTIME_FAILURE="webui-file"; return 1; }
+  [[ "${WEBUI_ANSWERED:-}" != true ]] || webui_answers || { RUNTIME_FAILURE="http"; return 1; }
   return 0
 }
 
 verify_or_rollback() {
-  local backup="$1" expected="$2" timeout_seconds="${KIOSK_UPDATE_VERIFY_TIMEOUT:-30}" deadline
+  local backup="$1" expected="$2" timeout_seconds="${KIOSK_UPDATE_VERIFY_TIMEOUT:-60}" deadline
   deadline=$((SECONDS + timeout_seconds))
   write_status verifying 95 "Verificerer installeret version og WebUI…"
   while (( SECONDS < deadline )); do
@@ -187,6 +214,16 @@ verify_or_rollback() {
     fi
     sleep 2
   done
+  # Only a web page that answered before and is silent now is put back: without it there is no way to take over.
+  if [[ "${WEBUI_ANSWERED:-}" == true ]] && ! webui_answers; then
+    systemctl --user reset-failed kiosk-webui.service >/dev/null 2>&1 || true
+    local message="Den nye udgave svarede ikke. Den tidligere version er sat tilbage."
+    restore_snapshot "$backup" >/dev/null 2>&1 || message="Den nye udgave svarede ikke, og den tidligere version kunne ikke sættes tilbage."
+    publish_update_json "$UPDATE_FAILURE_STATE"
+    write_status failed 100 "$message" failed false
+    echo "ERROR $message backup=$backup"
+    return 1
+  fi
   # Hardware, MQTT, Chrome rendering, ports and screen power vary between
   # installations. They belong in diagnostics and must never downgrade an
   # otherwise installed release to an old snapshot. Keep the new files and
@@ -208,6 +245,12 @@ install_release() {
   state="$(check_release)" || return 1
   tag="$(jq -r .tag <<<"$state")"; expected="$(jq -r .latest_version <<<"$state")"; installed="$(jq -r .installed_version <<<"$state")"
   version_newer "$expected" "$installed" || { write_status complete 100 "Kiosk Warden $installed er allerede opdateret." complete false; echo "UPTODATE $installed"; return 0; }
+  if reserve_in_use; then
+    local refusal="Ikke opdateret: reserven kører, eller hovedserveren er nede. Prøv igen, når alt er normalt."
+    write_status failed 100 "$refusal" failed false
+    echo "ERROR $refusal"
+    return 1
+  fi
   UPDATE_FAILURE_STATE="$(jq -c '. + {in_progress:false}' <<<"$state")"
   trap reset_progress_on_failure EXIT
   publish_update_json "$(jq -c '. + {in_progress:true}' <<<"$state")"
@@ -218,6 +261,7 @@ install_release() {
   write_status validating 40 "Validerer release og versionsmetadata…"
   [[ "$(cat "$repo/VERSION" 2>/dev/null)" == "$expected" ]] || { echo 'ERROR release version validation failed'; return 1; }
   for file in scripts/self-update.sh scripts/mqtt-control.sh scripts/mqtt-stats.sh scripts/chrome-lifecycle.py scripts/capability-probe.py scripts/input-guardian.sh scripts/profile-manager.py webui/server.py; do [[ -f "$repo/$file" ]] || { echo "ERROR release missing $file"; return 1; }; done
+  release_loads "$repo" "$workdir/home" || { echo 'ERROR release failed the Python check'; return 1; }
   write_status backup 55 "Opretter rollback-snapshot af den nuværende version…"
   backup="$(snapshot_current)" || { echo 'ERROR could not create pre-update backup'; return 1; }
   UPDATE_BACKUP="$backup"
@@ -248,6 +292,8 @@ install_release() {
   publish_update_json "$(jq -cn --arg version "$expected" --arg channel "$CHANNEL" '{installed_version:$version,latest_version:$version,title:"Kiosk Warden",channel:$channel,in_progress:false}')"
   trap - EXIT
   WEBUI_INVOCATION="$(systemctl --user show kiosk-webui.service -p InvocationID --value 2>/dev/null || true)"
+  WEBUI_ANSWERED=false
+  ! webui_answers || WEBUI_ANSWERED=true
   restart_warden
   verify_or_rollback "$backup" "$expected" || return 1
   write_status complete 100 "Kiosk Warden $expected er installeret og genstartet." complete false

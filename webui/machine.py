@@ -8,8 +8,6 @@ import json
 import os
 import re
 import subprocess
-import threading
-import time
 
 
 # Settable, so tests can use a fake helper without sudo.
@@ -19,9 +17,8 @@ CONFIG = "/etc/kiosk-warden/machine.json"
 SYSTEMCTL_USER = ["systemctl", "--user"]
 JOURNALCTL_USER = ["journalctl", "--user"]
 HELPER_VERSION = 10
+OLDEST_HELPER = 8  # the first with the reserve; an older one cannot feed these pages
 VERSION_FILE = os.path.expanduser("~/kiosk/version")
-UPDATE_WAIT = 15  # seconds between tries; the version file is the last thing an update writes
-RETRY_AFTER = 600
 SETUP_COMMAND = "sudo ~/kiosk/setup-machine.sh"
 NEVER_STOP = {"kiosk-webui.service"}
 
@@ -74,37 +71,26 @@ def helper(args, data=None, timeout=60):
     return _fail("Maskinen gav et svar, siden ikke forstår.")
 
 
-_updating = {"thread": None, "failed": 0.0}
-_updating_lock = threading.Lock()
-
-
-def _update_helper():
-    for attempt in range(4):
-        if attempt:
-            time.sleep(UPDATE_WAIT)
-        try:
-            with open(VERSION_FILE, encoding="utf-8") as fh:
-                version = fh.read().strip()
-            reply = helper(["update", version], timeout=180)
-        except (OSError, ValueError):  # missing or damaged version file
-            break
-        if reply.get("ok"):
-            return
-        if reply.get("error") == "Ukendt handling":  # a helper from before it could update itself
-            break
-    _updating["failed"] = time.monotonic()
+def helper_waiting():
+    """True when the installed server part is older than these pages. Read from the file itself, so no sudo."""
+    try:
+        with open(HELPER, encoding="utf-8") as fh:
+            found = re.search(r"^HELPER_VERSION = ([0-9]+)$", fh.read(), re.M)
+    except (OSError, ValueError):
+        return False
+    return bool(found) and int(found[1]) < HELPER_VERSION
 
 
 def update_helper():
-    """Lets an outdated helper update itself in the background. True while it works, False when it did not succeed lately."""
-    with _updating_lock:
-        if _updating["thread"] and _updating["thread"].is_alive():
-            return True
-        if _updating["failed"] and time.monotonic() - _updating["failed"] < RETRY_AFTER:
-            return False
-        _updating["thread"] = threading.Thread(target=_update_helper, daemon=True)
-        _updating["thread"].start()
-        return True
+    """Lets the helper fetch and install the version that belongs to these pages. Only ever on a click: it runs as root."""
+    try:
+        with open(VERSION_FILE, encoding="utf-8") as fh:
+            reply = helper(["update", fh.read().strip()], timeout=180)
+    except (OSError, ValueError):  # missing or damaged version file
+        return _fail("Versionsnummeret kan ikke læses.")
+    if reply.get("error") == "Ukendt handling":  # a helper from before it could update itself
+        return _fail(f"Serverdelen kan ikke opdatere sig selv. Kør {SETUP_COMMAND} i en terminal på maskinen.")
+    return reply
 
 
 def _run(args, timeout=20):
@@ -180,10 +166,9 @@ def overview():
         version = int(reply.get("version") or 0)
     except (TypeError, ValueError):
         version = 0
-    if version < HELPER_VERSION:
-        if update_helper():
-            return {"ok": False, "updating": True, "error": "Serverdelen opdaterer sig selv."}
+    if version < OLDEST_HELPER:
         return {"ok": False, "setup": SETUP_COMMAND, "reason": "old", "user_services": _own_services(web_ports())}
+    reply["helper_old"] = version < HELPER_VERSION
     disk = reply.get("disk") if isinstance(reply.get("disk"), dict) else {}
     reply["disk"] = {key: _gb(disk.get(key)) for key in ("total", "free")}
     reply["disk"]["min_free"] = _gb(disk.get("min_free", 5))

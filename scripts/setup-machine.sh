@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One-time setup for the page "Server" (apps in Docker, containers and services). Run it as the kiosk user with sudo:
 #   sudo ~/kiosk/setup-machine.sh            (undo: --remove; apps, their data and the settings are kept)
-# Needed only once: after an update the helper fetches its own new version from the same release (command "update").
+# Needed only once: a later version of the helper is fetched from the same release by a click on the page Updates ("update").
 #
 # It installs machine-root.py as /usr/local/sbin/kiosk-warden-machine (owned by root, so the kiosk user cannot change it)
 # with a sudoers rule for exactly that file, copies the app catalog to /usr/local/share/kiosk-warden/apps.json, creates the

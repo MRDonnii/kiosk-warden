@@ -1487,6 +1487,7 @@ def manifest():
 
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = "KioskWarden/1.0"
+    timeout = 30  # a connection that stops sending must not hold a thread for ever
 
     def log_message(self, fmt, *args):
         pass
@@ -1755,6 +1756,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _kontrolrum_settings(self, path, fields, conf):
         if SSO is None:
             return self._done(render_settings, conf, error="Login fra Kontrolrum er ikke tilgængeligt.", status=503)
+        if path in ("/kontrolrum/key", "/kontrolrum/peers"):
+            # A borrowed session must not be enough to give itself a lasting way in.
+            client_ip = self.client_address[0]
+            if login_blocked(client_ip):
+                return self._done(render_settings, conf, error="For mange loginforsøg. Prøv igen om lidt.")
+            if not verify_password(fields.get("current_password", [""])[0], conf.get("WEBUI_PASSWORD_HASH", "")):
+                return self._done(render_settings, conf, error="Den nuværende adgangskode er forkert.")
+            clear_login_failures(client_ip)
         try:
             if path == "/kontrolrum/key":
                 return self._send_html(render_kontrolrum_key(conf, SSO.create_key(conf.get("WEBUI_USERNAME") or "admin")))
@@ -1988,12 +1997,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._done(render_settings, conf, error="Brugernavn skal være 3–40 tegn og kun bruge bogstaver, tal, punktum, bindestreg eller underscore.")
             if len(pw) < 8 or pw != pw2:
                 return self._done(render_settings, conf, error="Adgangskoden skal være mindst 8 tegn og matche i begge felter.")
+            if SSO is not None and fields.get("sso_off", [""])[0] == "true":
+                try:
+                    SSO.disable()
+                except (OSError, ValueError):
+                    return self._done(render_settings, conf, error="Login fra Kontrolrum kunne ikke slås fra. Intet er ændret.")
             conf["WEBUI_USERNAME"] = username
             conf["WEBUI_PASSWORD_HASH"] = hash_password(pw)
             write_conf(conf)
             run("systemctl", "--user", "restart", "kiosk-vnc.service")
             token = create_session(conf)
             return self._done_redirect("/settings", self._session_cookie(token))
+
+        if parsed.path == "/helper-update":
+            reply = machine.update_helper()
+            if reply.get("ok"):
+                return self._done(render_updates, conf, message="Serverdelen er opdateret.")
+            return self._done(render_updates, conf, error=reply.get("error") or "Serverdelen kunne ikke opdateres.")
 
         if parsed.path == "/update":
             channel = fields.get("channel", [read_file(UPDATE_CHANNEL_PATH, "stable")])[0]
@@ -2203,7 +2223,6 @@ def main():
     os.makedirs(KIOSK_DIR, exist_ok=True)
     threading.Thread(target=background_update_checker, daemon=True).start()
     threading.Thread(target=collect_telemetry, daemon=True).start()
-    threading.Thread(target=machine.overview, daemon=True).start()  # an outdated helper updates itself right after an update
     server = ThreadingHTTPServer((BIND_HOST, BIND_PORT), Handler)
     server.serve_forever()
 
