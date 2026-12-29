@@ -5,18 +5,23 @@
 # RECOVER: job "what" -> func(conf, job) for a job that died. The job's lock is held, and "phase" may be None (the job never
 #   started). A module's "what" must not be one of APP_JOBS; its jobs never get the app clean-up, also without a hook.
 # BEFORE_TAKEOVER: func(conf, run), run is the reserve's Run. AT_BOOT: func(conf), only from "recover --boot".
+# AFTER_FEATURE: func(conf, name). The feature installer calls run_hooks(AFTER_FEATURE, conf, name) when the packages of
+#   the feature "compose", "shares" or "vms" are in place.
 HANDLERS = {}
 RECOVER = {}
 BEFORE_TAKEOVER = []
 AT_BOOT = []
+AFTER_FEATURE = []
 APP_JOBS = ("install", "edit", "update", "backup", "restore")
-HOOK_SECONDS = 90  # a takeover never waits longer than this for one hook
+HOOK_SECONDS = 90  # the longest wait for a hook, and for all of BEFORE_TAKEOVER's together
 # The "app" of a job is its lock name: <id> (also "share", "store", "feature"), vm-<id> or disk-<something>.
 JOB_APP = re.compile(r"[a-z0-9][a-z0-9-]{1,30}|vm-[a-z0-9][a-z0-9-]{1,30}|disk-[A-Za-z0-9][A-Za-z0-9_.:+-]{0,99}")
 
 
-def run_hooks(hooks, *args):
-    """A module's hook must never stop or stall what it is hooked into: errors are only logged, a hang is left behind."""
+def run_hooks(hooks, *args, together=False):
+    """A module's hook must never stop or stall what it is hooked into: errors are only logged, a hang is left behind.
+    together: HOOK_SECONDS is for all of them; a later hook is still started, but may get no waiting time."""
+    deadline = time.monotonic() + HOOK_SECONDS
     for hook in list(hooks):
         def attempt(hook=hook):
             try:
@@ -29,7 +34,7 @@ def run_hooks(hooks, *args):
             thread.start()
         except RuntimeError:  # no more threads: go on without this hook
             continue
-        thread.join(HOOK_SECONDS)
+        thread.join(max(0, deadline - time.monotonic()) if together else HOOK_SECONDS)
 
 
 def recover_other(conf, job):

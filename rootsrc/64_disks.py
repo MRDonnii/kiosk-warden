@@ -10,7 +10,9 @@ DISK_BYID_ORDER = ("ata-", "nvme-", "usb-", "scsi-S", "mmc-", "virtio-", "scsi-"
 DISK_UUID = re.compile(r"[A-Fa-f0-9][A-Fa-f0-9-]{3,63}")
 DISK_FS = {"ext4": "ext4", "xfs": "xfs", "btrfs": "btrfs", "ntfs": "ntfs3", "exfat": "exfat"}
 # Windows' own file systems have no owners: everything belongs to root, others may only read.
-DISK_FS_OPTIONS = {"ntfs3": ",uid=0,gid=0,dmask=022,fmask=133,windows_names", "exfat": ",uid=0,gid=0,dmask=022,fmask=133"}
+# root owns everything on these; the group kw-share may write, so shared folders and the files page work there too.
+DISK_FS_OPTIONS = {"ntfs3": ",uid=0,gid={gid},dmask=002,fmask=113,windows_names",
+                   "exfat": ",uid=0,gid={gid},dmask=002,fmask=113"}
 DISK_SYSTEM_DIRS = ("/boot", "/usr", "/var", "/etc", "/home", "/opt")
 DISK_AUTOMOUNTS = ("/media", "/run/media")  # where a desktop session mounts a stick by itself
 # Partition types that belong to a computer's start-up, never to data: EFI, BIOS boot, Microsoft reserved and recovery.
@@ -486,10 +488,48 @@ def disk_health(kname):
     return result
 
 
+# ---- the health tool: smartmontools is fetched in its own job after a click that takes a drive into use or formats one
+
+def disk_smart_missing():
+    return not shutil.which("smartctl", path=ENV["PATH"])
+
+
+def disk_smart_wanted(conf):
+    """Never holds up or fails what the user asked for. Without the tool the page shows the health as unknown."""
+    if disk_smart_missing() and shutil.which("apt-get", path=ENV["PATH"]):
+        with contextlib.suppress(Refused, OSError):
+            queue_job(conf, "disk-smart", "disk-smart")
+
+
+def work_disk_smart(conf, job, spec):
+    if not disk_smart_missing():
+        return
+    job.step("Henter helbredstjek til diskene")
+    apt = ["env", "DEBIAN_FRONTEND=noninteractive", "NEEDRESTART_SUSPEND=1", "apt-get", "-o", "DPkg::Lock::Timeout=300"]
+    install = ["install", "--no-install-recommends", "--no-remove", "smartmontools"]
+    code, out = run([*apt, "-s", *install], timeout=600, log=job.log)
+    if code:  # a new machine may not have the package lists yet
+        run([*apt, "update"], timeout=900, log=job.log)
+        code, out = run([*apt, "-s", *install], timeout=600, log=job.log)
+    if not code and any(line.startswith("Remv ") for line in out.splitlines()):
+        raise Refused("Helbredstjekket blev ikke hentet, fordi det ville fjerne andre programmer.")
+    if not code:
+        code, out = run([*apt, "-y", *install], timeout=1800, log=job.log)
+    if code or disk_smart_missing():
+        raise Refused(f"Helbredstjekket kunne ikke hentes: {last_line(out, 'apt-get fejlede')}")
+    # Only the program smartctl is used. The package's own watcher would wake sleeping disks.
+    run(["systemctl", "disable", "--now", "smartmontools.service"], timeout=60)
+
+
+def disk_recover_smart(conf, job):
+    job["error"] = "Hentningen af helbredstjekket blev afbrudt. Det hentes igen, næste gang et drev tages i brug."
+    save_job(job)
+
+
 def disk_measure(root, deadline):
     """({kind: bytes}, complete) for what is in a place. Never follows links or leaves the file system."""
-    special = {"filer": "files", ".backups": "backups", "backups": "backups", ".removed": "trash", "vm": "vms",
-               "vms": "vms", "lost+found": "other"}
+    special = {"filer": "files", "delt": "files", ".backups": "backups", "backups": "backups", ".removed": "trash",
+               "vm": "vms", "vms": "vms", "lost+found": "other"}
     sizes, seen = {}, set()
     try:
         device = os.lstat(root).st_dev
@@ -669,12 +709,15 @@ def disk_mountpoint(name):
 def disk_unit_text(name, uuid_, fstype):
     """Nothing waits for it at start-up: it is mounted when the disk shows up (also when plugged in later)."""
     device = "dev-disk-by\\x2duuid-" + uuid_.replace("-", "\\x2d") + ".device"
+    options = DISK_FS_OPTIONS.get(fstype, "")
+    if options:
+        options = options.format(gid=share_gid())
     return (f"{DISK_MARK}{name}\n"
             f"[Unit]\nDescription=Kiosk Warden drive {name}\nDefaultDependencies=no\nBindsTo={device}\n"
             f"After=local-fs-pre.target {device}\n"
             "Conflicts=umount.target\nBefore=umount.target\n\n"
             f"[Mount]\nWhat=/dev/disk/by-uuid/{uuid_}\nWhere={os.path.join(DRIVES, name)}\nType={fstype}\n"
-            f"Options=nofail,nosuid,nodev{DISK_FS_OPTIONS.get(fstype, '')}\nTimeoutSec=30\n\n"
+            f"Options=nofail,nosuid,nodev{options}\nTimeoutSec=30\n\n"
             f"[Install]\nWantedBy={device}\n")
 
 
@@ -749,6 +792,8 @@ def disk_take(conf, uuid_, name, title, min_free):
     disk_new_name(conf, snap, name, node["uuid"])
     fstype = DISK_FS[node["fstype"]]
     mountpoint = os.path.join(DRIVES, name)
+    if fstype in DISK_FS_OPTIONS:
+        share_gid()  # the group the drive is mounted for is made before anything is touched
     for where in sorted(node["mounts"] - {mountpoint}, key=len, reverse=True):
         code, _ = run(["umount", "--", where], timeout=60)
         if code:
@@ -821,7 +866,9 @@ def disk_adopt(conf, req):
     with disk_lock():
         if any(j.get("drive") == name for j in disk_jobs()):
             raise Refused("Navnet bruges af en formatering, der er i gang")
-        return disk_take(load_conf(), uuid_, name, title, free)
+        taken = disk_take(load_conf(), uuid_, name, title, free)
+    disk_smart_wanted(conf)
+    return taken
 
 
 def disk_users(conf, name):
@@ -1103,6 +1150,7 @@ def work_disk_format(conf, job, spec):
         raise Refused(f"Disken er formateret, men kunne ikke tages i brug: {why.rstrip('.')}. "
                       "Tryk Tag i brug på disksiden.") from None
     job.save(phase="adopted")
+    disk_smart_wanted(conf)
 
 
 def disk_recover_format(conf, job):
@@ -1143,3 +1191,5 @@ def disk_command(conf, args):
 HANDLERS["disks"] = disk_command
 WORK["disk-format"] = work_disk_format
 RECOVER["disk-format"] = disk_recover_format
+WORK["disk-smart"] = work_disk_smart
+RECOVER["disk-smart"] = disk_recover_smart

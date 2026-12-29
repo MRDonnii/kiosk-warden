@@ -142,6 +142,24 @@ class BeforeTakeoverTest(Helper):
         self.assertEqual((reply["failed"], seen), ([], ["Run"]))
         self.assertLess(time.monotonic() - began, 5)
 
+    def test_all_hooks_together_get_one_waiting_time(self):
+        stuck, started = threading.Event(), []
+        self.addCleanup(stuck.set)
+        self.m.HOOK_SECONDS = 0.5
+        self.m.BEFORE_TAKEOVER += [lambda conf, run, number=number: (started.append(number), stuck.wait(30))
+                                   for number in range(6)]
+        began = time.monotonic()
+        self.m.reserve_run(self.config(), "takeover")
+        self.assertLess(time.monotonic() - began, 2.5)  # one each would be 3 s and more
+        self.assertEqual(sorted(started), list(range(6)))  # every one still gets its start
+
+    def test_other_hooks_keep_their_own_time(self):
+        done = []
+        self.m.HOOK_SECONDS = 0.4
+        hooks = [lambda number=number: (time.sleep(0.25), done.append(number)) for number in range(3)]
+        self.m.run_hooks(hooks)
+        self.assertEqual(done, [0, 1, 2])
+
     def test_not_called_when_the_takeover_is_refused(self):
         seen = []
         self.m.BEFORE_TAKEOVER.append(lambda conf, run: seen.append(1))
@@ -230,6 +248,31 @@ class PlacesTest(Helper):
             self.assertTrue(m.protected_path(path), path)
         for path in ("/srv/reserve/kiosk", "/srv/reserve/kiosk/apps", "/srv/kiosk-apps", "/srv/drev/usb", "/mnt/disk"):
             self.assertFalse(m.protected_path(path), path)
+
+
+class SurroundingsTest(unittest.TestCase):
+    def test_the_boot_unit_comes_after_but_needs_neither_vms_nor_shares(self):
+        setup = (ROOT / "scripts" / "setup-machine.sh").read_text(encoding="utf-8")
+        unit = setup[setup.index("[Unit]"):setup.index("[Service]")]
+        after = next(line for line in unit.splitlines() if line.startswith("After="))
+        self.assertEqual(sorted(after[6:].split()), ["docker.service", "libvirtd.service", "smbd.service"])
+        self.assertNotIn("Requires=", unit)
+        for line in unit.splitlines():
+            if line.startswith(("Wants=", "BindsTo=")):
+                self.assertNotRegex(line, "libvirtd|smbd")
+
+    def test_a_release_checks_the_built_helper(self):
+        check = (ROOT / "scripts" / "check-release.sh").read_text(encoding="utf-8")
+        self.assertIn('python3 "$ROOT/tools/build_root.py" --check\n', check)
+
+    def test_the_modules_jobs_have_titles_in_both_languages(self):
+        import ui_base
+        for table in ("JOB_DOING", "JOB_FAILED", "JOB_TITLE"):
+            text = re.search(rf"^var {table}=\{{(.*?)\}};$", ui_base.JS, re.M | re.S)[1]
+            rows = dict(re.findall(r"'?([a-z-]+)'?:'([^']*)'", text))
+            for what in ("disk-format", "disk-smart", "file-copy", "file-move", "file-delete", "share-rights", "share-empty"):
+                self.assertIn(what, rows, f"{table} {what}")
+                self.assertIn(rows[what], ui_base.EN, f"{table} {what}")
 
 
 class BuildTest(unittest.TestCase):

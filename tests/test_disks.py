@@ -14,6 +14,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 import uuid
 import zlib
@@ -25,6 +26,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT / "webui"))
 import api_areas  # noqa: E402
 import api_disks  # noqa: E402
+import ui_base  # noqa: E402
 import root_build  # noqa: E402
 
 GB = 1_000_000_000
@@ -73,6 +75,9 @@ class Pretend(unittest.TestCase):
         m.POLL, m.DISK_WAIT = 0.01, 0.2
         m.run = self.fake_run
         m.disk_same_device = lambda fd, top: True  # the pretend disks are files, not block devices
+        m.grp = types.SimpleNamespace(getgrnam=self.group)
+        m.DRIVE_MOUNTS = str(t / "mounts")
+        m.disk_smart_missing = lambda: False  # HealthToolTest is about the machines where it is not there
 
         self.calls, self.faults, self.smart, self.signatures = [], {}, {}, {}
         self.docker = (127, "")
@@ -91,6 +96,11 @@ class Pretend(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     # -- the pretend machine
+    def group(self, name):
+        if name != "kw-share" or not self.ran("groupadd"):
+            raise KeyError(name)
+        return types.SimpleNamespace(gr_gid=os.getgid())
+
     def layout(self):
         return [
             node("loop0", "loop", fstype="squashfs", mounts=["/snap/x"]),
@@ -218,9 +228,15 @@ class Pretend(unittest.TestCase):
             if not found:
                 return 1, "A dependency job for the mount failed."
             self.mount(values["Where"], found["kname"])
+            if values["Type"] in ("ntfs3", "exfat"):  # the mount options decide the rights of the whole drive
+                os.chmod(values["Where"], 0o775)
+                with open(self.t / "mounts", "a") as fh:
+                    fh.write(f"/dev/{found['kname']} {values['Where']} {values['Type']} rw 0 0\n")
         if verb == "stop" and path.exists():
             where = dict(line.split("=", 1) for line in path.read_text().splitlines() if "=" in line)["Where"]
             self.mounts.pop(where, None)
+            if os.path.isdir(where):
+                os.chmod(where, 0o755)
         return 0, ""
 
     def fake_udev(self):
@@ -602,6 +618,12 @@ class FormatJobTest(Pretend):
                     return False
         return not [c for c in self.ran("mkfs.ext4") if c[1] != "-V"]
 
+    def test_a_format_queues_the_health_tool_too(self):
+        self.m.disk_smart_missing = lambda: True
+        with mock.patch.object(self.m.shutil, "which", lambda name, path=None: "/usr/bin/" + name):
+            self.assertEqual(self.run_job(self.queue())["state"], "ok")
+        self.assertEqual([j["state"] for j in self.m.all_jobs() if j["what"] == "disk-smart"], ["queued"])
+
     def test_the_whole_way(self):
         job = self.run_job(self.queue())
         self.assertEqual((job["state"], job["error"], job["phase"]), ("ok", None, "adopted"))
@@ -812,7 +834,7 @@ class AdoptTest(Pretend):
         self.assertFalse(self.ran("mkfs.ext4") + self.ran("wipefs"))
         unit = (self.t / "units/srv-drev-usb.mount").read_text()
         self.assertIn(f"What=/dev/disk/by-uuid/{NTFS_UUID}\nWhere={self.m.DRIVES}/usb\nType=ntfs3\n", unit)
-        self.assertIn("Options=nofail,nosuid,nodev,uid=0,gid=0,dmask=022,fmask=133,windows_names\n", unit)
+        self.assertIn(f"Options=nofail,nosuid,nodev,uid=0,gid={os.getgid()},dmask=002,fmask=113,windows_names\n", unit)
         self.assertIn(f"WantedBy=dev-disk-by\\x2duuid-{NTFS_UUID}.device", unit)
         self.assertIn("DefaultDependencies=no", unit)  # start-up never waits for it
         self.assertIn(f"BindsTo=dev-disk-by\\x2duuid-{NTFS_UUID}.device\n", unit)  # pulled out: unmounted
@@ -957,6 +979,164 @@ class AdoptTest(Pretend):
         self.assertIn("server:/x", (self.t / "units/srv-drev-usb.mount").read_text())
 
 
+class SharingGroupTest(Pretend):
+    """NTFS and exFAT have no rights per folder, so the whole drive is mounted for the group kw-share."""
+
+    def adopt(self, **changes):
+        req = {"uuid": NTFS_UUID, "name": "usb", "title": "USB-disken", "min_free_gb": 2, **changes}
+        return self.m.disk_adopt(self.m.load_conf(), req)
+
+    def options(self):
+        unit = (self.t / "units/srv-drev-usb.mount").read_text()
+        return next(line for line in unit.splitlines() if line.startswith("Options="))
+
+    def test_the_group_is_made_first_and_the_drive_is_a_place(self):
+        for kind, extra in (("ntfs", ",windows_names"), ("exfat", "")):
+            self.find("sdb1")["fstype"] = kind
+            self.calls.clear()
+            self.adopt()
+            self.assertEqual(self.options(), f"Options=nofail,nosuid,nodev,uid=0,gid={os.getgid()},dmask=002,fmask=113{extra}")
+            self.assertLess(self.calls.index(["groupadd", "--system", "--", "kw-share"]),
+                            self.calls.index(["systemctl", "start", "srv-drev-usb.mount"]))
+            conf = self.m.load_conf()
+            self.assertEqual(([p["id"] for p in conf["places"]], conf["bad_places"]), (["system", "data", "usb"], []))
+            self.m.disk_release(conf, {"name": "usb"})
+
+    def test_ext4_needs_neither_group_nor_options(self):
+        self.find("sdb1")["fstype"] = "ext4"
+        self.adopt()
+        self.assertEqual(self.options(), "Options=nofail,nosuid,nodev")
+        self.assertFalse(self.ran("groupadd"))
+
+    def test_without_the_group_nothing_is_touched(self):
+        self.faults["groupadd"] = (1, "groupadd: cannot lock /etc/group")
+        self.m.grp = types.SimpleNamespace(getgrnam=mock.Mock(side_effect=KeyError("kw-share")))
+        self.find("sdb1")["mountpoints"] = ["/media/john/USB DATA"]
+        self.mount("/media/john/USB DATA", "sdb1")
+        self.assertIn("Gruppen", self.refused(self.adopt))
+        self.assertFalse(self.ran("umount"))
+        self.assertFalse(list((self.t / "units").iterdir()))
+
+    def test_only_that_group_on_such_a_drive_may_write(self):
+        self.adopt()
+        drive = self.m.DRIVES + "/usb"
+        inside = drive + "/Film"
+        os.mkdir(inside)
+        os.chmod(inside, 0o775)
+        self.assertIsNone(self.m.place_error(drive, []))
+        self.assertIsNone(self.m.place_error(inside, []))
+        self.assertTrue(self.m.root_only_path(inside))
+        os.chmod(drive, 0o777)  # anybody at all
+        self.assertIn("andre end root", self.m.place_error(drive, []))
+        self.assertFalse(self.m.root_only_path(inside))
+        os.chmod(drive, 0o775)
+        other = types.SimpleNamespace(gr_gid=os.getgid() + 1)
+        with mock.patch.object(self.m.grp, "getgrnam", lambda name: other):
+            self.assertIn("andre end root", self.m.place_error(drive, []))
+        (self.t / "mounts").write_text(f"/dev/sdb1 {drive} ext4 rw 0 0\n")  # rights somebody chose, not the mount
+        self.assertIn("andre end root", self.m.place_error(drive, []))
+        self.assertFalse(self.m.root_only_path(inside))
+
+    def test_shared_and_own_folders_are_not_counted_as_apps(self):
+        place = self.t / "srv/kiosk-apps"
+        for name in ("delt", "filer", "vm", "plex"):
+            (place / name).mkdir(exist_ok=True)
+            (place / name / "a.bin").write_bytes(b"x" * 8192)
+        sizes, complete = self.m.disk_measure(str(place), self.m.time.monotonic() + 30)
+        self.assertTrue(complete)
+        self.assertEqual(sorted(sizes), ["apps", "files", "vms"])
+        self.assertGreater(sizes["files"], sizes["apps"])
+
+
+class HealthToolTest(Pretend):
+    """smartmontools is fetched only after a click that takes a drive into use or formats one, in a job of its own."""
+
+    def setUp(self):
+        super().setUp()
+        self.missing = True
+        self.m.disk_smart_missing = lambda: self.missing
+        which = mock.patch.object(self.m.shutil, "which", lambda name, path=None: "/usr/bin/" + name)
+        which.start()
+        self.addCleanup(which.stop)
+
+    def jobs(self):
+        return [j for j in self.m.all_jobs() if j["what"] == "disk-smart"]
+
+    def adopt(self):
+        return self.m.disk_adopt(self.m.load_conf(), {"uuid": NTFS_UUID, "name": "usb", "title": "USB"})
+
+    def run_job(self):
+        jid = self.m.queue_job(self.m.load_conf(), "disk-smart", "disk-smart")["job"]
+        self.m.run_job(self.m.load_conf(), jid)
+        return self.m.read_job(jid)
+
+    def apt(self):
+        return [c[c.index("DPkg::Lock::Timeout=300") + 1:] for c in self.calls if "apt-get" in c]
+
+    def test_taking_a_drive_into_use_queues_it(self):
+        self.adopt()
+        self.assertEqual([(j["app"], j["state"]) for j in self.jobs()], [("disk-smart", "queued")])
+        self.assertTrue(self.ran("systemd-run"))
+        self.assertFalse(self.apt())  # the job installs, not the click itself
+        self.assertEqual(self.m.disk_busy(), {})  # and it keeps no disk busy
+
+    def test_not_when_it_is_there_and_a_job_that_cannot_start_fails_nothing(self):
+        self.missing = False
+        self.adopt()
+        self.assertEqual(self.jobs(), [])
+        self.m.disk_release(self.m.load_conf(), {"name": "usb"})
+        self.missing = True
+        self.faults["systemd-run"] = (1, "no")
+        self.assertEqual(self.adopt()["place"]["id"], "usb")
+        self.assertEqual([j["state"] for j in self.jobs()], ["failed"])
+
+    def test_looking_at_the_page_installs_nothing(self):
+        self.listing()
+        self.assertEqual(self.jobs(), [])
+        self.assertFalse(self.apt())
+
+    def test_the_job(self):
+        def fake(args, timeout=20, merge=True, log=None):
+            done = self.fake_run(args, timeout, merge, log)
+            if args[-1] == "smartmontools" and "-y" in args:
+                self.missing = False
+            return done
+
+        self.m.run = fake
+        job = self.run_job()
+        self.assertEqual((job["state"], job["error"]), ("ok", None))
+        install = ["install", "--no-install-recommends", "--no-remove", "smartmontools"]
+        self.assertEqual(self.apt(), [["-s", *install], ["-y", *install]])
+        self.assertTrue(all(c[:3] == ["env", "DEBIAN_FRONTEND=noninteractive", "NEEDRESTART_SUSPEND=1"]
+                            for c in self.calls if "apt-get" in c))
+        self.assertTrue(self.ran("systemctl", "disable", "--now", "smartmontools.service"))
+
+    def test_nothing_is_removed_for_it(self):
+        self.faults["env"] = (0, "Remv mail-server [1.0]\nInst smartmontools (7.4)\n")
+        job = self.run_job()
+        self.assertEqual(job["state"], "failed")
+        self.assertIn("fjerne andre programmer", job["error"])
+        self.assertFalse([c for c in self.apt() if "-y" in c])
+
+    def test_apt_that_fails_says_why(self):
+        self.faults["env"] = (100, "E: Unable to locate package smartmontools")
+        job = self.run_job()
+        self.assertEqual(job["state"], "failed")
+        self.assertIn("Unable to locate", job["error"])
+        self.assertIn(["update"], self.apt())  # the package lists were fetched before giving up
+
+    def test_a_job_a_power_cut_stopped(self):
+        jid = self.m.queue_job(self.m.load_conf(), "disk-smart", "disk-smart")["job"]
+        job = self.m.read_job(jid)
+        job["state"] = "running"
+        self.m.save_job(job)
+        self.m.settle_app(self.m.load_conf(), "disk-smart", False)
+        job = self.m.read_job(jid)
+        self.assertEqual(job["state"], "failed")
+        self.assertNotIn("rullet tilbage", job["error"])
+        self.assertIn("næste gang", job["error"])
+
+
 class ReleaseTest(Pretend):
     def setUp(self):
         super().setUp()
@@ -1073,7 +1253,8 @@ class WebTest(unittest.TestCase):
             self.assertIn(("disks", verb), api_areas.ACTIONS)
 
     def test_every_text_has_english(self):
-        """Each Danish text of the helper module is covered, whole or (with names filled in) piece by piece."""
+        """Each Danish text of the helper module is covered, whole or (with names filled in) piece by piece. Texts of the
+        jobs, which other pages list too, are in the shared dictionary."""
         tree = ast.parse((ROOT / "rootsrc/64_disks.py").read_text(encoding="utf-8"))
         docs = {id(n.body[0].value) for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.Module)) and n.body
                 and isinstance(n.body[0], ast.Expr)}
@@ -1086,7 +1267,7 @@ class WebTest(unittest.TestCase):
                     or text.startswith(("#", "[", "\n", "Options=", "Kiosk", "Description")):
                 continue
             rest = text
-            for key in sorted({**api_areas.EN, **api_disks.EN}, key=len, reverse=True):
+            for key in sorted({**ui_base.EN, **api_areas.EN, **api_disks.EN}, key=len, reverse=True):
                 rest = rest.replace(key, "")
             if any(len(word) > 2 for word in rest.replace("{", " ").split() if word.strip(" .,:()")):
                 missing.append((text, rest))

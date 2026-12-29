@@ -430,6 +430,18 @@ class InstallTest(Machine):
         self.assertNotIn("s3cret-value", json.dumps(self.ok("app", "get", "web")))
         self.assertEqual(listed["version"], 10)
 
+    def test_names_warden_uses_itself_are_not_for_new_apps(self):
+        for app_id in ("files", "filer", "delt", "share", "store", "feature", "vm", "vms", "vm-ha", "disk-usb"):
+            self.refused("app", "install", stdin=self.web(id=app_id), contains="Kiosk Warden selv")
+        self.assertFalse(self.calls())
+        self.install(self.web(id="vmware"))
+        # One from before these names were taken is still edited as usual.
+        module = load_module()
+        module.APPS, module.CONFIG, module.STANDBY = self.patch["APPS"], self.patch["CONFIG"], self.patch["STANDBY"]
+        module.ROOT_UID = os.getuid()
+        spec = module.build_spec({"name": "Nyt navn"}, module.load_conf(), {}, old={**self.web(id="files"), "catalog": None})
+        self.assertEqual(spec["id"], "files")
+
     def test_names_and_images_that_look_like_flags_are_refused(self):
         for app_id in ("-rf", "--privileged", "a", "Web", "../x", "x/y", "web_old", "x" * 40, "web;id"):
             self.refused("app", "install", stdin=self.web(id=app_id), contains="Navnet")
@@ -824,6 +836,20 @@ class UpdateTest(Machine):
         self.ok("list")
         self.assert_old_is_back()
         self.assertEqual(self.job(self.ok("app", "update", "web"))["state"], "ok")
+
+    def test_the_way_back_is_found_when_both_jobs_are_from_the_same_second(self):
+        """An id is the second plus random letters. Here the install gets the letters that sort last, as it can by luck."""
+        self.fail_halfway()
+        jobs = pathlib.Path(self.patch["STATE"]) / "jobs"
+        rows = sorted((json.loads(p.read_text()) for p in jobs.glob("*.json")), key=lambda r: r["t"])
+        self.assertEqual([r["what"] for r in rows], ["install", "update"])
+        for row, letters in zip(rows, ("ffffff", "000000")):
+            (jobs / f"{row['id']}.json").unlink()
+            row["id"] = "20261229-120000-" + letters
+            (jobs / f"{row['id']}.json").write_text(json.dumps(row))
+        (self.fake / "docker-dead").unlink()
+        self.assertEqual([j["what"] for j in self.ok("list")["jobs"]], ["update", "install"])
+        self.assert_old_is_back()
 
     def test_the_next_job_finishes_the_way_back_first(self):
         self.fail_halfway()

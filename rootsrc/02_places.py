@@ -7,6 +7,34 @@ DRIVES = "/srv/drev"  # disks taken into use are mounted here
 PLACE_NEVER = ("/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib32", "/lib64", "/proc", "/root", "/run", "/sbin",
                "/sys", "/usr", "/var")
 MAX_PLACES = 24
+SHARE_GROUP = "kw-share"  # who may write in shared folders: the sharing users and the files page's own user
+# NTFS and exFAT have one set of rights for the whole drive, chosen when it is mounted (group kw-share may write).
+DRIVE_GROUP_FS = ("ntfs3", "exfat")
+DRIVE_MOUNTS = "/proc/self/mounts"
+
+
+def share_gid(create=True):
+    """The gid of kw-share, made when asked; None when it is not there."""
+    try:
+        return grp.getgrnam(SHARE_GROUP).gr_gid
+    except KeyError:
+        if not create:
+            return None
+    run(["groupadd", "--system", "--", SHARE_GROUP])
+    try:
+        return grp.getgrnam(SHARE_GROUP).gr_gid
+    except KeyError:
+        raise Refused("Gruppen til delte mapper kunne ikke oprettes.") from None
+
+
+def drive_shared(folder, info):
+    """True when a folder's group write bit is the one its NTFS or exFAT drive is mounted with: kw-share, whose accounts
+    reach files only through Samba and the files page. On any other file system, or for any other group, it is not."""
+    if folder == DRIVES or not path_inside(folder, DRIVES) or info.st_mode & 0o002 or info.st_gid != share_gid(create=False):
+        return False
+    mountpoint = os.path.join(DRIVES, folder[len(DRIVES) + 1:].split("/")[0])
+    types = [f[2] for f in (line.split() for line in read_text(DRIVE_MOUNTS).splitlines()) if len(f) > 2 and f[1] == mountpoint]
+    return bool(types) and types[-1] in DRIVE_GROUP_FS
 
 
 def path_inside(path, root):
@@ -45,7 +73,8 @@ def place_error(path, taken):
         if os.path.realpath(path) != path or not os.path.isdir(path):
             return "Mappen findes ikke eller går gennem en genvej"
         info = os.lstat(path)
-        if not root_only_path(path) or info.st_uid not in (0, ROOT_UID) or info.st_mode & 0o022:
+        others_write = info.st_mode & (0o002 if drive_shared(path, info) else 0o022)
+        if not root_only_path(path) or info.st_uid not in (0, ROOT_UID) or others_write:
             return "Mappen eller en mappe over den kan ændres af andre end root"
     except (OSError, ValueError):
         return "Mappen kan ikke læses"

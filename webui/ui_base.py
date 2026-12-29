@@ -636,9 +636,12 @@ KW.log=function(kind,name,title){
 
 /* KW.job(job, name, {dismiss:function(){}}) -> the box for an install/update/backup job that is queued, running or failed.
    KW.jobTitle(job, name) -> "Opdatering af X" for lists of jobs. */
-var JOB_DOING={install:'Installerer {0}',edit:'Gemmer ændringer i {0}',update:'Opdaterer {0}',backup:'Tager backup af {0}',restore:'Gendanner {0}'};
-var JOB_FAILED={install:'Installationen mislykkedes',edit:'Ændringen mislykkedes',update:'Opdateringen mislykkedes',backup:'Backuppen mislykkedes',restore:'Gendannelsen mislykkedes'};
-var JOB_TITLE={install:'Installation af {0}',edit:'Ændring af {0}',update:'Opdatering af {0}',backup:'Backup af {0}',restore:'Gendannelse af {0}'};
+var JOB_DOING={install:'Installerer {0}',edit:'Gemmer ændringer i {0}',update:'Opdaterer {0}',backup:'Tager backup af {0}',restore:'Gendanner {0}',
+  'disk-format':'Formaterer en disk','disk-smart':'Henter helbredstjek','file-copy':'Kopierer filer','file-move':'Flytter filer','file-delete':'Sletter filer','share-rights':'Retter rettigheder','share-empty':'Tømmer papirkurven'};
+var JOB_FAILED={install:'Installationen mislykkedes',edit:'Ændringen mislykkedes',update:'Opdateringen mislykkedes',backup:'Backuppen mislykkedes',restore:'Gendannelsen mislykkedes',
+  'disk-format':'Formateringen mislykkedes','disk-smart':'Helbredstjekket blev ikke hentet','file-copy':'Kopieringen mislykkedes','file-move':'Flytningen mislykkedes','file-delete':'Sletningen mislykkedes','share-rights':'Rettighederne blev ikke rettet','share-empty':'Papirkurven blev ikke tømt'};
+var JOB_TITLE={install:'Installation af {0}',edit:'Ændring af {0}',update:'Opdatering af {0}',backup:'Backup af {0}',restore:'Gendannelse af {0}',
+  'disk-format':'Formatering af en disk','disk-smart':'Installation af helbredstjek','file-copy':'Kopiering af filer','file-move':'Flytning af filer','file-delete':'Sletning af filer','share-rights':'Rettigheder på en delt mappe','share-empty':'Tømning af papirkurven'};
 KW.jobTitle=function(job,name){return JOB_TITLE[job.what]?t(JOB_TITLE[job.what],name):name};
 KW.job=function(job,name,o){
   o=o||{};
@@ -803,6 +806,32 @@ EN = {
     "Gendannelsen mislykkedes": "The restore failed", "Opgaven mislykkedes": "The task failed",
     "Installation af {0}": "Installation of {0}", "Ændring af {0}": "Change to {0}", "Opdatering af {0}": "Update of {0}",
     "Backup af {0}": "Backup of {0}", "Gendannelse af {0}": "Restore of {0}",
+    "Formaterer en disk": "Formatting a disk",
+    "Henter helbredstjek": "Fetching the health check",
+    "Kopierer filer": "Copying files",
+    "Flytter filer": "Moving files",
+    "Sletter filer": "Deleting files",
+    "Retter rettigheder": "Fixing permissions",
+    "Tømmer papirkurven": "Emptying the trash",
+    "Formateringen mislykkedes": "The formatting failed",
+    "Helbredstjekket blev ikke hentet": "The health check was not fetched",
+    "Kopieringen mislykkedes": "The copying failed",
+    "Flytningen mislykkedes": "The move failed",
+    "Sletningen mislykkedes": "The deletion failed",
+    "Rettighederne blev ikke rettet": "The permissions were not fixed",
+    "Papirkurven blev ikke tømt": "The trash was not emptied",
+    "Formatering af en disk": "Formatting of a disk",
+    "Installation af helbredstjek": "Installation of the health check",
+    "Kopiering af filer": "Copying of files",
+    "Flytning af filer": "Moving of files",
+    "Sletning af filer": "Deletion of files",
+    "Rettigheder på en delt mappe": "Permissions on a shared folder",
+    "Tømning af papirkurven": "Emptying of the trash",
+    "Henter helbredstjek til diskene": "Fetching the health check for the disks",
+    "Helbredstjekket kunne ikke hentes": "The health check could not be fetched",
+    "Helbredstjekket blev ikke hentet, fordi det ville fjerne andre programmer.": "The health check was not fetched, because that would remove other programs.",
+    "Hentningen af helbredstjekket blev afbrudt. Det hentes igen, næste gang et drev tages i brug.": "Fetching the health check was interrupted. It is fetched again the next time a drive is taken into use.",
+    "Navnet bruges af Kiosk Warden selv. Vælg et andet navn.": "Kiosk Warden uses that name itself. Choose another name.",
     "Venter på tur": "Waiting its turn", "Går i gang…": "Starting…", "Den gamle udgave kører videre.": "The old version keeps running.",
     "Log for {0}": "Log for {0}", "Vis log": "Show log", "Luk besked": "Dismiss",
     "Handlingen tager ingen værdi.": "This action takes no value.",

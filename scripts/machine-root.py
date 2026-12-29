@@ -96,6 +96,8 @@ STDIN_BYTES = 256_000
 
 VERSION = re.compile(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}")
 APP_ID = re.compile(r"[a-z0-9][a-z0-9-]{1,30}")
+OWN_IDS = ("delt", "feature", "filer", "files", "share", "store", "vm", "vms")  # folders in a place and job lock names
+OWN_ID_STARTS = ("vm-", "disk-")
 CONTAINER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 UNIT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,120}\.service")
 JOB_ID = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{6}")
@@ -510,6 +512,10 @@ def build_spec(raw, conf, catalog, old=None):
         if not conf["allow_custom"]:
             raise Refused("Egne apps er slået fra på denne maskine")
         spec = {**raw, "catalog": None}
+    wanted = spec.get("id")
+    # An app that already has such a name keeps working; a new one would share a folder or a lock with Warden's own things.
+    if not old and isinstance(wanted, str) and (wanted in OWN_IDS or wanted.startswith(OWN_ID_STARTS)):
+        raise Refused("Navnet bruges af Kiosk Warden selv. Vælg et andet navn.")
     if spec.get("id") in conf["reserve"] and spec.get("mode", "always") != "standby":
         raise Refused("Appen er en del af reserven og skal blive ved med at være det.")
     return check_spec(spec, conf, entry)
@@ -657,7 +663,8 @@ def root_only_path(path):
         here, child = os.lstat(parent), os.lstat(os.path.join(parent, part))
         if not stat.S_ISDIR(here.st_mode) or here.st_uid not in (0, ROOT_UID) or not stat.S_ISDIR(child.st_mode):
             return False
-        if here.st_mode & 0o022 and not (here.st_mode & stat.S_ISVTX and child.st_uid in (0, ROOT_UID)):
+        if here.st_mode & 0o022 and not (here.st_mode & stat.S_ISVTX and child.st_uid in (0, ROOT_UID)) \
+                and not drive_shared(parent, here):
             return False
         parent = os.path.join(parent, part)
     return True
@@ -1006,7 +1013,10 @@ def read_job(jid):
 def all_jobs():
     folder = state_dir("jobs")
     rows = [read_json(os.path.join(folder, n)) for n in os.listdir(folder) if n.endswith(".json") and JOB_ID.fullmatch(n[:-5])]
-    return sorted((r for r in rows if r.get("id")), key=lambda r: r["id"], reverse=True)
+    # Newest first by the time it was asked for: ids only count whole seconds and end in random letters, so two jobs
+    # from the same second would otherwise swap places (and hide a failed update behind the install before it).
+    return sorted((r for r in rows if r.get("id")),
+                  key=lambda r: (r["t"] if isinstance(r.get("t"), (int, float)) else 0, str(r["id"])), reverse=True)
 
 
 def prune_jobs():
@@ -1078,7 +1088,6 @@ def settle_all(conf, modules_only=False):
         busy |= set(half_swapped(jobs))
     for app in busy:
         if isinstance(app, str) and JOB_APP.fullmatch(app):
-            settle_app(conf, app, False)
             settle_app(conf, app, False)
 
 
@@ -2159,7 +2168,7 @@ def take_over(conf, row, force):
             row.step("main", "failed", str(exc))
             raise
     row.step("main", "ok", "Ikke undersøgt (--uanset)" if force else "Intet signal er sat op" if not conf["main_down_file"] else "")
-    run_hooks(BEFORE_TAKEOVER, conf, row)
+    run_hooks(BEFORE_TAKEOVER, conf, row, together=True)  # the takeover waits 90 s for all of them, not for each
     for unit in {i["rule"]["test_unit"] for i in items if i["rule"].get("test_unit")}:
         if unit_show(unit).get("ActiveState") not in (None, "inactive", "failed"):
             run(["systemctl", "stop", unit], timeout=100)
@@ -2809,18 +2818,23 @@ import zlib
 # RECOVER: job "what" -> func(conf, job) for a job that died. The job's lock is held, and "phase" may be None (the job never
 #   started). A module's "what" must not be one of APP_JOBS; its jobs never get the app clean-up, also without a hook.
 # BEFORE_TAKEOVER: func(conf, run), run is the reserve's Run. AT_BOOT: func(conf), only from "recover --boot".
+# AFTER_FEATURE: func(conf, name). The feature installer calls run_hooks(AFTER_FEATURE, conf, name) when the packages of
+#   the feature "compose", "shares" or "vms" are in place.
 HANDLERS = {}
 RECOVER = {}
 BEFORE_TAKEOVER = []
 AT_BOOT = []
+AFTER_FEATURE = []
 APP_JOBS = ("install", "edit", "update", "backup", "restore")
-HOOK_SECONDS = 90  # a takeover never waits longer than this for one hook
+HOOK_SECONDS = 90  # the longest wait for a hook, and for all of BEFORE_TAKEOVER's together
 # The "app" of a job is its lock name: <id> (also "share", "store", "feature"), vm-<id> or disk-<something>.
 JOB_APP = re.compile(r"[a-z0-9][a-z0-9-]{1,30}|vm-[a-z0-9][a-z0-9-]{1,30}|disk-[A-Za-z0-9][A-Za-z0-9_.:+-]{0,99}")
 
 
-def run_hooks(hooks, *args):
-    """A module's hook must never stop or stall what it is hooked into: errors are only logged, a hang is left behind."""
+def run_hooks(hooks, *args, together=False):
+    """A module's hook must never stop or stall what it is hooked into: errors are only logged, a hang is left behind.
+    together: HOOK_SECONDS is for all of them; a later hook is still started, but may get no waiting time."""
+    deadline = time.monotonic() + HOOK_SECONDS
     for hook in list(hooks):
         def attempt(hook=hook):
             try:
@@ -2833,7 +2847,7 @@ def run_hooks(hooks, *args):
             thread.start()
         except RuntimeError:  # no more threads: go on without this hook
             continue
-        thread.join(HOOK_SECONDS)
+        thread.join(max(0, deadline - time.monotonic()) if together else HOOK_SECONDS)
 
 
 def recover_other(conf, job):
@@ -2860,6 +2874,34 @@ DRIVES = "/srv/drev"  # disks taken into use are mounted here
 PLACE_NEVER = ("/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib32", "/lib64", "/proc", "/root", "/run", "/sbin",
                "/sys", "/usr", "/var")
 MAX_PLACES = 24
+SHARE_GROUP = "kw-share"  # who may write in shared folders: the sharing users and the files page's own user
+# NTFS and exFAT have one set of rights for the whole drive, chosen when it is mounted (group kw-share may write).
+DRIVE_GROUP_FS = ("ntfs3", "exfat")
+DRIVE_MOUNTS = "/proc/self/mounts"
+
+
+def share_gid(create=True):
+    """The gid of kw-share, made when asked; None when it is not there."""
+    try:
+        return grp.getgrnam(SHARE_GROUP).gr_gid
+    except KeyError:
+        if not create:
+            return None
+    run(["groupadd", "--system", "--", SHARE_GROUP])
+    try:
+        return grp.getgrnam(SHARE_GROUP).gr_gid
+    except KeyError:
+        raise Refused("Gruppen til delte mapper kunne ikke oprettes.") from None
+
+
+def drive_shared(folder, info):
+    """True when a folder's group write bit is the one its NTFS or exFAT drive is mounted with: kw-share, whose accounts
+    reach files only through Samba and the files page. On any other file system, or for any other group, it is not."""
+    if folder == DRIVES or not path_inside(folder, DRIVES) or info.st_mode & 0o002 or info.st_gid != share_gid(create=False):
+        return False
+    mountpoint = os.path.join(DRIVES, folder[len(DRIVES) + 1:].split("/")[0])
+    types = [f[2] for f in (line.split() for line in read_text(DRIVE_MOUNTS).splitlines()) if len(f) > 2 and f[1] == mountpoint]
+    return bool(types) and types[-1] in DRIVE_GROUP_FS
 
 
 def path_inside(path, root):
@@ -2898,7 +2940,8 @@ def place_error(path, taken):
         if os.path.realpath(path) != path or not os.path.isdir(path):
             return "Mappen findes ikke eller går gennem en genvej"
         info = os.lstat(path)
-        if not root_only_path(path) or info.st_uid not in (0, ROOT_UID) or info.st_mode & 0o022:
+        others_write = info.st_mode & (0o002 if drive_shared(path, info) else 0o022)
+        if not root_only_path(path) or info.st_uid not in (0, ROOT_UID) or others_write:
             return "Mappen eller en mappe over den kan ændres af andre end root"
     except (OSError, ValueError):
         return "Mappen kan ikke læses"
@@ -2959,7 +3002,9 @@ DISK_BYID_ORDER = ("ata-", "nvme-", "usb-", "scsi-S", "mmc-", "virtio-", "scsi-"
 DISK_UUID = re.compile(r"[A-Fa-f0-9][A-Fa-f0-9-]{3,63}")
 DISK_FS = {"ext4": "ext4", "xfs": "xfs", "btrfs": "btrfs", "ntfs": "ntfs3", "exfat": "exfat"}
 # Windows' own file systems have no owners: everything belongs to root, others may only read.
-DISK_FS_OPTIONS = {"ntfs3": ",uid=0,gid=0,dmask=022,fmask=133,windows_names", "exfat": ",uid=0,gid=0,dmask=022,fmask=133"}
+# root owns everything on these; the group kw-share may write, so shared folders and the files page work there too.
+DISK_FS_OPTIONS = {"ntfs3": ",uid=0,gid={gid},dmask=002,fmask=113,windows_names",
+                   "exfat": ",uid=0,gid={gid},dmask=002,fmask=113"}
 DISK_SYSTEM_DIRS = ("/boot", "/usr", "/var", "/etc", "/home", "/opt")
 DISK_AUTOMOUNTS = ("/media", "/run/media")  # where a desktop session mounts a stick by itself
 # Partition types that belong to a computer's start-up, never to data: EFI, BIOS boot, Microsoft reserved and recovery.
@@ -3435,10 +3480,48 @@ def disk_health(kname):
     return result
 
 
+# ---- the health tool: smartmontools is fetched in its own job after a click that takes a drive into use or formats one
+
+def disk_smart_missing():
+    return not shutil.which("smartctl", path=ENV["PATH"])
+
+
+def disk_smart_wanted(conf):
+    """Never holds up or fails what the user asked for. Without the tool the page shows the health as unknown."""
+    if disk_smart_missing() and shutil.which("apt-get", path=ENV["PATH"]):
+        with contextlib.suppress(Refused, OSError):
+            queue_job(conf, "disk-smart", "disk-smart")
+
+
+def work_disk_smart(conf, job, spec):
+    if not disk_smart_missing():
+        return
+    job.step("Henter helbredstjek til diskene")
+    apt = ["env", "DEBIAN_FRONTEND=noninteractive", "NEEDRESTART_SUSPEND=1", "apt-get", "-o", "DPkg::Lock::Timeout=300"]
+    install = ["install", "--no-install-recommends", "--no-remove", "smartmontools"]
+    code, out = run([*apt, "-s", *install], timeout=600, log=job.log)
+    if code:  # a new machine may not have the package lists yet
+        run([*apt, "update"], timeout=900, log=job.log)
+        code, out = run([*apt, "-s", *install], timeout=600, log=job.log)
+    if not code and any(line.startswith("Remv ") for line in out.splitlines()):
+        raise Refused("Helbredstjekket blev ikke hentet, fordi det ville fjerne andre programmer.")
+    if not code:
+        code, out = run([*apt, "-y", *install], timeout=1800, log=job.log)
+    if code or disk_smart_missing():
+        raise Refused(f"Helbredstjekket kunne ikke hentes: {last_line(out, 'apt-get fejlede')}")
+    # Only the program smartctl is used. The package's own watcher would wake sleeping disks.
+    run(["systemctl", "disable", "--now", "smartmontools.service"], timeout=60)
+
+
+def disk_recover_smart(conf, job):
+    job["error"] = "Hentningen af helbredstjekket blev afbrudt. Det hentes igen, næste gang et drev tages i brug."
+    save_job(job)
+
+
 def disk_measure(root, deadline):
     """({kind: bytes}, complete) for what is in a place. Never follows links or leaves the file system."""
-    special = {"filer": "files", ".backups": "backups", "backups": "backups", ".removed": "trash", "vm": "vms",
-               "vms": "vms", "lost+found": "other"}
+    special = {"filer": "files", "delt": "files", ".backups": "backups", "backups": "backups", ".removed": "trash",
+               "vm": "vms", "vms": "vms", "lost+found": "other"}
     sizes, seen = {}, set()
     try:
         device = os.lstat(root).st_dev
@@ -3618,12 +3701,15 @@ def disk_mountpoint(name):
 def disk_unit_text(name, uuid_, fstype):
     """Nothing waits for it at start-up: it is mounted when the disk shows up (also when plugged in later)."""
     device = "dev-disk-by\\x2duuid-" + uuid_.replace("-", "\\x2d") + ".device"
+    options = DISK_FS_OPTIONS.get(fstype, "")
+    if options:
+        options = options.format(gid=share_gid())
     return (f"{DISK_MARK}{name}\n"
             f"[Unit]\nDescription=Kiosk Warden drive {name}\nDefaultDependencies=no\nBindsTo={device}\n"
             f"After=local-fs-pre.target {device}\n"
             "Conflicts=umount.target\nBefore=umount.target\n\n"
             f"[Mount]\nWhat=/dev/disk/by-uuid/{uuid_}\nWhere={os.path.join(DRIVES, name)}\nType={fstype}\n"
-            f"Options=nofail,nosuid,nodev{DISK_FS_OPTIONS.get(fstype, '')}\nTimeoutSec=30\n\n"
+            f"Options=nofail,nosuid,nodev{options}\nTimeoutSec=30\n\n"
             f"[Install]\nWantedBy={device}\n")
 
 
@@ -3698,6 +3784,8 @@ def disk_take(conf, uuid_, name, title, min_free):
     disk_new_name(conf, snap, name, node["uuid"])
     fstype = DISK_FS[node["fstype"]]
     mountpoint = os.path.join(DRIVES, name)
+    if fstype in DISK_FS_OPTIONS:
+        share_gid()  # the group the drive is mounted for is made before anything is touched
     for where in sorted(node["mounts"] - {mountpoint}, key=len, reverse=True):
         code, _ = run(["umount", "--", where], timeout=60)
         if code:
@@ -3770,7 +3858,9 @@ def disk_adopt(conf, req):
     with disk_lock():
         if any(j.get("drive") == name for j in disk_jobs()):
             raise Refused("Navnet bruges af en formatering, der er i gang")
-        return disk_take(load_conf(), uuid_, name, title, free)
+        taken = disk_take(load_conf(), uuid_, name, title, free)
+    disk_smart_wanted(conf)
+    return taken
 
 
 def disk_users(conf, name):
@@ -4052,6 +4142,7 @@ def work_disk_format(conf, job, spec):
         raise Refused(f"Disken er formateret, men kunne ikke tages i brug: {why.rstrip('.')}. "
                       "Tryk Tag i brug på disksiden.") from None
     job.save(phase="adopted")
+    disk_smart_wanted(conf)
 
 
 def disk_recover_format(conf, job):
@@ -4092,6 +4183,8 @@ def disk_command(conf, args):
 HANDLERS["disks"] = disk_command
 WORK["disk-format"] = work_disk_format
 RECOVER["disk-format"] = disk_recover_format
+WORK["disk-smart"] = work_disk_smart
+RECOVER["disk-smart"] = disk_recover_smart
 
 
 # ---- rootsrc/65_shares.py
@@ -4104,7 +4197,6 @@ SHARE_STATE = "/etc/kiosk-warden/shares.json"
 SHARE_SMB_CONF = "/etc/samba/smb.conf"
 SHARE_OWN_CONF = "/etc/samba/kiosk-warden.conf"
 SHARE_MAP = "/etc/samba/kiosk-warden.users"
-SHARE_GROUP = "kw-share"
 SHARE_PREFIX = "kw-"
 SHARE_MARK = "Kiosk Warden share user"
 SHARE_TRASH = "Papirkurv"
@@ -4131,20 +4223,6 @@ SHARE_WHY = {
     "link": "Mappen er blevet til en genvej, så den deles ikke.",
     "empty": "Ingen har adgang. Vælg en bruger, ellers deles mappen ikke.",
 }
-
-
-def share_gid(create=True):
-    """The gid of kw-share, made when asked; None when it is not there."""
-    try:
-        return grp.getgrnam(SHARE_GROUP).gr_gid
-    except KeyError:
-        if not create:
-            return None
-    run(["groupadd", "--system", "--", SHARE_GROUP])
-    try:
-        return grp.getgrnam(SHARE_GROUP).gr_gid
-    except KeyError:
-        raise Refused("Gruppen til delte mapper kunne ikke oprettes.") from None
 
 
 def share_account(login):
@@ -4551,6 +4629,12 @@ def share_setup(conf):
     if state["shares"]:
         share_watch_start()
     return share_reply(failed or warning)
+
+
+def share_after_feature(conf, name):
+    """Sharing is ready as soon as it is installed; the page's setup button stays for when this did not work."""
+    if name == "shares":
+        share_setup(conf)
 
 
 def share_watch(conf):
@@ -5124,6 +5208,7 @@ HANDLERS["share"] = share_command
 WORK["share-rights"] = share_work_rights
 WORK["share-empty"] = share_work_empty
 AT_BOOT.append(share_at_boot)
+AFTER_FEATURE.append(share_after_feature)
 
 
 # ---- rootsrc/66_files.py

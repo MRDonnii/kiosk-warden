@@ -608,6 +608,27 @@ class ShareTest(Case):
         self.assertEqual(self.calls("systemd-run")[0][-2:], ["share", "watch"])
 
 
+class AfterInstallTest(Case):
+    def test_sharing_is_set_up_when_it_is_installed_and_only_then(self):
+        (self.t / "active").unlink(missing_ok=True)
+        for name in ("compose", "vms"):
+            self.m.run_hooks(self.m.AFTER_FEATURE, self.conf, name)
+        self.assertEqual(self.calls("systemctl"), [])
+        self.m.run_hooks(self.m.AFTER_FEATURE, self.conf, "shares")
+        self.assertIn(["systemctl", "enable", "--now", "smbd.service"], self.calls("systemctl"))
+        self.assertTrue(self.call("status")["ready"])
+
+    def test_a_whole_drive_mounted_for_the_group_can_be_written(self):
+        (self.t / "drev" / "usb").chmod(0o775)  # what gid=kw-share and dmask=002 give
+        self.user("anna")
+        self.add(place="usb", folder="/")
+        shown = self.shown_first()
+        self.assertEqual((shown["state"], shown["writable"], shown["needs_rights"]), ("ok", True, False))
+
+    def shown_first(self):
+        return self.call("status")["shares"][0]
+
+
 class JobTest(Case):
     def setUp(self):
         super().setUp()

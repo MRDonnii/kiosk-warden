@@ -102,7 +102,8 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
   cat >"$UNIT" <<EOF
 [Unit]
 Description=Kiosk Warden: roll back app jobs a power cut interrupted
-After=docker.service
+# After only: virtual machines and shared folders are optional, and the unit must run without them.
+After=docker.service libvirtd.service smbd.service
 Wants=docker.service
 
 [Service]

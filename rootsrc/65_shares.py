@@ -7,7 +7,6 @@ SHARE_STATE = "/etc/kiosk-warden/shares.json"
 SHARE_SMB_CONF = "/etc/samba/smb.conf"
 SHARE_OWN_CONF = "/etc/samba/kiosk-warden.conf"
 SHARE_MAP = "/etc/samba/kiosk-warden.users"
-SHARE_GROUP = "kw-share"
 SHARE_PREFIX = "kw-"
 SHARE_MARK = "Kiosk Warden share user"
 SHARE_TRASH = "Papirkurv"
@@ -34,20 +33,6 @@ SHARE_WHY = {
     "link": "Mappen er blevet til en genvej, så den deles ikke.",
     "empty": "Ingen har adgang. Vælg en bruger, ellers deles mappen ikke.",
 }
-
-
-def share_gid(create=True):
-    """The gid of kw-share, made when asked; None when it is not there."""
-    try:
-        return grp.getgrnam(SHARE_GROUP).gr_gid
-    except KeyError:
-        if not create:
-            return None
-    run(["groupadd", "--system", "--", SHARE_GROUP])
-    try:
-        return grp.getgrnam(SHARE_GROUP).gr_gid
-    except KeyError:
-        raise Refused("Gruppen til delte mapper kunne ikke oprettes.") from None
 
 
 def share_account(login):
@@ -454,6 +439,12 @@ def share_setup(conf):
     if state["shares"]:
         share_watch_start()
     return share_reply(failed or warning)
+
+
+def share_after_feature(conf, name):
+    """Sharing is ready as soon as it is installed; the page's setup button stays for when this did not work."""
+    if name == "shares":
+        share_setup(conf)
 
 
 def share_watch(conf):
@@ -1027,3 +1018,4 @@ HANDLERS["share"] = share_command
 WORK["share-rights"] = share_work_rights
 WORK["share-empty"] = share_work_empty
 AT_BOOT.append(share_at_boot)
+AFTER_FEATURE.append(share_after_feature)
