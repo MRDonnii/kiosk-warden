@@ -16,6 +16,10 @@ FAKE_SCENE picks what the reserve looks like (default klar):
   ingenhjaelper the root helper is not set up
   dommertavs    like klar, the witness does not answer
   dommeruenig   like klar, the witness says the main server is down
+  holdt         like fare, but the user has told the reserve to stay
+  genstartet    like nede, but this machine restarted while it was the reserve
+  syg           like klar, but none of the main server's services answer
+  ulaeselig     like koerer, but it cannot be read what runs
 klar and nede have a witness that agrees; the other scenes have none.
 Take over, hand back and test can be pressed and change the state; the clock starts when the page first asks.
 
@@ -33,7 +37,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 SCENES = ("klar", "ikkeklar", "nede", "ukendt", "valgfri", "overtager", "fejl", "koerer", "fare", "tilbage", "ingenreserve", "ingendocker", "ingenhjaelper",
-          "dommertavs", "dommeruenig")
+          "dommertavs", "dommeruenig", "holdt", "genstartet", "syg", "ulaeselig")
 _ROOT_HELPER = None
 RUN_SECONDS = 15
 TEST_SECONDS = 5
@@ -44,28 +48,33 @@ def demo_reserve(scene, now):
     """What `reserve status` is made from; see SERVER.md 3.3 for the fields of the answer."""
     ago = lambda hours: int(now - hours * 3600)
     item = lambda iid, kind, name, order, **kw: {
-        "id": iid, "kind": kind, "name": name, "order": order, "running": scene in ("koerer", "fare", "tilbage"), "ready": True,
+        "id": iid, "kind": kind, "name": name, "order": order, "running": None if scene == "ulaeselig" else scene in ("koerer", "fare", "tilbage", "holdt"), "ready": True,
         "copy": {"state": "ok", "at": ago(0.1), "ok_at": ago(0.1), "text": "ok", "image": None}, "free_gb": 394.0, "can_test": False,
-        "test": {"ok": True, "at": ago(24 * 9), "seconds": 45, "source": "takeover"}, "problems": [], **kw}
+        "test": {"ok": True, "at": ago(24 * 9), "seconds": 45, "source": "takeover", "expired": False}, "problems": [], **kw}
     items = [item("mqtt-reserve", "app", "MQTT", 10), item("zigbee-reserve", "app", "Zigbee", 20),
              item("ha-reserve.service", "service", "Home Assistant", 30, can_test=True,
                   copy={"state": "ok", "at": ago(7), "ok_at": ago(9), "text": "ok: 63.5 GB", "image": None},
-                  test={"ok": True, "at": ago(24 * 2), "seconds": 103, "source": "test"})]
+                  test={"ok": True, "at": ago(24 * 2), "seconds": 103, "source": "test", "expired": False})]
     if scene == "ikkeklar":
         items[0].update(ready=True, test=None, problems=[{"level": "note", "code": "not_tested", "text": "Aldrig prøvet."}])
         items[1].update(ready=False, test=None, copy={"state": "failed", "at": ago(0.2), "ok_at": 0, "text": "Hovedserveren gav ingen adgang", "image": None},
                         problems=[{"level": "block", "code": "no_copy", "text": "Der er ingen brugbar kopi af Zigbee endnu."},
                                   {"level": "note", "code": "not_tested", "text": "Aldrig prøvet."}])
         items[2].update(ready=False, free_gb=3.1, copy={"state": "failed", "at": ago(7), "ok_at": ago(81), "text": "Hentningen stoppede", "image": None},
-                        test={"ok": False, "at": ago(24 * 2), "seconds": 600, "source": "test"},
+                        test={"ok": False, "at": ago(24 * 2), "seconds": 600, "source": "test", "expired": False},
                         problems=[{"level": "warn", "code": "copy_old", "text": "Kopien er 81 timer gammel."},
                                   {"level": "warn", "code": "copy_failed", "text": "Seneste kopi fejlede: Hentningen stoppede"},
                                   {"level": "warn", "code": "space", "text": "Der er kun 3 GB ledig plads."},
                                   {"level": "warn", "code": "test_failed", "text": "Seneste prøve fejlede."}])
-    main = {"nede": "down", "overtager": "down", "fejl": "down", "koerer": "down", "tilbage": "down", "ukendt": "unknown", "valgfri": "unset"}.get(scene, "up")
+    if scene == "ulaeselig":
+        for i in items:
+            i.update(ready=False, problems=[{"level": "block", "code": "unreadable", "text": f"Det kan ikke læses, om {i['name']} kører."}])
+    main = {"nede": "down", "overtager": "down", "fejl": "down", "koerer": "down", "tilbage": "down", "genstartet": "down", "ulaeselig": "down", "ukendt": "unknown", "valgfri": "unset"}.get(scene, "up")
     past = lambda what, hours, state="ok", error=None: {"what": what, "state": state, "by": "web", "started": ago(hours), "finished": ago(hours) + 140, "error": error}
     witness = {"klar": "agree", "nede": "agree", "dommertavs": "silent", "dommeruenig": "differ"}.get(scene)
     return {"scene": scene, "witness": witness, "main": main, "main_since": ago(0.2 if main == "down" else 24 * 5), "items": [] if scene == "ingenreserve" else items,
+            "hold": {"at": ago(1), "by": "web"} if scene == "holdt" else None, "active": {"at": ago(5), "restarted": True} if scene == "genstartet" else None,
+            "dead_since": ago(0.5) if scene == "syg" else None,
             "run": None, "testing": None, "history": [] if scene == "ingenreserve" else
             [past("giveback", 24 * 9 - 1), past("takeover", 24 * 9), past("takeover", 24 * 30, "failed", "2 af 3 kører. Zigbee startede, men stoppede igen. Se loggen.")]}
 
@@ -103,17 +112,20 @@ def reserve_tick(state, now=None):
         if done >= len(work):
             up = sum(i["running"] for i in res["items"])
             bad = [s["text"] for s in work if s["state"] == "failed"]
+            if take:
+                res["active"] = {"at": int(now), "restarted": False}
             run.update(state="failed" if bad else "ok", finished=int(now), error=f"{up} af {len(work)} kører. {bad[0]}" if bad else None)
             if not take:
                 if res["scene"] == "tilbage":
                     res["main"] = "up"
                     res["main_since"] = int(now)
+                res.update(hold=None, active=None)
                 run["steps"][-2]["state"] = "ok"
                 run["steps"][-1].update(state="ok" if res["main"] == "up" else "waiting", text="" if res["main"] == "up" else "Hovedserveren må startes nu")
             res["history"].insert(0, {k: run[k] for k in ("what", "state", "by", "started", "finished", "error")})
     if res["testing"] and now - res["testing_t0"] >= TEST_SECONDS:
         item = by_id[res["testing"]]
-        item["test"] = {"ok": True, "at": int(now), "seconds": TEST_SECONDS, "source": "test"}
+        item["test"] = {"ok": True, "at": int(now), "seconds": TEST_SECONDS, "source": "test", "expired": False}
         item["problems"] = [p for p in item["problems"] if p["code"] not in ("test_failed", "not_tested")]
         item["ready"] = all(p["level"] == "note" for p in item["problems"])
         res["testing"] = None
@@ -139,12 +151,13 @@ def witness_view(mode, main, now):
 
 
 def reserve_status(res, now):
-    items = [{**i, "state": ("active" if i["kind"] == "service" else "running") if i["running"] else "inactive" if i["kind"] == "service" else "created"} for i in res["items"]]
+    items = [{**i, "state": "unknown" if i["running"] is None else ("active" if i["kind"] == "service" else "running") if i["running"] else "inactive" if i["kind"] == "service" else "created"} for i in res["items"]]
     witness = witness_view(res["witness"], res["main"], now) if res.get("witness") else None
     ready = all(i["ready"] for i in items) and (not witness or witness["state"] == "ok")
     return {"configured": bool(items), "ready": ready if items else None, "witness": witness,
-            "danger": res["main"] == "up" and any(i["running"] for i in items),
-            "main": {"state": res["main"], "name": "" if res["main"] == "unset" else "Hovedserver",
+            "hold": res["hold"], "active": res["active"],
+            "danger": res["main"] == "up" and not res["hold"] and any(i["running"] for i in items),
+            "main": {"state": res["main"], "alive": {"up": True, "down": False}.get(res["main"]), "dead_since": res["dead_since"], "name": "" if res["main"] == "unset" else "Hovedserver",
                      "since": res["main_since"] if res["main"] in ("up", "down") else None,
                      "checked": None if res["main"] == "unset" else int(now - (1900 if res["main"] == "unknown" else 20))},
             "items": items, "run": {k: v for k, v in res["run"].items() if k != "t0"} if res["run"] else None,
@@ -170,6 +183,10 @@ def reserve_action(args, state):
         if busy and res["run"]["what"] == "giveback":
             return no("Reserven er allerede i gang med noget. Vent til det er færdigt.")
         reserve_begin(res, "giveback", now)
+    elif args in (["hold"], ["unhold"]):
+        if args == ["hold"] and not any(i["running"] for i in res["items"]):
+            return no("Der kører intet fra reserven, så der er ikke noget at beholde.")
+        res["hold"] = {"at": int(now), "by": "web"} if args == ["hold"] else None
     elif args[:1] == ["test"] and len(args) == 2:
         item = next((i for i in res["items"] if i["id"] == args[1]), None)
         if not item or not item["can_test"]:
@@ -216,7 +233,7 @@ def demo_state(scene=None):
     state = {
         "reserve": reserve,
         "list": {
-            "ok": True, "version": 9, "allow_custom": True, "main_down": False,
+            "ok": True, "version": 10, "allow_custom": True, "main_down": False,
             "docker": {"installed": True, "ok": True, "items": items},
             "apps": apps,
             "services": [

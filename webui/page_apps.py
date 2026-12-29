@@ -433,7 +433,8 @@ function render(){
 function notifyJobs(){
   var now={};
   jobs().forEach(function(j){
-    if(S.was[j.id]&&j.state==='ok')KW.toast(t('{0}: færdig.',KW.jobTitle(j,appName(j.app))));
+    if(S.was[j.id]&&j.state==='ok'&&j.warning)KW.toast(KW.jobTitle(j,appName(j.app))+': '+KW.say(j.warning),'bad');
+    else if(S.was[j.id]&&j.state==='ok')KW.toast(t('{0}: færdig.',KW.jobTitle(j,appName(j.app))));
     if(S.was[j.id]&&j.state==='failed')KW.toast(t('{0}: mislykkedes. Læs hvorfor på listen.',KW.jobTitle(j,appName(j.app))),'bad');
     if(busyState(j))now[j.id]=1;
   });
@@ -484,8 +485,11 @@ function openContainer(c){
 }
 function openBackups(a){
   var name=a.name||a.id,box=el('div',null,el('p',{class:'muted'},t('Henter…')));
-  var d=KW.dialog({title:t('Backup af {0}',name),sub:t('En backup er en kopi af appens data. De 3 nyeste gemmes på maskinen. Appen stopper kort, mens kopien tages.'),body:[box],
-    foot:[button(t('Tag backup nu'),'archive',function(){d.close();run('a:'+a.id,{do:'app',verb:'backup',name:a.id})},'primary')]});
+  var outside=list(a.folders).filter(function(f){return f.host}),none=outside.length>0&&outside.length===list(a.folders).length;
+  var hosts=outside.map(function(f){return f.host}).join(', ');
+  var note=outside.length?el('div',{class:'banner warn'},KW.shape('warn'),el('div',null,none?t('Alle appens data ligger i mapper på maskinen, som ikke kommer med i en backup: {0}',hosts):t('Disse mapper på maskinen kommer ikke med i backuppen: {0}',hosts))):null;
+  var d=KW.dialog({title:t('Backup af {0}',name),sub:t('En backup er en kopi af appens data. De 3 nyeste gemmes på maskinen. Appen stopper kort, mens kopien tages.'),body:[note,box],
+    foot:none?null:[button(t('Tag backup nu'),'archive',function(){d.close();run('a:'+a.id,{do:'app',verb:'backup',name:a.id})},'primary')]});
   KW.get('/api/server/backups?id='+encodeURIComponent(a.id)).then(function(r){
     if(!r.ok)throw new Error(t(r.error||'Det lykkedes ikke.'));
     var found=list(r.backups);
@@ -841,6 +845,9 @@ EN = {
     "Backup af {0}": "Backup of {0}",
     "En backup er en kopi af appens data. De 3 nyeste gemmes på maskinen. Appen stopper kort, mens kopien tages.":
         "A backup is a copy of the app's data. The 3 newest are kept on the machine. The app stops briefly while the copy is made.",
+    "Alle appens data ligger i mapper på maskinen, som ikke kommer med i en backup: {0}": "All the app's data is in folders on the machine that are not part of a backup: {0}",
+    "Disse mapper på maskinen kommer ikke med i backuppen: {0}": "These folders on the machine are not part of the backup: {0}",
+    "Ikke alt blev gendannet. Det mangler: {0} filer eller genveje. Se jobbets log.": "Not everything was restored. Missing: {0} files or links. See the job's log.",
     "Tag backup nu": "Back up now", "Der er ingen backup endnu.": "There is no backup yet.", "Gendan": "Restore", "Gendan {0}?": "Restore {0}?",
     "Appen stoppes et øjeblik, og dens data skiftes ud med backuppen fra {0}. Det, der er sket siden, går tabt.":
         "The app is stopped for a moment and its data is replaced with the backup from {0}. Anything since then is lost.",

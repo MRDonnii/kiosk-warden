@@ -13,7 +13,6 @@ var list=function(v){return Array.isArray(v)?v:[]};
 
 /* ---------- what the data says ---------- */
 function facts(d){
-  var seen={};try{seen=JSON.parse(localStorage.getItem('kw-srv-seen')||'{}')||{}}catch(e){}
   var sv=d.server,ov=d.overview||{},k=d.kiosk,ok=!!(sv&&sv.ok);
   var res=ok&&sv.reserve&&sv.reserve.configured?sv.reserve:null,main=res&&res.main&&res.main.state!=='unset'?res.main:null;
   var f={sv:sv,ov:ov,k:k,ok:ok,res:res,main:main};
@@ -21,6 +20,8 @@ function facts(d){
   f.profile=(ov.profile&&ov.profile.name)||(k&&k.profile)||'';
   f.screenFault=f.screen!=='off'&&(ov.health==='OFF'||ov.chrome===false);
   f.running=res?list(res.items).filter(function(i){return i.running}):[];
+  f.unread=res?list(res.items).filter(function(i){return i.state==='unknown'}):[];
+  f.dropped=!!(res&&res.active&&res.active.restarted)&&list(res.items).every(function(i){return i.running===false})&&!(main&&main.state==='up');
   f.run=res&&res.run;
   f.dockerSetUp=ok&&!(sv.docker&&sv.docker.installed===false);
   f.apps=f.dockerSetUp?list(sv.apps):[];
@@ -29,7 +30,7 @@ function facts(d){
     var name=function(id){var a=f.apps.filter(function(x){return x.id===id})[0];return a?a.name||a.id:id};
     f.apps.forEach(function(a){
       var code=/\((\d+)\)/.exec(String(a.status||''));
-      if(a.state==='dead'||a.state==='restarting'||(a.state==='exited'&&code&&['0','137','143'].indexOf(code[1])<0)||(a.mode==='always'&&a.state&&a.state!=='running'))f.failed.push(a.name||a.id);
+      if(a.state==='dead'||a.state==='restarting'||(a.state==='exited'&&code&&['0','137','143'].indexOf(code[1])<0)||(a.mode==='always'&&a.state&&a.state!=='running'&&a.state!=='unknown'))f.failed.push(a.name||a.id);
     });
     list(sv.services).concat(list(sv.user_services)).forEach(function(s){if(s.active==='failed'){f.failed.push(s.name||s.unit);f.failedServices++}});
     list(sv.jobs).forEach(function(j){if(j.state==='failed'&&!seen[j.id]&&f.failed.indexOf(name(j.app))<0)f.failed.push(name(j.app))});
@@ -39,18 +40,29 @@ function facts(d){
 
 function link(href,text,cls){return el('a',{class:'btn big '+(cls||''),href:href},text)}
 
+function why(items){return items.map(function(i){return list(i.problems).filter(function(p){return p.level!=='note'}).map(function(p){return KW.say(p.text)}).join(' ')}).filter(Boolean).join(' ')}
 function sentence(f){
   var res=f.res,main=f.main,ov=f.ov,sv=f.sv;
-  if(res&&res.danger)return ['bad',t('Stop reserven nu'),t('Hovedserveren svarer, mens reserven kører. De to må ikke arbejde oven i hinanden.'),[link('/reserve',t('Gå til Reserve'),'primary danger')]];
+  var coming=KW.returning(res);
+  if(res&&res.danger&&!coming)return ['bad',t('Stop reserven nu'),t('Hovedserveren svarer, mens reserven kører. De to må ikke arbejde oven i hinanden.'),[link('/reserve',t('Gå til Reserve'),'primary danger')]];
   if(f.run&&f.run.state==='running'){
     var now=list(f.run.steps).filter(function(s){return s.state==='running'})[0];
     return ['act',t(VERB[f.run.what]||'Reserven arbejder'),now?t('Lige nu: {0}',t(now.name)):'',[link('/reserve',t('Følg med'),'primary')]];
   }
+  if(coming)return ['warn',t('Hovedserveren er ved at komme tilbage'),t('Den henter selv tingene om lidt, så lad reserven køre.'),[link('/reserve',t('Se reserven'),'primary')]];
+  if(!f.running.length&&f.unread.length)return ['unk',t('Vi ved ikke, om reserven kører'),t('Det kan ikke læses lige nu for: {0}.',f.unread.map(function(i){return i.name}).join(', ')),[link('/reserve',t('Se reserven'),'primary')]];
+  if(f.dropped&&!(f.run&&f.run.what==='giveback'))return ['bad',t('Reserven stoppede, da maskinen genstartede'),t('Den starter ikke igen af sig selv. Du skal selv overtage igen.'),[link('/reserve',t('Gå til Reserve'),'primary')]];
+  if(res&&res.hold&&!f.running.length)return ['bad',t('Reserven er holdt, men intet kører her'),t('Hovedserveren må starte sine egne igen.'),[link('/reserve',t('Gå til Reserve'),'primary')]];
   if(f.run&&(f.run.state==='failed'||f.run.state==='interrupted'))return ['warn',t('Reservens seneste handling gik ikke igennem'),t(f.run.error||'Se, hvor den stoppede.'),[link('/reserve',t('Se reserven'),'primary')]];
   if(f.screenFault)return ['bad',t('Skærmen har en fejl'),ov.chrome===false?t('Browseren kører ikke.'):t('Siden på skærmen svarer ikke, som den skal.'),[link('/control',t('Find fejlen'),'primary')]];
+  if(res&&res.hold)return ['warn',t('Reserven er holdt'),t('Den bliver ved med at køre her, også når hovedserveren kommer igen.'),[link('/reserve',t('Se reserven'),'primary')]];
+  if(f.running.some(function(i){return i.ready===false}))return ['warn',t('Reserven kører, men ikke alt virker'),why(f.running),[link('/reserve',t('Se reserven'),'primary')]];
   if(main&&main.state==='down'&&f.running.length)return ['act',t('Reserven har taget over'),t('Hovedserveren er væk, og denne maskine kører i stedet. Giv tilbage, før hovedserveren starter igen.'),[link('/reserve',t('Se reserven'),'primary')]];
   if(main&&main.state==='down')return ['bad',t('Hovedserveren svarer ikke'),main.since?t('Den holdt op med at svare {0}. Reserven tager først over, når du trykker.',KW.ago(main.since)):t('Reserven tager først over, når du trykker.'),[link('/reserve',t('Se reserven'),'primary')]];
+  if(main&&main.dead_since)return ['bad',t('Hovedserveren svarer, men dens tjenester er døde'),t('Ingen af dem har svaret siden {0}. Sluk {1} på knappen, så låses Overtag op.',KW.clock(main.dead_since),main.name||t('hovedserveren')),[link('/reserve',t('Se reserven'),'primary')]];
+  if(main&&main.state==='unknown'&&main.alive===false)return ['unk',t('Hovedserveren svarer ikke lige nu'),t('Det kan være netværket eller en genstart. Reserven tager først over, når du trykker.'),[link('/reserve',t('Se reserven'))]];
   if(main&&main.state==='unknown')return ['unk',t('Vi ved ikke, om hovedserveren kører'),t('Vagtposten, der holder øje med den, har ikke meldt noget for nylig. Skærmen her kører som normalt.'),[link('/reserve',t('Se reserven'))]];
+  if(f.ok&&!f.sv.docker.ok&&f.dockerSetUp)return ['bad',t('Docker kører ikke'),t('Apps kan ikke startes eller stoppes lige nu.'),[link('/machine',t('Se maskinen'),'primary')]];
   var w=res&&res.witness;
   if(w&&w.state!=='ok'&&list(res.items).every(function(i){return i.ready}))return ['warn',t('Reserven kræver opmærksomhed'),KW.say(w.text),[link('/reserve',t('Se reserven'),'primary')]];
   if(res&&res.ready===false)return ['warn',t('Reserven er ikke klar'),t('Alt kører lige nu, men reserven kan ikke tage helt over, hvis hovedserveren går ned.'),[link('/reserve',t('Se hvad der mangler'),'primary')]];
@@ -67,14 +79,27 @@ function sentence(f){
   return ['ok',title,text+'.',[]];
 }
 
-/* The lighthouse: warm = fine, amber = needs attention, red = the main server is gone or two run at once,
-   dim = we do not know. "Fine" is only said on a fresh answer. */
+/* The lighthouse and the status line follow one set of rules.
+   red: the main server is down, two run at once, the reserve stopped with a restart, or it is held and nothing runs
+   amber: it is coming back, its services are dead, or anything else that needs a look
+   dim: we do not know. "Fine" is only said on a fresh answer. */
+var known=null; /* what was last known of the reserve: a machine that stops answering must not make the danger disappear */
 function lamp(d){
-  var f=facts(d),s=d.overview?sentence(f):['unk',t('Vi ved ikke, om alt kører'),d.error||t('Kiosk Warden svarer ikke lige nu.'),[]];
+  var sv=d.server,f=facts(d);
+  if(sv&&(sv.ok||sv.setup))known=f.res;
+  var old=sv&&!sv.ok&&!sv.setup?known:null,res=f.res||old;
+  var danger=!!(res&&res.danger)&&!KW.returning(res);
+  var down=!!(res&&res.main&&res.main.state==='down');
+  var s=d.overview?sentence(f):['unk',t('Vi ved ikke, om alt kører'),d.error||t('Kiosk Warden svarer ikke lige nu.'),[]];
   if(d.overview&&d.error&&s[0]==='ok')s=['unk',t('Vi ved ikke, om alt kører'),d.error,[]];
-  var gone=f.res&&(f.res.danger||f.main&&f.main.state==='down');
-  var colour=gone?'red':s[0]==='ok'?'warm':s[0]==='unk'?'dim':'amber';
-  return {lamp:colour,facts:f,sentence:s};
+  if(danger&&(old||!d.overview))s=['bad',t('Stop reserven nu'),t('Hovedserveren svarer, mens reserven kører. De to må ikke arbejde oven i hinanden.'),[link('/reserve',t('Gå til Reserve'),'primary danger')]];
+  else if(old&&down)s=['bad',t('Hovedserveren svarer ikke'),t('Det er det seneste, vi så. Maskinen svarer ikke lige nu.'),[link('/reserve',t('Se reserven'),'primary')]];
+  var busy=!!(f.run&&f.run.state==='running');
+  var dropped=f.dropped&&!busy&&!(f.run&&f.run.what==='giveback');
+  var empty=!!(f.res&&f.res.hold)&&!busy&&!f.running.length&&!f.unread.length;
+  var colour=danger||down||dropped||empty?'red':s[0]==='ok'?'warm':s[0]==='unk'?'dim':'amber';
+  var kind=colour==='red'?'bad':colour==='warm'?'ok':colour==='dim'?'unk':s[0]==='act'?'act':'warn';
+  return {lamp:colour,kind:kind,facts:f,sentence:s,reserve:res,danger:danger};
 }
 KW.status={VERB:VERB,list:list,facts:facts,sentence:sentence,lamp:lamp};
 })();
@@ -82,6 +107,22 @@ KW.status={VERB:VERB,list:list,facts:facts,sentence:sentence,lamp:lamp};
 
 EN = {
     'Reserven arbejder': 'The standby is working',
+    "Vi ved ikke, om reserven kører": "We do not know whether the standby is running", "Det kan ikke læses lige nu for: {0}.": "It cannot be read right now for: {0}.",
+    "Reserven stoppede, da maskinen genstartede": "The standby stopped when this machine restarted",
+    "Den starter ikke igen af sig selv. Du skal selv overtage igen.": "It does not start again by itself. You have to take over again.",
+    "Reserven er holdt, men intet kører her": "The standby is held, but nothing is running here",
+    "Hovedserveren må starte sine egne igen.": "The main server may start its own again.",
+    "Hovedserveren er ved at komme tilbage": "The main server is coming back", 
+    "Den henter selv tingene om lidt, så lad reserven køre.": "It takes things back by itself in a moment, so let the standby run.",
+    "Reserven er holdt": "The standby is held", "Den bliver ved med at køre her, også når hovedserveren kommer igen.": "It keeps running here, also when the main server comes back.",
+    "Reserven kører, men ikke alt virker": "The standby is running, but not everything works",
+    "Hovedserveren svarer, men dens tjenester er døde": "The main server answers, but its services are dead", "hovedserveren": "the main server",
+    "Ingen af dem har svaret siden {0}. Sluk {1} på knappen, så låses Overtag op.": "None of them has answered since {0}. Switch off {1} with its button to unlock Take over.",
+    "Hovedserveren svarer ikke lige nu": "The main server is not answering right now",
+    "Det kan være netværket eller en genstart. Reserven tager først over, når du trykker.": "It may be the network or a restart. The standby only takes over when you press.",
+    "Apps kan ikke startes eller stoppes lige nu.": "Apps cannot be started or stopped right now.",
+        "Hovedserveren svarer, mens reserven kører. De to må ikke arbejde oven i hinanden.": "The main server is answering while the standby runs. The two must not work on top of each other.",
+    "Det er det seneste, vi så. Maskinen svarer ikke lige nu.": "This is the latest we saw. The machine is not answering right now.",
     'Stop reserven nu': 'Stop the standby now',
     'Hovedserveren svarer, mens reserven kører. De to må ikke arbejde oven i hinanden.': 'The main server is answering while the standby runs. The two must not work on top of each other.',
     'Tryk på kontakten herunder for at tænde den': 'Use the switch below to turn it on',

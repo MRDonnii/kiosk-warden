@@ -18,7 +18,7 @@ SUDO = ["sudo", "-n"]
 CONFIG = "/etc/kiosk-warden/machine.json"
 SYSTEMCTL_USER = ["systemctl", "--user"]
 JOURNALCTL_USER = ["journalctl", "--user"]
-HELPER_VERSION = 9
+HELPER_VERSION = 10
 VERSION_FILE = os.path.expanduser("~/kiosk/version")
 UPDATE_WAIT = 15  # seconds between tries; the version file is the last thing an update writes
 RETRY_AFTER = 600
@@ -267,7 +267,7 @@ def api_action(raw):
         return _user_action(verb, name), 200
     if do == "standby" and verb in ("overtag", "tilbage"):
         return helper(["standby", verb], timeout=30), 200
-    if do == "reserve" and verb in ("takeover", "giveback"):
+    if do == "reserve" and verb in ("takeover", "giveback", "hold", "unhold"):
         return helper(["reserve", verb], timeout=60), 200
     if do == "reserve" and verb == "test" and (UNIT.fullmatch(name) or APP_ID.fullmatch(name)):
         return helper(["reserve", "test", name], timeout=60), 200

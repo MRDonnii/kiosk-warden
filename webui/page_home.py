@@ -169,7 +169,7 @@ function status(state){
   var href=s[3].length?s[3][0].getAttribute('href'):'/overview';
   a.setAttribute('href',href);
   a.classList.toggle('alarm',state.lamp==='red');
-  KW.region(a,[s[0],s[1],state.lamp],function(){return [KW.shape(s[0]),el('span',null,s[1]),KW.icon('chevron-right')]});
+  KW.region(a,[state.kind,s[1],state.lamp],function(){return [KW.shape(state.kind),el('span',null,s[1]),KW.icon('chevron-right')]});
   a.title=s[2]||'';
 }
 
@@ -190,12 +190,12 @@ function address(web,https,path){
 function appList(sv){
   if(apps)return apps.map(function(a){
     return {name:String(a.name||a.id),icon:a.icon,web:address(a.web),running:a.state==='running'||a.state==='active',
-      stopped:!!a.state&&['running','active','restarting','updating'].indexOf(a.state)<0,update:!!a.update};
+      unknown:a.state==='unknown',stopped:!!a.state&&['running','active','restarting','updating','unknown'].indexOf(a.state)<0,update:!!a.update};
   });
   if(!sv||!sv.ok)return [];
   var docker=!(sv.docker&&sv.docker.installed===false);
   var out=(docker?list(sv.apps):[]).map(function(a){
-    return {name:String(a.name||a.id),web:a.state==='running'?address(a.web_port,a.web_https,a.web_path):null,running:a.state==='running',stopped:a.state!=='running'};
+    return {name:String(a.name||a.id),web:a.state==='running'?address(a.web_port,a.web_https,a.web_path):null,running:a.state==='running',unknown:a.state==='unknown',stopped:a.state!=='running'&&a.state!=='unknown'};
   });
   list(sv.services).concat(list(sv.user_services)).forEach(function(s){
     if(s.web_port&&s.active==='active')out.push({name:String(s.name||s.unit),web:address(s.web_port,s.web_https,s.web_path),running:true});
@@ -208,7 +208,7 @@ function tile(a){
     pic=el('img',{class:'pic',src:a.icon,alt:'',width:66,height:66});
     pic.addEventListener('error',function(){pic.replaceWith(letter(a.name))});
   }
-  var note=a.stopped?t('Stoppet'):'';
+  var note=a.stopped?t('Stoppet'):a.unknown?t('Ukendt tilstand'):'';
   var mark=a.update?el('span',{class:'hm-mark',role:'img','aria-label':t('Ny opdatering'),title:t('Ny opdatering')},KW.shape('act')):null;
   var props={class:'hm-app'+(a.stopped?' off':''),href:a.web||'/apps',title:note?a.name+', '+note:a.name};
   if(a.web){props.target='_blank';props.rel='noopener'}
@@ -242,19 +242,30 @@ function screen(f){
   $('hmScreenSub').textContent=f.profile?t('Viser {0}',f.profile):fault?t('Find fejlen'):'';
   shot(state);
 }
-function reserve(f){
-  var res=f.res,sv=f.sv,title,sub='',colour='dim';
+function reserve(state){
+  var f=state.facts,res=state.reserve,sv=f.sv,title,sub='',colour='dim';
   if(res){
-    var items=list(res.items),oldest=null,missing=0;
+    var items=list(res.items),oldest=null,missing=0,main=res.main&&res.main.state!=='unset'?res.main:null;
     items.forEach(function(i){var at=i.copy&&i.copy.ok_at;if(i.kind!==undefined&&i.copy){if(!at)missing++;else if(oldest==null||at<oldest)oldest=at}});
     sub=missing?t('Kopi mangler'):oldest!=null?t('Ældste kopi {0}',KW.ago(oldest)):'';
-    if(res.danger){title=t('Stop reserven nu');colour='red'}
-    else if(f.run&&f.run.state==='running'){title=t(KW.status.VERB[f.run.what]||'Reserven arbejder');colour='amber'}
-    else if(f.running.length){title=t('Reserven kører');colour='amber'}
-    else if(f.main&&f.main.state==='down'){title=t('Hovedserveren svarer ikke');colour='red'}
+    var run=res.run,busy=!!(run&&run.state==='running'),running=items.filter(function(i){return i.running}).length;
+    var unread=!running&&items.some(function(i){return i.state==='unknown'});
+    var dropped=!!(res.active&&res.active.restarted)&&items.length>0&&items.every(function(i){return i.running===false})&&!(main&&main.state==='up')&&!(run&&run.what==='giveback');
+    var down=!!(main&&main.state==='down');
+    if(state.danger){title=t('Stop reserven nu');colour='red'}
+    else if(busy){title=t(KW.status.VERB[run.what]||'Reserven arbejder');colour='amber'}
+    else if(KW.returning(res)){title=t('Hovedserveren er på vej tilbage');colour='amber'}
+    else if(unread){title=t('Reserven: ukendt')}
+    else if(dropped){title=t('Stoppet af en genstart');colour='red'}
+    else if(res.hold){title=running?t('Holdt i gang her'):t('Holdt, men intet kører');colour=running?'amber':'red'}
+    else if(running){title=t('Reserven kører');colour='amber'}
+    else if(down){title=t('Hovedserveren svarer ikke')}
+    else if(main&&main.dead_since){title=t('Hovedserverens tjenester er døde');colour='amber'}
     else if(res.ready===false){title=t('Reserven er ikke klar');colour='amber'}
-    else if(res.ready===true&&f.main&&f.main.state==='up'){title=t('Reserven er klar');colour='warm'}
+    else if(res.ready===true&&main&&main.state==='up'){title=t('Reserven er klar');colour='warm'}
     else title=t('Reserven: ukendt');
+    if(down)colour='red';
+    if(!f.res){sub=t('Svarer ikke lige nu');if(colour!=='red')colour='dim'}
   }else if(sv&&(f.ok||sv.setup)){title=t('Reserven er ikke sat op');sub=t('Valgfrit')}
   else{title=t('Reserven: ukendt');sub=sv&&sv.updating?t('Serverdelen opdaterer sig selv'):t('Svarer ikke lige nu')}
   $('hmReserve').textContent=title;
@@ -303,7 +314,7 @@ KW.store.on(function(d){
   var state=KW.status.lamp(d),f=state.facts;
   status(state);
   tiles(d.server);
-  screen(f);reserve(f);disk(f);
+  screen(f);reserve(state);disk(f);
   var update=f.ov.update,u=$('hmUpdate');
   u.hidden=!update;
   if(update)KW.region(u,update,function(){return [KW.shape('act'),el('span',null,t('Kiosk Warden {0} er klar',update)),KW.icon('chevron-right')]});
@@ -318,5 +329,8 @@ EN = {
     "Kopi mangler": "A copy is missing", "Ældste kopi {0}": "Oldest copy {0}", "Reserven kører": "The standby is running",
     "Reserven er klar": "The standby is ready", "Reserven: ukendt": "Standby: unknown", "Reserven er ikke sat op": "The standby is not set up",
     "Valgfrit": "Optional", "{0} ledig, {1} holdes til reserven": "{0} free, {1} kept for the standby", "{0} ledig af {1}": "{0} free of {1}",
-    "Kiosk Warden {0} er klar": "Kiosk Warden {0} is ready",
+    "Kiosk Warden {0} er klar": "Kiosk Warden {0} is ready", "Ukendt tilstand": "Unknown state",
+    "Hovedserveren er på vej tilbage": "The main server is coming back", "Stoppet af en genstart": "Stopped by a restart",
+    "Holdt i gang her": "Kept running here", "Holdt, men intet kører": "Held, but nothing is running",
+    "Hovedserverens tjenester er døde": "The main server's services are dead",
 }

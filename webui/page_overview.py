@@ -183,14 +183,19 @@ function reserveBranch(f){
       !sb.ok?t('Reserven svarer ikke'):active?t('Reserven har overtaget'):sb.ready===false?t('Ikke klar'):t('Klar'));
   }
   if(!res)return branch('/reserve','shield-check',!f.sv||(!f.ok&&!f.sv.setup)?'unk':'off',name,!f.sv||(!f.ok&&!f.sv.setup)?t('Ukendt'):t('Ikke sat op'));
-  if(res.danger)return branch('/reserve','shield-check','bad',name,t('Kører samtidig med hovedserveren'));
+  var coming=KW.returning(res);
+  if(res.danger&&!coming)return branch('/reserve','shield-check','bad',name,t('Kører samtidig med hovedserveren'));
   if(f.run&&f.run.state==='running')return branch('/reserve','shield-check','act',name,t(VERB[f.run.what]||'Reserven arbejder'));
-  if(f.running.length)return branch('/reserve','shield-check','act',name,f.running.length===1?t('Kører 1 ting lige nu'):t('Kører {0} ting lige nu',f.running.length));
+  if(coming)return branch('/reserve','shield-check','warn',name,t('Hovedserveren er på vej tilbage'));
+  if(res.hold)return branch('/reserve','shield-check',f.running.length?'warn':'bad',name,f.running.length?t('Holdt i gang her'):t('Holdt, men intet kører'));
+  if(!f.running.length&&f.unread.length)return branch('/reserve','shield-check','unk',name,t('Ukendt, om den kører'));
+  if(f.dropped)return branch('/reserve','shield-check','bad',name,t('Stoppet af en genstart'));
+  if(f.running.length)return branch('/reserve','shield-check',f.running.some(function(i){return i.ready===false})?'warn':'act',name,f.running.length===1?t('Kører 1 ting lige nu'):t('Kører {0} ting lige nu',f.running.length));
   var w=res.witness;
   if(w&&w.state!=='ok'&&list(res.items).every(function(i){return i.ready}))return branch('/reserve','shield-check','warn',name,KW.say(w.text));
   if(res.ready===false){
-    var why='';list(res.items).some(function(i){return list(i.problems).some(function(p){if(p.level==='block'||i.ready===false){why=i.name+': '+t(p.text);return true}return false})});
-    return branch('/reserve','shield-check','warn',name,why?t('Ikke klar. {0}',why):t('Ikke klar'));
+    var lack='';list(res.items).some(function(i){return list(i.problems).some(function(p){if(p.level==='block'||i.ready===false){lack=i.name+': '+KW.say(p.text);return true}return false})});
+    return branch('/reserve','shield-check','warn',name,lack?t('Ikke klar. {0}',lack):t('Ikke klar'));
   }
   if(!f.main)return branch('/reserve','shield-check','unk',name,t('Hovedserveren overvåges ikke'));
   if(f.main.state==='unknown')return branch('/reserve','shield-check','unk',name,t('Venter, til vi ved, om hovedserveren kører'));
@@ -373,7 +378,7 @@ KW.store.on(function(d){
   if(!d.at)return;
   var state=KW.status.lamp(d),f=state.facts,s=state.sentence,ov=f.ov;
   KW.verdict($('ovVerdict'),{kind:s[0],title:s[1],text:s[2],actions:s[3],key:[s[0],s[1],s[2],s[3].map(function(a){return a.textContent})]});
-  $('ovVerdict').classList.toggle('danger',!!(f.res&&f.res.danger));
+  $('ovVerdict').classList.toggle('danger',state.danger);
   if(!d.overview)return;
   KW.region($('ovUpdate'),ov.update||'',function(){
     return ov.update?el('div',{class:'banner info'},el('div',null,el('b',null,t('Kiosk Warden {0} er klar',ov.update))),el('a',{class:'btn',href:'/updates'},t('Se opdateringen'))):null;
@@ -389,30 +394,11 @@ EN = {
     "Skærmen kan ikke styres herfra på denne maskine.": "The screen cannot be controlled from here on this machine.",
     "Genindlæs siden": "Reload page", "Reserven overtager": "The standby is taking over", "Reserven giver tilbage": "The standby is handing back",
     "Reserven afprøves": "The standby is being tested", "Reserven arbejder": "The standby is working",
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
+    "Hovedserveren er på vej tilbage": "The main server is coming back",
+    "Holdt i gang her": "Kept running here", "Holdt, men intet kører": "Held, but nothing is running",
+    "Ukendt, om den kører": "Unknown whether it runs", "Stoppet af en genstart": "Stopped by a restart",
     "Vi ved ikke, om alt kører": "We do not know whether everything runs",
-    
-    
     "Skærmen er slukket": "The screen is off", 
-    
-    
-    
     "Tændt": "On", "Tændt i {0} dage": "Up for {0} days", "Tændt i {0} timer": "Up for {0} hours", "Tændt i {0} min.": "Up for {0} min",
     "Skærm": "Screen", "Browseren kører ikke": "The browser is not running", "Siden har en fejl": "The page has a fault", "Slukket": "Off",
     "Tændt og viser {0}": "On, showing {0}", "Ukendt tilstand": "Unknown state", "Apps": "Apps", "Henter…": "Loading…", "Ikke sat op": "Not set up",

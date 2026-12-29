@@ -310,7 +310,7 @@ def run():
             "    time.sleep(2)\n"
             "print(json.dumps(r))")
     seen = reply(sh("runuser", "-u", "kiosk", "--", "python3", "-B", "-c", page))
-    check("opdatering: siden får hjælperen til at hente v9 selv", seen.get("ok") and seen.get("version") == 9, seen)
+    check("opdatering: siden får hjælperen til at hente v10 selv", seen.get("ok") and seen.get("version") == 10, seen)
     after = snapshot()
     for key, name in (("apps", "apps"), ("conf", "machine.json"), ("containers", "containere"), ("data", "data")):
         check(f"opdatering: {name} er uændret", before[key] == after[key], (before[key], after[key]))

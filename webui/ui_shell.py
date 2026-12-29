@@ -217,13 +217,13 @@ function lamp(colour){if(scene)scene.className='kw-scene lamp-'+colour}
 try{var kept=JSON.parse(sessionStorage.getItem('kw-lamp')||'null');if(kept&&Date.now()-kept.at<15000&&/^(warm|amber|red|dim)$/.test(kept.lamp))lamp(kept.lamp)}catch(e){}
 
 store.on(function(d){
-  var sv=d.server||{},ov=d.overview||{},res=sv.reserve||{},run=res.run||{};
-  var state=KW.status.lamp(d),s=state.sentence;
+  var ov=d.overview||{};
+  var state=KW.status.lamp(d),s=state.sentence,res=state.reserve||{},run=res.run||{},coming=KW.returning(res),bad=state.danger;
   lamp(state.lamp);
   try{sessionStorage.setItem('kw-lamp',JSON.stringify({lamp:state.lamp,at:Date.now()}))}catch(e){}
   if(pill){
-    var fine=state.lamp==='warm',kind=state.lamp==='red'?'bad':state.lamp==='dim'?'unk':s[0]==='act'?'act':'warn';
-    var text=res.danger?t('Fare'):d.error?t('Ingen forbindelse'):s[1];
+    var fine=state.lamp==='warm',kind=state.kind;
+    var text=bad?t('Fare'):d.error?t('Ingen forbindelse'):s[1];
     pill.hidden=fine;
     pill.setAttribute('href',s[3].length?s[3][0].getAttribute('href'):'/overview');
     if(!fine&&pill.dataset.kind!==kind+text){
@@ -231,8 +231,8 @@ store.on(function(d){
       pill.replaceChildren(KW.shape(kind),KW.el('span',null,text));
     }
   }
-  if(danger)danger.hidden=!res.danger;
-  flag('reserve',res.danger?'bad':res.configured&&(res.ready===false||run.state==='failed'||run.state==='interrupted')?'warn':'',t('Reserven kræver opmærksomhed'));
+  if(danger)danger.hidden=!bad;
+  flag('reserve',bad?'bad':res.configured&&(coming||res.ready===false||res.hold||(res.main&&res.main.dead_since)||(res.active&&res.active.restarted)||run.state==='failed'||run.state==='interrupted')?'warn':'',t('Reserven kræver opmærksomhed'));
   if(d.overview)flag('settings',ov.update?'new':'',t('Ny opdatering'));
 });
 

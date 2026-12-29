@@ -451,6 +451,14 @@ KW.ago=function(v){
   return t('for {0} dage siden',Math.round(s/86400));
 };
 
+/* The main server answers again and takes over by itself when it is ready; until then the reserve is the only one that works.
+   After 15 minutes, or when a handback went wrong, it is a danger after all. */
+KW.returning=function(res){
+  var main=res&&res.main||{},run=res&&res.run||{};
+  return !!(res&&res.danger&&main.since)&&Math.max(Date.now()/1000,main.checked||0)-main.since<900
+    &&!(run.what==='giveback'&&(run.state==='failed'||run.state==='interrupted'));
+};
+
 /* state shapes */
 KW.shape=function(kind){return el('span',{class:'st '+kind,'aria-hidden':'true'})};
 KW.state=function(kind,text){return el('span',{class:'state'},KW.shape(kind),text)};
