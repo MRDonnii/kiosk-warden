@@ -9,6 +9,15 @@ kiosk-warden is licensed under the PolyForm Noncommercial License 1.0.0 (see [LI
 - **Mantine (CSS variable values)** – MIT – Copyright (c) 2021 Vitaly Rtishchev – <https://github.com/mantinedev/mantine>
   - Used in: design variables in the CSS of webui/ui_legacy.py
 
+## Downloaded on request
+
+The app store is not part of kiosk-warden. When you ask for it, the machine downloads one fixed release from its own publisher and reads it.
+
+- **CasaOS-AppStore** – Apache License 2.0 – IceWhaleTech and contributors – <https://github.com/IceWhaleTech/CasaOS-AppStore>
+  - Release and checksum: STORE_TAG and STORE_SHA256 in rootsrc/62_store.py
+  - Licence text: <https://www.apache.org/licenses/LICENSE-2.0>
+  - The apps' names and logos belong to their owners.
+
 ## Licence texts
 
 ### Tabler Icons
