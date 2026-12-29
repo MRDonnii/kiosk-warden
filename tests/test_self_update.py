@@ -1,4 +1,5 @@
 import fcntl
+import json
 import os
 import pathlib
 import subprocess
@@ -16,7 +17,7 @@ RELEASE_FILES = ["scripts/self-update.sh", "scripts/mqtt-control.sh", "scripts/m
 class SelfUpdate:
     """An installed 1.0.0 in a temp HOME and a local release repo tagged v9.9.9; systemd tools are stubs."""
 
-    def __init__(self, new_webui_starts=True):
+    def __init__(self, new_webui_starts=True, release=None, answers=("yes", "yes"), reserve=None):
         self.tmp = tempfile.TemporaryDirectory()
         self.home = pathlib.Path(self.tmp.name)
         self.kiosk = self.home / "kiosk"
@@ -31,7 +32,9 @@ class SelfUpdate:
         repo = self.home / "release"
         for name in RELEASE_FILES:
             (repo / name).parent.mkdir(parents=True, exist_ok=True)
-            (repo / name).write_text("new\n")
+            (repo / name).write_text("# new\n" if name.endswith(".py") else "new\n")
+        for name, text in (release or {}).items():
+            (repo / name).write_text(text)
         (repo / "VERSION").write_text("9.9.9\n")
         git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
@@ -43,8 +46,15 @@ class SelfUpdate:
         restarted = f'[ -f "{self.home}/restarted" ] && echo new-id || echo old-id' if new_webui_starts else "echo old-id"
         self.stub("systemctl", f'echo "systemctl $*" >> "{self.calls}"\ncase "$*" in *InvocationID*) {restarted} ;; esac\nexit 0')
         self.stub("systemd-run", f'echo "systemd-run $*" >> "{self.calls}"; touch "{self.home}/restarted"')
-        for name in ("sudo", "sleep"):
-            self.stub(name, "exit 0")
+        # The web page answers (yes) or not (no), before and after its restart.
+        before, after = answers
+        self.stub("curl", f'echo "curl $*" >> "{self.calls}"; if [ -f "{self.home}/restarted" ]; then a={after}; else a={before}; fi; [ $a = yes ]')
+        self.helper = self.home / "machine-helper"
+        if reserve is not None:
+            self.helper.write_text("")
+        (self.home / "reserve.json").write_text(json.dumps(reserve))
+        self.stub("sudo", f'case "$*" in *"reserve status") cat "{self.home}/reserve.json" ;; esac\nexit 0')
+        self.stub("sleep", "exit 0")
 
     def stub(self, name, body):
         p = self.bin / name
@@ -53,7 +63,7 @@ class SelfUpdate:
 
     def run(self, *args):
         env = dict(os.environ, HOME=str(self.home), PATH=f"{self.bin}:{os.environ['PATH']}", KIOSK_WARDEN_REPO=self.repo.as_uri(),
-                   KIOSK_WARDEN_FORCE_TAG="v9.9.9", KIOSK_UPDATE_VERIFY_TIMEOUT="1")
+                   KIOSK_WARDEN_FORCE_TAG="v9.9.9", KIOSK_UPDATE_VERIFY_TIMEOUT="1", MACHINE_HELPER=str(self.helper))
         return subprocess.run(["bash", str(SELF_UPDATE), *(args or ("install",))], env=env, capture_output=True, text=True, timeout=60)
 
     def close(self):
@@ -87,6 +97,63 @@ class SelfUpdateTests(unittest.TestCase):
         self.assertIn("UPDATED 9.9.9", r.stdout, r.stderr)
         r = self.make(new_webui_starts=False).run()
         self.assertIn("check=webui-restart", r.stderr)
+
+    def assert_still_old(self, u):
+        self.assertEqual((u.kiosk / "version").read_text(), "1.0.0\n")
+        self.assertEqual((u.kiosk / "webui" / "server.py").read_text(), "old\n")
+        self.assertEqual(json.loads((u.kiosk / "update_status.json").read_text())["result"], "failed")
+
+    def test_a_release_that_cannot_be_loaded_is_never_copied(self):
+        for release in ({"webui/server.py": "def broken(:\n"}, {"webui/server.py": "import not_there\n"},
+                        {"scripts/profile-manager.py": "def broken(:\n"}):
+            u = self.make(release=release)
+            r = u.run()
+            self.assertNotEqual(r.returncode, 0, release)
+            self.assertIn("Python check", r.stdout)
+            self.assert_still_old(u)
+            self.assertFalse(u.calls.exists() and "restart" in u.calls.read_text())
+
+    def test_the_real_web_page_passes_the_load_check(self):
+        release = {f"webui/{p.name}": p.read_text() for p in (ROOT / "webui").glob("*.py")}
+        u = SelfUpdate()
+        self.addCleanup(u.close)
+        for name, text in release.items():
+            (u.repo / name).write_text(text)
+        git = ["git", "-C", str(u.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-qm", "real"], check=True)
+        subprocess.run(git + ["tag", "-f", "v9.9.9"], check=True, capture_output=True)
+        r = u.run()
+        self.assertIn("UPDATED 9.9.9", r.stdout, r.stderr)
+
+    def test_a_web_page_that_stops_answering_is_rolled_back(self):
+        u = self.make(answers=("yes", "no"))
+        r = u.run()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("ERROR Den nye udgave svarede ikke. Den tidligere version er sat tilbage.", r.stdout, r.stderr)
+        self.assert_still_old(u)
+        calls = u.calls.read_text()
+        self.assertEqual(calls.count("systemd-run "), 2)  # restarted again with the old files
+        self.assertIn("reset-failed kiosk-webui.service", calls)
+        self.assertIn("http://127.0.0.1:8080/offline", calls)
+
+    def test_no_rollback_when_the_page_did_not_answer_before_either(self):
+        u = self.make(answers=("no", "no"))
+        r = u.run()
+        self.assertIn("UPDATED 9.9.9", r.stdout, r.stderr)
+        self.assertEqual((u.kiosk / "version").read_text(), "9.9.9\n")
+
+    def test_no_update_while_the_reserve_may_be_needed(self):
+        calm = {"ok": True, "main": {"state": "up"}, "items": [{"running": False}], "run": None}
+        for change in ({"main": {"state": "down"}}, {"items": [{"running": False}, {"running": True}]}, {"run": {"state": "running"}}):
+            u = self.make(reserve={**calm, **change})
+            r = u.run()
+            self.assertNotEqual(r.returncode, 0, change)
+            self.assertIn("ERROR Ikke opdateret", r.stdout)
+            self.assert_still_old(u)
+        for reserve in (calm, {"ok": False, "error": "Ukendt handling"}, {**calm, "main": {"state": "unknown"}}):
+            r = self.make(reserve=reserve).run()
+            self.assertIn("UPDATED 9.9.9", r.stdout, str(reserve) + r.stderr)
 
     def test_a_second_update_at_the_same_time_is_refused(self):
         u = self.make()

@@ -253,7 +253,9 @@ class UpdatesPageTest(unittest.TestCase):
         verify = updater[updater.index("runtime_release_healthy()") : updater.index("install_release()")]
         self.assertNotIn("kiosk-self-test.sh", verify)
         self.assertIn("kiosk-webui.service", verify)
-        self.assertNotIn("restore_snapshot", verify)
+        # An old version only comes back when the web page itself has gone silent (see test_self_update).
+        self.assertEqual(verify.count("restore_snapshot"), 1)
+        self.assertIn('== true ]] && ! webui_answers; then', verify)
         self.assertIn("UPDATED_WITH_WARNING", verify)
         self.assertIn('RUNTIME_FAILURE="version"', verify)
         self.assertIn('RUNTIME_FAILURE="webui"', verify)
