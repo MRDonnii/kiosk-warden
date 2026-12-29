@@ -2945,6 +2945,3690 @@ def place_of(conf, pid):
     why = next((p["error"] for p in conf["bad_places"] if pid and p["id"] == pid), "Vælg et sted på listen.")
     raise Refused(f"Stedet kan ikke bruges: {why}")
 
+
+# ---- rootsrc/64_disks.py
+# Disks: list them, take one into use as a place, let it go again, and format one.
+# Fail closed: whenever it cannot be told what a disk is used for, nothing is written to it.
+DISK_UNITS = "/etc/systemd/system"
+DISK_SAMBA = "/etc/samba"
+DISK_LIBVIRT = "/etc/libvirt/qemu"
+DISK_MARK = "# Made by Kiosk Warden (disks page). drive="
+DISK_KNAME = re.compile(r"sd[a-z]{1,3}|nvme[0-9]{1,3}n[0-9]{1,3}|mmcblk[0-9]{1,3}|vd[a-z]{1,3}|xvd[a-z]{1,3}|hd[a-z]")
+DISK_BYID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:+=@#-]{0,127}")
+DISK_BYID_ORDER = ("ata-", "nvme-", "usb-", "scsi-S", "mmc-", "virtio-", "scsi-", "wwn-")
+DISK_UUID = re.compile(r"[A-Fa-f0-9][A-Fa-f0-9-]{3,63}")
+DISK_FS = {"ext4": "ext4", "xfs": "xfs", "btrfs": "btrfs", "ntfs": "ntfs3", "exfat": "exfat"}
+# Windows' own file systems have no owners: everything belongs to root, others may only read.
+DISK_FS_OPTIONS = {"ntfs3": ",uid=0,gid=0,dmask=022,fmask=133,windows_names", "exfat": ",uid=0,gid=0,dmask=022,fmask=133"}
+DISK_SYSTEM_DIRS = ("/boot", "/usr", "/var", "/etc", "/home", "/opt")
+DISK_AUTOMOUNTS = ("/media", "/run/media")  # where a desktop session mounts a stick by itself
+# Partition types that belong to a computer's start-up, never to data: EFI, BIOS boot, Microsoft reserved and recovery.
+DISK_BOOT_TYPES = ("c12a7328-f81f-11d2-ba4b-00a0c93ec93b", "21686148-6449-6e6f-744e-656564454649",
+                   "e3c9e316-0b5c-4db8-817d-f92df00215ae", "de94bba4-06d1-4d40-a16a-bfd50179d6ac", "0xef", "0x27")
+# Programs that only look at a disk for a moment (the list page itself asks smartctl).
+DISK_LOOKERS = ("smartctl", "smartd", "udevadm", "(udev-worker)", "systemd-udevd", "udisksd", "lsblk", "blkid", "wipefs")
+DISK_LINUX_TYPE = "0fc63daf-8483-4772-8e79-3d69d8477de4"
+DISK_MIN_BYTES = 1_000_000_000
+DISK_MIB = 1024 * 1024
+DISK_WAIT = 30  # seconds for a new partition to show up
+DISK_SIZE_SECONDS = 8  # for counting what takes up the space, all places together
+DISK_HEALTH_SECONDS = 40  # for asking all disks how they are; the page waits for the answer
+DISK_MKFS_SECONDS = 3600
+
+DISK_R_SYSTEM = "Systemdisken: maskinen kører fra den"
+DISK_R_RESERVE = "Rummer reservens data"
+DISK_R_SWAP = "Bruges til swap"
+DISK_R_FSTAB = "Står i maskinens opstartsfiler (fstab eller systemd) og bruges af den"
+DISK_R_MOUNTED = "Er monteret. Afmontér eller frigiv den først."
+DISK_R_DRIVE = "Er taget i brug som drev. Frigiv det først."
+DISK_R_ADOPTED = "Er allerede taget i brug"
+DISK_R_LVM = "Bruges af LVM"
+DISK_R_RAID = "Er en del af et RAID"
+DISK_R_ZFS = "Er en del af en ZFS-pulje"
+DISK_R_LUKS = "Er krypteret"
+DISK_R_LAYER = "Bruges af et andet lag (LVM, RAID eller kryptering)"
+DISK_R_OPEN = "Er åben i et program"
+DISK_R_VM = "Bruges af en virtuel maskine"
+DISK_R_RO = "Er skrivebeskyttet"
+DISK_R_SERIAL = "Har intet entydigt serienummer, så den kan ikke formateres sikkert herfra"
+DISK_R_SMALL = "Er for lille (under 1 GB)"
+DISK_R_JOB = "Disken formateres lige nu"
+DISK_R_NOFS = "Der er intet filsystem. Formatér disken for at bruge den."
+DISK_R_FSTYPE = "Filsystemet kan ikke bruges her. Kopiér filerne væk, og formatér disken."
+DISK_R_DOUBLE = "Flere dele har samme UUID (klonet disk eller filsystem over flere diske)"
+DISK_R_BOOTPART = "Er en opstartspartition"
+DISK_R_NOROOT = "Systemdisken kunne ikke findes, så der røres ikke ved nogen diske"
+
+
+def disk_dev(path):
+    return os.path.join(DEV_ROOT, path.lstrip("/"))
+
+
+def disk_flag(value):
+    return value in (True, 1, "1")
+
+
+def disk_json(args, timeout, what):
+    code, out = run(args, timeout=timeout, merge=False)
+    if code == 127:
+        raise Refused(f"Programmet {args[0]} mangler på maskinen")
+    try:
+        data = json.loads(out) if not code else None
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        raise Refused(what)
+    return data
+
+
+# ---------------------------------------------------------------- reading the machine
+
+def disk_node(raw, parent=None):
+    kname = str(raw.get("kname") or raw.get("name") or "")
+    try:
+        size = int(raw.get("size") or 0)
+    except (TypeError, ValueError):
+        size = 0
+    return {"kname": kname, "parent": parent, "type": str(raw.get("type") or ""), "size": size,
+            "model": str(raw.get("model") or "").strip(), "serial": str(raw.get("serial") or "").strip(),
+            "tran": str(raw.get("tran") or ""), "rm": disk_flag(raw.get("rm")) or disk_flag(raw.get("hotplug")),
+            "ro": disk_flag(raw.get("ro")), "fstype": str(raw.get("fstype") or ""), "label": str(raw.get("label") or ""),
+            "uuid": str(raw.get("uuid") or ""), "partuuid": str(raw.get("partuuid") or ""),
+            "partlabel": str(raw.get("partlabel") or ""), "parttype": str(raw.get("parttype") or "").lower(),
+            "majmin": str(raw.get("maj:min") or ""),
+            "mounts": {m for m in raw.get("mountpoints") or [] if isinstance(m, str) and m}}
+
+
+def disk_tree(raw, parent=None, depth=0):
+    """The node and everything built on top of it, as a flat list."""
+    node = disk_node(raw, parent)
+    nodes = [node]
+    for child in raw.get("children") or []:
+        if isinstance(child, dict) and depth < 8:
+            nodes += disk_tree(child, node["kname"], depth + 1)
+    return nodes
+
+
+def disk_lsblk():
+    data = disk_json(["lsblk", "--json", "-b", "-o", "NAME,KNAME,TYPE,SIZE,MODEL,SERIAL,TRAN,RM,RO,HOTPLUG,FSTYPE,LABEL,UUID,"
+                      "PARTTYPE,PARTLABEL,PARTUUID,MOUNTPOINTS,MAJ:MIN"], 30, "Diskene kunne ikke læses")
+    disks = {}
+    for raw in data.get("blockdevices") or []:
+        if not isinstance(raw, dict) or raw.get("type") != "disk":
+            continue
+        nodes = disk_tree(raw)
+        if DISK_KNAME.fullmatch(nodes[0]["kname"]) and nodes[0]["size"] > 0:
+            disks[nodes[0]["kname"]] = nodes
+    return disks
+
+
+def disk_findmnt():
+    data = disk_json(["findmnt", "--json", "--list", "-o", "TARGET,SOURCE,FSTYPE,OPTIONS,MAJ:MIN,UUID"], 30,
+                     "Monteringerne kunne ikke læses")
+    rows = []
+    for row in data.get("filesystems") or []:
+        if isinstance(row, dict) and isinstance(row.get("target"), str):
+            rows.append({"target": row["target"], "source": str(row.get("source") or "").split("[")[0],
+                         "uuid": str(row.get("uuid") or ""), "majmin": str(row.get("maj:min") or "")})
+    return rows
+
+
+def disk_lines(path):
+    """The fields of each line that is not a comment; [] when the file is not there, a refusal when it cannot be read."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read(1_000_000)
+    except FileNotFoundError:
+        return []
+    except OSError:
+        raise Refused(f"{path} kunne ikke læses") from None
+    rows = (line.split() for line in text.splitlines())
+    return [[re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), f) for f in r] for r in rows if r and r[0][:1] != "#"]
+
+
+def disk_kname_of(path):
+    """The kernel name behind /dev/..., following the links udev makes; "" when there is no such device."""
+    if not path.startswith("/dev/") or "\0" in path:
+        return ""
+    real = os.path.realpath(disk_dev(path))
+    return os.path.basename(real) if os.path.exists(real) else ""
+
+
+def disk_byid():
+    """{kname: [by-id names, best first]}"""
+    folder = disk_dev("/dev/disk/by-id")
+    found = {}
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return {}
+    for name in names:
+        if DISK_BYID.fullmatch(name) and not re.search(r"-part[0-9]+$", name):
+            found.setdefault(os.path.basename(os.path.realpath(os.path.join(folder, name))), []).append(name)
+    rank = lambda n: (n.startswith(("nvme-eui.", "nvme-nvme.")),
+                      next((i for i, p in enumerate(DISK_BYID_ORDER) if n.startswith(p)), len(DISK_BYID_ORDER)), len(n), n)
+    return {k: sorted(v, key=rank) for k, v in found.items()}
+
+
+def disk_unit_name(name):
+    return "srv-drev-" + name.replace("-", "\\x2d") + ".mount"
+
+
+def disk_units():
+    """(ours: {drive: uuid}, others: [(What, Where)]) from the unit files."""
+    ours_, others = {}, []
+    try:
+        names = os.listdir(DISK_UNITS)
+    except FileNotFoundError:
+        return {}, []
+    except OSError:
+        raise Refused("Systemd-enhederne kunne ikke læses") from None
+    for file in names:
+        if not file.endswith((".mount", ".swap")):
+            continue
+        text = read_text(os.path.join(DISK_UNITS, file))
+        values = dict(re.findall(r"^\s*(What|Where)\s*=\s*(.*?)\s*$", text, re.M))
+        first = text.split("\n", 1)[0]
+        name = first[len(DISK_MARK):] if first.startswith(DISK_MARK) else ""
+        if APP_ID.fullmatch(name) and file == disk_unit_name(name) \
+                and values.get("What", "").startswith("/dev/disk/by-uuid/"):
+            ours_[name] = values["What"].rsplit("/", 1)[1]
+        elif values.get("What"):
+            others.append((values["What"], values.get("Where", "")))
+    return ours_, others
+
+
+def disk_vm_devices():
+    """Kernel names that a virtual machine's description points at, also while it is shut down."""
+    found = set()
+    for path in glob.glob(os.path.join(DISK_LIBVIRT, "*.xml")):
+        for device in re.findall(r"/dev/[^\s'\"<>]+", read_text(path)):
+            found.add(disk_kname_of(device))
+    return found - {""}
+
+
+def disk_open_devices():
+    """Kernel names of devices another process has open (a virtual machine on a raw disk, a running copy)."""
+    found, proc = set(), disk_dev("/proc")
+    try:
+        pids = [p for p in os.listdir(proc) if p.isdigit() and int(p) != os.getpid()]
+    except OSError:
+        raise Refused("Det kan ikke ses, om disken er i brug") from None
+    for pid in pids:
+        if read_text(os.path.join(proc, pid, "comm")).strip() in DISK_LOOKERS:
+            continue
+        folder = os.path.join(proc, pid, "fd")
+        try:
+            handles = os.listdir(folder)
+        except OSError:  # the process is gone
+            continue
+        for handle in handles:
+            with contextlib.suppress(OSError):
+                target = os.readlink(os.path.join(folder, handle))
+                if target.startswith("/dev/"):
+                    found.add(os.path.basename(target))
+    return found
+
+
+def disk_reference(value, nodes):
+    """Kernel names that an fstab or unit source means: UUID=, LABEL=, PARTUUID=, PARTLABEL=, ID= or /dev/..."""
+    value = value.strip()
+    key, eq, rest = value.partition("=")
+    if eq and key in ("UUID", "LABEL", "PARTUUID", "PARTLABEL"):
+        rest, field = rest.strip("\"'"), key.lower()
+        return {n["kname"] for n in nodes if rest and n[field].lower() == rest.lower()}
+    if eq and key == "ID":
+        value = "/dev/disk/by-id/" + rest.strip("\"'")
+    for prefix, field in (("/dev/disk/by-uuid/", "uuid"), ("/dev/disk/by-label/", "label"),
+                          ("/dev/disk/by-partuuid/", "partuuid"), ("/dev/disk/by-partlabel/", "partlabel")):
+        if value.startswith(prefix):
+            rest = value[len(prefix):]
+            return {n["kname"] for n in nodes if rest and n[field].lower() == rest.lower()}
+    return {disk_kname_of(value)} - {""}
+
+
+def disk_snapshot(conf):
+    disks = disk_lsblk()
+    nodes = [n for tree in disks.values() for n in tree]
+    mounts = disk_findmnt()
+    for row in mounts:
+        real = disk_kname_of(row["source"])
+        for n in nodes:
+            if n["majmin"] and n["majmin"] == row["majmin"] or real and n["kname"] == real \
+                    or row["uuid"] and n["uuid"] == row["uuid"]:
+                n["mounts"].add(row["target"])
+    swaps = set()
+    for row in disk_lines(disk_dev("/proc/swaps")):
+        swaps.add(disk_kname_of(row[0]))
+    boot = []  # (kernel names, mount point) that start-up files tie to a disk, mounted or not
+    for row in disk_lines(disk_dev("/etc/fstab")):
+        if len(row) > 1:
+            boot.append((disk_reference(row[0], nodes), row[1]))
+    ours_, others = disk_units()
+    boot += [(disk_reference(what, nodes), where) for what, where in others]
+    for n in nodes:
+        n["holders"] = bool(glob.glob(disk_dev(f"/sys/class/block/{glob.escape(n['kname'])}/holders/*")))
+    uuids = collections.Counter(n["uuid"].lower() for n in {n["kname"]: n for n in nodes}.values() if n["uuid"])
+    return {"disks": disks, "nodes": nodes, "mounts": mounts, "swaps": swaps - {""}, "boot": boot, "units": ours_,
+            "byid": disk_byid(), "vm": disk_vm_devices(), "uuids": uuids,
+            "serials": collections.Counter(t[0]["serial"] for t in disks.values())}
+
+
+def disk_containing(snap, path):
+    """The mount point that holds the folder."""
+    real = os.path.realpath(path)
+    found = [r["target"] for r in snap["mounts"] if path_inside(real, r["target"])]
+    return max(found, key=len) if found else "/"
+
+
+def disk_roles(conf, snap):
+    """{disk kname: DISK_R_SYSTEM or DISK_R_RESERVE} for the disks that are never touched."""
+    system_mounts = {disk_containing(snap, p) for p in (DATA, STATE, APPS, CONFIG)} | {"/"}
+    reserve_mounts = {disk_containing(snap, p) for p in (RESERVE_ROOT, ZIGBEE_ROOT)}
+    for entry in (conf.get("reserve") or {}).values():
+        reserve_mounts |= {disk_containing(snap, entry[k]) for k in ("path", "copy_file") if isinstance(entry.get(k), str)}
+    reserve_mounts.discard("/")
+    in_reserve = lambda m: m in reserve_mounts or path_inside(m, RESERVE_ROOT) or path_inside(m, ZIGBEE_ROOT)
+    in_system = lambda m: m in system_mounts or any(path_inside(m, d) for d in DISK_SYSTEM_DIRS)
+    roles = {}
+    for kname, tree in snap["disks"].items():
+        names = {n["kname"] for n in tree}
+        where = {m for n in tree for m in n["mounts"]} | {target for knames, target in snap["boot"] if knames & names}
+        if any(in_reserve(m) for m in where):
+            roles[kname] = DISK_R_RESERVE
+        if any(in_system(m) and not in_reserve(m) for m in where):
+            roles[kname] = DISK_R_SYSTEM
+    return roles
+
+
+def disk_rootless(snap):
+    """True when no disk can be seen to hold "/". Then nothing is known well enough to write anywhere."""
+    return not any("/" in n["mounts"] for n in snap["nodes"])
+
+
+def disk_member(fstype):
+    """Why a signature means the data belongs to something bigger, or None."""
+    kind = fstype.lower()
+    if kind.startswith("lvm"):
+        return DISK_R_LVM
+    if kind.startswith("zfs"):
+        return DISK_R_ZFS
+    if kind.startswith("crypto"):
+        return DISK_R_LUKS
+    if "raid" in kind:
+        return DISK_R_RAID
+    if kind.endswith("_member") or kind in ("bcache", "drbd", "ceph_bluestore"):
+        return DISK_R_LAYER
+    return None
+
+
+def disk_layered(node):
+    return disk_member(node["fstype"]) or (DISK_R_LAYER if node["type"] not in ("disk", "part") or node["holders"] else None)
+
+
+def disk_used(snap, node):
+    """The reasons every write and every mount respect, or None."""
+    why = disk_layered(node)
+    if why:
+        return why
+    if node["kname"] in snap["swaps"] or node["fstype"] == "swap" or "[SWAP]" in node["mounts"]:
+        return DISK_R_SWAP
+    if node["kname"] in snap["vm"]:
+        return DISK_R_VM
+    return None
+
+
+def disk_drive_of(snap, node):
+    """The drive (our unit) that means this file system, or ""."""
+    return next((name for name, uuid_ in sorted(snap["units"].items())
+                 if node["uuid"] and uuid_.lower() == node["uuid"].lower()), "")
+
+
+def disk_place_ids(conf):
+    return {p["id"] for p in conf["places"]} | {p["id"] for p in conf["bad_places"] if p["id"]}
+
+
+def disk_adopt_reason(conf, snap, roles, disk, node, busy=()):
+    """Why this part cannot be taken into use, or None."""
+    top = snap["disks"][disk][0]
+    if disk_rootless(snap):
+        return DISK_R_NOROOT
+    if disk in roles:
+        return roles[disk]
+    if disk in busy:
+        return DISK_R_JOB
+    if top["ro"] or node["ro"]:
+        return DISK_R_RO
+    why = disk_used(snap, node)
+    if why:
+        return why
+    drive = disk_drive_of(snap, node)
+    mine = os.path.join(DRIVES, drive) if drive else None
+    if drive and drive in disk_place_ids(conf):
+        return DISK_R_ADOPTED
+    if any(node["kname"] in knames for knames, _ in snap["boot"]):
+        return DISK_R_FSTAB
+    if any(m != mine and not any(path_inside(m, a) for a in DISK_AUTOMOUNTS) for m in node["mounts"]):
+        return DISK_R_MOUNTED
+    if node["parttype"] in DISK_BOOT_TYPES:
+        return DISK_R_BOOTPART
+    if not node["fstype"]:
+        return DISK_R_NOFS
+    if node["fstype"] not in DISK_FS or not DISK_UUID.fullmatch(node["uuid"]):
+        return DISK_R_FSTYPE
+    if snap["uuids"][node["uuid"].lower()] > 1:
+        return DISK_R_DOUBLE
+    return None
+
+
+def disk_format_reason(conf, snap, roles, disk, busy=()):
+    """Why the whole disk cannot be formatted, or None."""
+    tree = snap["disks"][disk]
+    top = tree[0]
+    if disk_rootless(snap):
+        return DISK_R_NOROOT
+    if disk in roles:
+        return roles[disk]
+    if disk in busy:
+        return DISK_R_JOB
+    if any(n["ro"] for n in tree):
+        return DISK_R_RO
+    for node in tree:
+        why = disk_used(snap, node)
+        if why:
+            return why
+        if disk_drive_of(snap, node):
+            return DISK_R_DRIVE
+        if node["mounts"]:
+            return DISK_R_MOUNTED
+        if any(node["kname"] in knames for knames, _ in snap["boot"]):
+            return DISK_R_FSTAB
+        if node["uuid"] and snap["uuids"][node["uuid"].lower()] > 1 and node["fstype"] == "btrfs":
+            return DISK_R_DOUBLE
+    if top["size"] < DISK_MIN_BYTES:
+        return DISK_R_SMALL
+    serial = top["serial"]
+    if len(serial) < 4 or len(set(serial)) < 2 or snap["serials"][serial] > 1 or not snap["byid"].get(disk):
+        return DISK_R_SERIAL
+    return None
+
+
+def disk_jobs():
+    """The format jobs that are waiting or running."""
+    jobs = all_jobs() if os.path.isdir(os.path.join(STATE, "jobs")) else []
+    return [j for j in jobs if j.get("what") == "disk-format" and j.get("state") in ("queued", "running")]
+
+
+def disk_settle_jobs(conf):
+    """A format that died (power cut, kill) is cleaned up before its disk or name is looked at again."""
+    for job in disk_jobs():
+        if JOB_APP.fullmatch(str(job.get("app") or "")):
+            settle_app(conf, job["app"], False)
+
+
+def disk_busy():
+    return {j["kname"]: j["id"] for j in disk_jobs() if j.get("kname")}
+
+
+# ---------------------------------------------------------------- listing
+
+def disk_no_health(note):
+    return {"state": "unknown", "temperature": None, "hours": None, "notes": [note]}
+
+
+def disk_health(kname):
+    """{"state": ok|warn|fail|sleeping|unknown, "temperature", "hours", "notes": [...]} from smartctl."""
+    result = {"state": "unknown", "temperature": None, "hours": None, "notes": []}
+    base = ["smartctl", "--json=c", "-i", "-H", "-A", "-n", "standby"]
+    data = {}
+    for extra in ([], ["-d", "sat"]):  # many USB boxes only answer when told what is inside
+        code, out = run([*base, *extra, "/dev/" + kname], timeout=15, merge=False)
+        if code == 127:
+            result["notes"].append("smartmontools er ikke installeret")
+            return result
+        if code == 124:
+            result["notes"].append("Disken svarede ikke i tide")
+            return result
+        try:
+            data = json.loads(out)
+        except ValueError:
+            data = {}
+        data = data if isinstance(data, dict) else {}
+        if "smart_status" in data or "STANDBY" in out or not kname.startswith("sd"):
+            break
+    table = lambda v: v if isinstance(v, dict) else {}
+    count = lambda v: v if isinstance(v, int) and not isinstance(v, bool) else None
+    messages = table(data.get("smartctl")).get("messages")
+    if any("STANDBY" in str(table(m).get("string")) for m in (messages if isinstance(messages, list) else [])):
+        result["state"] = "sleeping"
+        return result
+    passed = table(data.get("smart_status")).get("passed")
+    result["temperature"] = count(table(data.get("temperature")).get("current"))
+    result["hours"] = count(table(data.get("power_on_time")).get("hours"))
+    notes = []
+    rows = table(data.get("ata_smart_attributes")).get("table")
+    for row in rows if isinstance(rows, list) else []:
+        number_, raw = table(row).get("id"), count(table(table(row).get("raw")).get("value"))
+        if number_ in (5, 197, 198) and raw:
+            notes.append("Disken har dårlige sektorer")
+    nvme = table(data.get("nvme_smart_health_information_log"))
+    low, limit = count(nvme.get("available_spare")), count(nvme.get("available_spare_threshold"))
+    if count(nvme.get("media_errors")):
+        notes.append("Disken har haft læsefejl")
+    if (count(nvme.get("percentage_used")) or 0) >= 90 or low is not None and limit is not None and low < limit:
+        notes.append("Disken er næsten slidt op")
+    if count(nvme.get("critical_warning")):
+        notes.append("Disken melder en kritisk advarsel")
+    status = count(table(data.get("smartctl")).get("exit_status")) or 0
+    if passed is True and status & 0x10:
+        notes.append("Disken er tæt på sin fejlgrænse")
+    if (result["temperature"] or 0) >= 60:
+        notes.append("Disken er meget varm")
+    if passed is False or status & 0x08:
+        result["state"] = "fail"
+        notes.insert(0, "Disken melder selv fejl. Tag en kopi af dine filer nu.")
+    elif passed is True:
+        result["state"] = "warn" if notes else "ok"
+    else:
+        notes.append("Disken oplyser ikke sit helbred")
+    result["notes"] = list(dict.fromkeys(notes))
+    return result
+
+
+def disk_measure(root, deadline):
+    """({kind: bytes}, complete) for what is in a place. Never follows links or leaves the file system."""
+    special = {"filer": "files", ".backups": "backups", "backups": "backups", ".removed": "trash", "vm": "vms",
+               "vms": "vms", "lost+found": "other"}
+    sizes, seen = {}, set()
+    try:
+        device = os.lstat(root).st_dev
+        with os.scandir(root) as entries:
+            tops = list(entries)
+    except OSError:
+        return {}, False
+    complete = True
+    for top in tops:
+        todo = [top.path]
+        try:
+            folder = top.is_dir(follow_symlinks=False)
+        except OSError:
+            continue
+        kind = special.get(top.name) or ("apps" if folder and APP_ID.fullmatch(top.name) else "folders")
+        while todo:
+            if time.monotonic() > deadline:
+                return sizes, False
+            path = todo.pop()
+            try:
+                info = os.lstat(path)
+                if info.st_dev != device:
+                    continue
+                if stat.S_ISDIR(info.st_mode):
+                    with os.scandir(path) as entries:
+                        todo += [e.path for e in entries]
+            except OSError:
+                complete = False
+                continue
+            if info.st_nlink > 1 and not stat.S_ISDIR(info.st_mode):
+                if info.st_ino in seen:
+                    continue
+                seen.add(info.st_ino)
+            sizes[kind] = sizes.get(kind, 0) + info.st_blocks * 512
+    return sizes, complete
+
+
+def disk_place_rows(conf, units):
+    deadline = time.monotonic() + DISK_SIZE_SECONDS
+    rows = []
+    for place in conf["places"]:
+        path = place["path"]
+        drive = path[len(DRIVES) + 1:] if path_inside(path, DRIVES) and path != DRIVES else ""
+        row = {**place, "kind": "system" if place["id"] == "system" else "drive" if drive in units else "folder",
+               "drive": drive if drive in units else "", "total": None, "free": None, "parts": [], "partial": False}
+        probe = path
+        while probe != "/" and not os.path.isdir(probe):
+            probe = os.path.dirname(probe)
+        try:
+            usage = shutil.disk_usage(probe)
+        except OSError:
+            rows.append(row)
+            continue
+        sizes, complete = disk_measure(path, deadline) if probe == path else ({}, True)
+        sizes["other"] = sizes.get("other", 0) + max(0, usage.used - sum(sizes.values()))
+        row.update(total=usage.total, free=usage.free, partial=not complete,
+                   parts=[{"what": k, "bytes": v} for k, v in sorted(sizes.items()) if v] + [{"what": "free", "bytes": usage.free}])
+        rows.append(row)
+    return rows
+
+
+def disk_list(conf):
+    snap = disk_snapshot(conf)
+    roles, busy = disk_roles(conf, snap), disk_busy()
+    disks = []
+    asked_until = time.monotonic() + DISK_HEALTH_SECONDS
+    for kname, tree in sorted(snap["disks"].items()):
+        top = tree[0]
+        inside = list({n["kname"]: n for n in tree[1:]}.values()) or ([top] if top["fstype"] else [])
+        parts = []
+        for node in inside:
+            why = disk_adopt_reason(conf, snap, roles, kname, node, busy)
+            drive = disk_drive_of(snap, node)
+            holds = [p["id"] for p in conf["places"] if disk_containing(snap, p["path"]) in node["mounts"]]
+            parts.append({"kname": node["kname"], "size": node["size"], "fstype": clean(node["fstype"], 40),
+                          "label": clean(node["label"], 80), "uuid": clean(node["uuid"], 80),
+                          "mounts": sorted(clean(m) for m in node["mounts"]), "drive": drive, "places": holds,
+                          "adoptable": why is None, "adopt_reason": why or ""})
+        refused = disk_format_reason(conf, snap, roles, kname, busy)
+        if kname in busy:
+            health = disk_no_health(DISK_R_JOB)
+        elif time.monotonic() > asked_until:
+            health = disk_no_health("Disken svarede ikke i tide")
+        else:
+            health = disk_health(kname)
+        disks.append({"id": (snap["byid"].get(kname) or [""])[0], "kname": kname, "model": clean(top["model"], 80),
+                      "serial": clean(top["serial"], 128), "size": top["size"], "transport": clean(top["tran"], 20),
+                      "removable": top["rm"] or top["tran"] == "usb",
+                      "health": health,
+                      "protected": kname in roles, "reason": roles.get(kname, ""),
+                      "formattable": refused is None, "format_reason": refused or "", "job": busy.get(kname, ""),
+                      "parts": parts})
+    drives = []
+    for name, uuid_ in sorted(snap["units"].items()):
+        drives.append({"name": name, "uuid": uuid_,
+                       "connected": any(n["uuid"].lower() == uuid_.lower() for n in snap["nodes"]),
+                       "mounted": os.path.ismount(os.path.join(DRIVES, name)),
+                       "place": name in disk_place_ids(conf)})
+    return {"disks": disks, "drives": drives, "places": disk_place_rows(conf, snap["units"]), "bad_places": conf["bad_places"]}
+
+
+# ---------------------------------------------------------------- taking a drive into use and letting it go
+
+def disk_raw_config(conf):
+    """machine.json as it is, only when it can be rewritten without losing anything."""
+    raw = trusted_json(CONFIG)
+    if conf["broken"] or not raw and os.path.lexists(CONFIG) and read_text(CONFIG).strip() != "{}":
+        raise Refused("machine.json kan ikke læses. Ret filen, og prøv igen.")
+    if raw.get("places") is not None and not isinstance(raw.get("places"), list):
+        raise Refused("places i machine.json skal være en liste. Ret filen, og prøv igen.")
+    return raw
+
+
+def disk_save_config(raw):
+    text = json.dumps(raw, ensure_ascii=False, indent=2) + "\n"
+    disk_save(CONFIG, text, "Indstillingerne kunne ikke gemmes (er systemdisken fuld?)")
+
+
+def disk_save(path, text, failed):
+    """atomic_write for a file everybody may read; a full disk leaves the old file and no leftovers."""
+    old = os.umask(0o022)
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
+        mode = stat.S_IMODE(os.stat(path).st_mode) if os.path.exists(path) else 0o644
+        atomic_write(path, text, mode)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(os.path.join(os.path.dirname(path), f".{os.path.basename(path)}.{os.getpid()}.tmp"))
+        raise Refused(failed) from None
+    finally:
+        os.umask(old)
+
+
+def disk_name(value):
+    if not isinstance(value, str) or not APP_ID.fullmatch(value) or value == "system":
+        raise Refused("Navnet skal være 2-31 små bogstaver (a-z), tal eller bindestreg")
+    return value
+
+
+def disk_new_name(conf, snap, name, uuid_=""):
+    """Refuses a name that is taken, before anything is changed."""
+    disk_name(name)
+    raw = disk_raw_config(conf)
+    mountpoint = os.path.join(DRIVES, name)
+    if name in disk_place_ids(conf) or any(isinstance(r, dict) and r.get("path") == mountpoint for r in raw.get("places") or []):
+        raise Refused("Der er allerede et sted med det navn")
+    if len(raw.get("places") or []) >= MAX_PLACES:
+        raise Refused("Der er for mange steder i machine.json")
+    unit = os.path.join(DISK_UNITS, disk_unit_name(name))
+    if os.path.lexists(unit) and snap["units"].get(name, "").lower() != (uuid_.lower() or None):
+        raise Refused("Navnet bruges af et andet drev")
+    if os.path.islink(mountpoint) or os.path.lexists(mountpoint) and not os.path.isdir(mountpoint):
+        raise Refused(f"{mountpoint} findes allerede og er ikke en mappe")
+    if os.path.ismount(mountpoint) and not (uuid_ and snap["units"].get(name, "").lower() == uuid_.lower()):
+        raise Refused(f"Der er allerede monteret noget på {mountpoint}. Vælg et andet navn.")
+    if os.path.isdir(mountpoint) and not os.path.ismount(mountpoint) and os.listdir(mountpoint):
+        raise Refused(f"Der ligger allerede filer i {mountpoint}. Flyt dem, eller vælg et andet navn.")
+
+
+def disk_mountpoint(name):
+    mountpoint = os.path.join(DRIVES, name)
+    for folder in (DRIVES, mountpoint):
+        try:
+            os.mkdir(folder)
+            os.chmod(folder, 0o755)  # the helper runs with a tight umask
+        except FileExistsError:
+            pass
+        except OSError:
+            raise Refused(f"Mappen {folder} kunne ikke oprettes (er systemdisken fuld?)") from None
+        if os.path.islink(folder) or not os.path.isdir(folder):
+            raise Refused(f"{folder} er ikke en mappe")
+    if not root_only_path(mountpoint):
+        raise Refused("Mappen eller en mappe over den kan ændres af andre end root")
+    return mountpoint
+
+
+def disk_unit_text(name, uuid_, fstype):
+    """Nothing waits for it at start-up: it is mounted when the disk shows up (also when plugged in later)."""
+    device = "dev-disk-by\\x2duuid-" + uuid_.replace("-", "\\x2d") + ".device"
+    return (f"{DISK_MARK}{name}\n"
+            f"[Unit]\nDescription=Kiosk Warden drive {name}\nDefaultDependencies=no\nBindsTo={device}\n"
+            f"After=local-fs-pre.target {device}\n"
+            "Conflicts=umount.target\nBefore=umount.target\n\n"
+            f"[Mount]\nWhat=/dev/disk/by-uuid/{uuid_}\nWhere={os.path.join(DRIVES, name)}\nType={fstype}\n"
+            f"Options=nofail,nosuid,nodev{DISK_FS_OPTIONS.get(fstype, '')}\nTimeoutSec=30\n\n"
+            f"[Install]\nWantedBy={device}\n")
+
+
+def disk_systemctl(*args, timeout=60):
+    code, out = run(["systemctl", *args], timeout=timeout)
+    if code == 127:
+        raise Refused("systemctl findes ikke på maskinen")
+    if code:
+        raise Refused(last_line(out, "systemd kunne ikke udføre det"))
+
+
+def disk_drop_unit(name):
+    """Removes our unit and the empty folder, as far as possible. A drive that will not let go keeps its unit, so it
+    can still be seen and released."""
+    unit, mountpoint = disk_unit_name(name), os.path.join(DRIVES, name)
+    run(["systemctl", "stop", unit], timeout=90)
+    if os.path.ismount(mountpoint):
+        return
+    run(["systemctl", "disable", unit], timeout=90)
+    path = os.path.join(DISK_UNITS, unit)
+    if read_text(path).startswith(DISK_MARK):
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+    run(["systemctl", "daemon-reload"], timeout=60)
+    run(["chattr", "-i", "--", mountpoint], timeout=10)
+    with contextlib.suppress(OSError):
+        os.rmdir(mountpoint)
+
+
+def disk_mounted_at(mountpoint, node):
+    for row in disk_findmnt():
+        if row["target"] == mountpoint:
+            return row["uuid"].lower() == node["uuid"].lower() or disk_kname_of(row["source"]) == node["kname"] \
+                or row["majmin"] == node["majmin"]
+    return False
+
+
+def disk_own_root(mountpoint, fstype):
+    """A place belongs to root and only root changes its top folder. What is in it is left as it is."""
+    if fstype in DISK_FS_OPTIONS:
+        return False
+    fd = os.open(mountpoint, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if info.st_uid in (0, ROOT_UID) and not info.st_mode & 0o022:
+            return False
+        os.fchown(fd, ROOT_UID, -1)
+        os.fchmod(fd, stat.S_IMODE(info.st_mode) & 0o755 | 0o755)
+        return True
+    finally:
+        os.close(fd)
+
+
+def disk_take(conf, uuid_, name, title, min_free):
+    """Mounts the file system with that UUID under DRIVES/name and makes it a place. The caller holds the disks lock.
+    The place in machine.json is written last; until then every step is undone on failure and can be run again."""
+    snap = disk_snapshot(conf)
+    found = {n["kname"]: (d, n) for d, tree in snap["disks"].items() for n in tree if n["uuid"].lower() == uuid_.lower()}
+    if not found:
+        raise Refused("Disken er ikke længere sat i. Sæt den i, og prøv igen.")
+    if len(found) > 1:
+        raise Refused(DISK_R_DOUBLE)
+    disk, node = next(iter(found.values()))
+    why = disk_adopt_reason(conf, snap, disk_roles(conf, snap), disk, node, disk_busy_other())
+    if why:
+        raise Refused(why)
+    half = disk_drive_of(snap, node)  # a unit without a place: an earlier try was cut off
+    if half and half != name:
+        disk_new_name(conf, snap, name)
+        disk_drop_unit(half)
+        snap = disk_snapshot(conf)
+    disk_new_name(conf, snap, name, node["uuid"])
+    fstype = DISK_FS[node["fstype"]]
+    mountpoint = os.path.join(DRIVES, name)
+    for where in sorted(node["mounts"] - {mountpoint}, key=len, reverse=True):
+        code, _ = run(["umount", "--", where], timeout=60)
+        if code:
+            raise Refused(f"Drevet er i brug på {where}. Luk det, der bruger det, og prøv igen.")
+    disk_mountpoint(name)
+    if not os.path.ismount(mountpoint):
+        # While the drive is away, nothing (an app that starts early) can fill the system disk through the empty folder.
+        run(["chattr", "+i", "--", mountpoint], timeout=10)
+    try:
+        disk_save(os.path.join(DISK_UNITS, disk_unit_name(name)), disk_unit_text(name, node["uuid"], fstype),
+                  "Monteringen kunne ikke gemmes (er systemdisken fuld?)")
+        disk_systemctl("daemon-reload")
+        disk_systemctl("enable", disk_unit_name(name))
+        try:
+            disk_systemctl("start", disk_unit_name(name), timeout=90)
+        except Refused as exc:
+            hint = " Blev drevet ikke lukket pænt i Windows, så skub det ud der først." if fstype in DISK_FS_OPTIONS else ""
+            raise Refused(f"Drevet kunne ikke monteres: {exc}.{hint}") from None
+        if not os.path.ismount(mountpoint) or not disk_mounted_at(mountpoint, node):
+            raise Refused("Drevet blev ikke monteret. Tag det ud, sæt det i igen, og prøv igen.")
+        try:
+            chowned = disk_own_root(mountpoint, fstype)
+        except OSError:
+            raise Refused("Ejeren af drevets øverste mappe kunne ikke ændres") from None
+        raw = disk_raw_config(conf)
+        others = [p["path"] for p in conf["places"]]
+        error = place_error(mountpoint, others)
+        if error:
+            raise Refused(error)
+        place = {"id": name, "name": title, "path": mountpoint, "min_free_gb": min_free}
+        raw["places"] = [*(raw.get("places") or []), place]
+        disk_save_config(raw)
+    except BaseException:
+        disk_drop_unit(name)
+        raise
+    return {"place": place, "chowned": chowned}
+
+
+def disk_busy_other():
+    """Disks a format job still has to write to (the job that is taking its own disk into use does not count)."""
+    return {j["kname"] for j in disk_jobs() if j.get("kname") and j.get("phase") not in ("formatted", "adopted")}
+
+
+def disk_wanted(req):
+    """(title, min_free_gb) of a new place."""
+    title = plain_text(req.get("title") or req.get("name") or "", "Navnet på stedet", 40).strip()
+    if not title or not title.isprintable():
+        raise Refused("Navnet på stedet er ikke gyldigt")
+    free = req.get("min_free_gb", 5)
+    if not number(free) or not 0 <= free <= 100_000:
+        raise Refused("Den frie plads skal være et tal mellem 0 og 100000 GB")
+    return title, free
+
+
+@contextlib.contextmanager
+def disk_lock(wait=5):
+    with Lock("diskops", wait) as lock:
+        if not lock.got:
+            raise Refused("Der arbejdes allerede med diskene. Vent et øjeblik, og prøv igen.")
+        yield
+
+
+def disk_adopt(conf, req):
+    name = disk_name(req.get("name"))
+    uuid_ = req.get("uuid")
+    if not isinstance(uuid_, str) or not DISK_UUID.fullmatch(uuid_):
+        raise Refused("Vælg et drev på listen")
+    title, free = disk_wanted(req)
+    disk_settle_jobs(conf)
+    with disk_lock():
+        if any(j.get("drive") == name for j in disk_jobs()):
+            raise Refused("Navnet bruges af en formatering, der er i gang")
+        return disk_take(load_conf(), uuid_, name, title, free)
+
+
+def disk_users(conf, name):
+    """What still points into the drive; names for the refusal."""
+    mountpoint = os.path.join(DRIVES, name)
+    pattern = re.compile(re.escape(mountpoint) + r"(?![A-Za-z0-9_.+-])|\"place\"\s*:\s*\"" + re.escape(name) + "\"")
+    found = []
+    for entry, row in (conf.get("reserve") or {}).items():
+        if any(isinstance(row.get(k), str) and path_inside(row[k], mountpoint) for k in ("path", "copy_file")):
+            found.append(f"reserven ({entry})")
+    for spec in all_specs():
+        if any(f.get("host") and path_inside(f["host"], mountpoint) for f in spec.get("folders", [])):
+            found.append(f"appen {clean(spec.get('name') or spec['id'], 40)}")
+    try:
+        items = containers() or []
+    except Refused:
+        raise Refused("Docker svarer ikke, så det kan ikke ses, om drevet er i brug") from None
+    for item in items:
+        if any(path_inside(f["host"], mountpoint) for f in item["folders"] if f["host"].startswith("/")):
+            found.append(f"containeren {clean(item['name'], 60)}")
+    files = glob.glob(os.path.join(DISK_SAMBA, "*.conf")) + glob.glob(os.path.join(DISK_LIBVIRT, "*.xml")) \
+        + [p for p in glob.glob(os.path.join(os.path.dirname(APPS), "**", "*.json"), recursive=True)
+           if os.path.dirname(p) != APPS]
+    for folder, _dirs, names in os.walk(STATE):
+        if os.path.relpath(folder, STATE).split(os.sep)[0] not in ("jobs", "tmp", "locks"):
+            files += [os.path.join(folder, n) for n in names if n.endswith((".json", ".conf", ".xml", ".yml", ".yaml"))]
+    for path in files:
+        if os.path.abspath(path) != os.path.abspath(CONFIG) and pattern.search(read_text(path)):
+            found.append(os.path.basename(path))
+    return list(dict.fromkeys(found))
+
+
+def disk_release(conf, req):
+    name = disk_name(req.get("name"))
+    disk_settle_jobs(conf)
+    with disk_lock():
+        conf = load_conf()
+        snap_units, _ = disk_units()
+        mountpoint = os.path.join(DRIVES, name)
+        raw = disk_raw_config(conf)
+        rows = raw.get("places") or []
+        keep = [r for r in rows if not (isinstance(r, dict) and isinstance(r.get("path"), str)
+                                        and path_inside(r["path"], mountpoint))]
+        mine = name in snap_units
+        if not mine and len(keep) == len(rows):
+            raise Refused("Drevet findes ikke")
+        if not mine and os.path.ismount(mountpoint):
+            raise Refused("Drevet er monteret i hånden og fjernes i fstab og machine.json")
+        users = disk_users(conf, name)
+        if users:
+            raise Refused(f"Drevet bruges stadig og kan ikke frigives. Fjern det først fra: {', '.join(users[:8])}")
+        if mine and os.path.ismount(mountpoint):
+            code, _ = run(["systemctl", "stop", disk_unit_name(name)], timeout=120)
+            if code == 127:
+                raise Refused("systemctl findes ikke på maskinen")
+            if code or os.path.ismount(mountpoint):
+                raise Refused("Drevet er i brug og kan ikke frigives. Luk det, der bruger det, og prøv igen.")
+        if len(keep) != len(rows):
+            raw["places"] = keep
+            try:
+                disk_save_config(raw)
+            except Refused:
+                run(["systemctl", "start", "--no-block", disk_unit_name(name)])  # nothing was released
+                raise
+        if mine:
+            disk_drop_unit(name)
+    return {}
+
+
+# ---------------------------------------------------------------- formatting
+
+def disk_by_request(snap, wanted):
+    """The kernel name of the whole disk with that by-id name."""
+    if not isinstance(wanted, str) or not DISK_BYID.fullmatch(wanted):
+        raise Refused("Vælg en disk på listen")
+    found = next((k for k, names in snap["byid"].items() if wanted in names and k in snap["disks"]), None)
+    if not found:
+        raise Refused("Disken er ikke længere sat i")
+    return found
+
+
+def disk_check_format(conf, snap, wanted, serial):
+    """Every check before a format; returns (kname, the disk's node)."""
+    kname = disk_by_request(snap, wanted)
+    top = snap["disks"][kname][0]
+    why = disk_format_reason(conf, snap, disk_roles(conf, snap), kname)
+    if why:
+        raise Refused(why)
+    if not isinstance(serial, str) or serial.strip() != top["serial"]:
+        raise Refused("Serienummeret passer ikke. Skriv hele serienummeret, som det står på listen.")
+    if disk_open_devices() & {n["kname"] for n in snap["disks"][kname]}:
+        raise Refused(DISK_R_OPEN)
+    return kname, top
+
+
+def disk_format(conf, req):
+    disk_settle_jobs(conf)
+    name = disk_name(req.get("name"))
+    title, free = disk_wanted(req)
+    with disk_lock():
+        snap = disk_snapshot(conf)
+        kname, top = disk_check_format(conf, snap, req.get("disk"), req.get("serial"))
+        disk_new_name(conf, snap, name)
+        for tool in ("mkfs.ext4", "wipefs"):
+            if run([tool, "-V"], timeout=10)[0] == 127:
+                raise Refused(f"Programmet {tool} mangler på maskinen")
+        jobs = disk_jobs()
+        if any(j.get("drive") == name for j in jobs):
+            raise Refused("Navnet bruges af en formatering, der er i gang")
+        if any(j.get("kname") == kname for j in jobs):
+            raise Refused(DISK_R_JOB)
+        wanted = snap["byid"][kname][0]
+        lock_name = "disk-" + re.sub(r"[^A-Za-z0-9_.:+-]", "_", wanted)[:100]
+        spec = {"disk": wanted, "serial": top["serial"], "size": top["size"], "name": name, "title": title,
+                "min_free_gb": free}
+        return queue_job(conf, lock_name, "disk-format", spec, kname=kname, drive=name)
+
+
+def disk_claim(kname):
+    """An exclusive hold on the whole disk: the kernel refuses it while anything on the disk is mounted or assembled,
+    and refuses all of those while we hold it."""
+    try:
+        return os.open(disk_dev("/dev/" + kname), os.O_RDWR | os.O_EXCL)
+    except OSError as exc:
+        if exc.errno == errno.EBUSY:
+            raise Refused("Disken er i brug. Afmontér den, og prøv igen.") from None
+        raise Refused("Disken kunne ikke åbnes. Tag den ud, sæt den i igen, og prøv igen.") from None
+
+
+def disk_same_device(fd, node):
+    info = os.fstat(fd)
+    return stat.S_ISBLK(info.st_mode) and node["majmin"] == f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
+
+
+def disk_signatures(kname, tree):
+    """A last look at the bytes themselves (lsblk shows what udev remembers)."""
+    for name in dict.fromkeys(n["kname"] for n in tree):
+        code, out = run(["wipefs", "--json", "--no-act", "/dev/" + name], timeout=60, merge=False)
+        try:
+            found = json.loads(out or "{}")["signatures"] if out.strip() else []
+            kinds = [str(s["type"]) for s in found]
+        except (ValueError, KeyError, TypeError):
+            code = 1
+        if code:
+            raise Refused("Diskens indhold kunne ikke undersøges, så den formateres ikke")
+        for kind in kinds:
+            why = disk_member(kind)
+            if why:
+                raise Refused(why)
+
+
+def disk_gpt(total, sector, disk_guid, part_guid):
+    """([(offset, bytes)], first partition byte, partition bytes): a new GPT with one Linux partition."""
+    sectors = total // sector
+    entry_sectors = 16384 // sector
+    first, last = 2 + entry_sectors, sectors - 2 - entry_sectors
+    align = DISK_MIB // sector
+    start, end = align, (last + 1) // align * align - 1
+    if end <= start:
+        raise Refused(DISK_R_SMALL)
+    entry = struct.pack("<16s16sQQQ72s", uuid.UUID(DISK_LINUX_TYPE).bytes_le, part_guid.bytes_le, start, end, 0,
+                        "Kiosk Warden".encode("utf-16-le"))
+    entries = entry.ljust(16384, b"\0")
+
+    def header(mine, other, table):
+        fields = [b"EFI PART", 0x00010000, 92, 0, 0, mine, other, first, last, disk_guid.bytes_le, table, 128, 128,
+                  zlib.crc32(entries)]
+        fields[3] = zlib.crc32(struct.pack("<8sIIIIQQQQ16sQIII", *fields))
+        return struct.pack("<8sIIIIQQQQ16sQIII", *fields).ljust(sector, b"\0")
+
+    protective = struct.pack("<B3sB3sII", 0, b"\0\x02\0", 0xEE, b"\xff\xff\xff", 1, min(sectors - 1, 0xFFFFFFFF))
+    mbr = (bytes(446) + protective + bytes(48) + b"\x55\xaa").ljust(sector, b"\0")
+    writes = [(sector, header(1, sectors - 1, 2)), (2 * sector, entries),
+              ((sectors - 1 - entry_sectors) * sector, entries),
+              ((sectors - 1) * sector, header(sectors - 1, 1, sectors - 1 - entry_sectors)), (0, mbr)]
+    return writes, start * sector, (end - start + 1) * sector
+
+
+def disk_write_at(fd, offset, data):
+    view = memoryview(data)
+    while view:
+        done = os.pwrite(fd, view, offset)
+        if done <= 0:
+            raise OSError(errno.EIO, "nothing written")
+        view, offset = view[done:], offset + done
+
+
+def disk_write_table(fd, total, sector, disk_guid, part_guid):
+    """Wipes the start and end of the disk (old tables and signatures), then writes the new table."""
+    writes, start, _ = disk_gpt(total, sector, disk_guid, part_guid)
+    edge = min(start + 3 * DISK_MIB, total)  # also the start of the new partition
+    disk_write_at(fd, 0, bytes(edge))
+    disk_write_at(fd, max(0, total - 3 * DISK_MIB), bytes(min(3 * DISK_MIB, total)))
+    os.fsync(fd)
+    for offset, data in writes:
+        disk_write_at(fd, offset, data)
+    os.fsync(fd)
+
+
+def disk_reread(fd):
+    try:
+        fcntl.ioctl(fd, 0x125F)  # BLKRRPART
+        return True
+    except OSError:
+        return False
+
+
+def disk_settle():
+    run(["udevadm", "settle", "--timeout=20"], timeout=30)
+
+
+def disk_new_partition(kname, part_guid):
+    """Waits for the partition we just made. Its random id cannot belong to any other disk."""
+    link = f"/dev/disk/by-partuuid/{part_guid}"
+    deadline = time.monotonic() + DISK_WAIT
+    while True:
+        disk_settle()
+        part = disk_kname_of(link)
+        if part and os.path.isdir(disk_dev(f"/sys/class/block/{kname}/{part}")):
+            return link
+        if time.monotonic() > deadline:
+            raise Refused("Maskinen så ikke den nye partition. Tag disken ud, sæt den i igen, og formatér på ny.")
+        run(["udevadm", "trigger", "--subsystem-match=block"], timeout=30)
+        time.sleep(POLL)
+
+
+def work_disk_format(conf, job, spec):
+    if not spec:
+        raise Refused("Jobbets oplysninger mangler")
+    name = disk_name(spec.get("name"))
+    job.step("Tjekker disken igen")
+    disk_settle()
+    kname = disk_by_request(disk_snapshot(conf), spec.get("disk"))
+    fd = disk_claim(kname)
+    guid, part_guid, fs_guid = uuid.uuid4(), uuid.uuid4(), str(uuid.uuid4())
+    erased = False
+    try:
+        try:
+            snap = disk_snapshot(conf)  # again, now that nothing can be mounted behind our back
+            now_kname, top = disk_check_format(conf, snap, spec.get("disk"), spec.get("serial"))
+            if now_kname != kname or top["size"] != spec.get("size") or not disk_same_device(fd, top):
+                raise Refused("Disken er skiftet ud, siden du bad om formateringen. Der er ikke slettet noget.")
+            disk_new_name(conf, snap, name)
+            disk_signatures(kname, snap["disks"][kname])
+            total = os.lseek(fd, 0, os.SEEK_END)
+            sector = read_text(disk_dev(f"/sys/class/block/{kname}/queue/logical_block_size")).strip()
+            sector = int(sector) if sector in ("512", "4096") else 0
+            if not sector or total != top["size"]:
+                raise Refused("Diskens størrelse kunne ikke læses sikkert. Der er ikke slettet noget.")
+            job.step("Sletter disken")
+            job.save(phase="wiping")
+            erased = True
+            disk_write_table(fd, total, sector, guid, part_guid)
+            disk_reread(fd)
+        finally:
+            os.close(fd)
+        partition = disk_new_partition(kname, part_guid)
+        job.step("Laver filsystemet (det kan tage nogle minutter)")
+        code, out = run(["mkfs.ext4", "-q", "-F", "-L", name[:16], "-m", "1", "-U", fs_guid, "-E", "root_owner=0:0",
+                         "--", partition], timeout=DISK_MKFS_SECONDS, log=job.log)
+        if code:
+            raise Refused(f"Filsystemet kunne ikke laves: {last_line(out, 'mkfs.ext4 fejlede')}")
+    except (Refused, OSError) as exc:
+        if isinstance(exc, OSError):
+            job.say(f"{type(exc).__name__}: {exc}")
+            exc = Refused("Der kunne ikke skrives på disken. Tjek disken og kablet.")
+        if erased:
+            raise Refused(f"{str(exc).rstrip('.')}. Disken er delvist slettet: formatér den igen.") from None
+        raise exc from None
+    job.save(phase="formatted", uuid=fs_guid, title=spec.get("title"), min_free_gb=spec.get("min_free_gb"))
+    job.step("Tager drevet i brug")
+    run(["udevadm", "trigger", "--subsystem-match=block"], timeout=30)
+    disk_settle()
+    try:
+        with disk_lock(60):
+            disk_take(load_conf(), fs_guid, name, spec.get("title") or name, spec.get("min_free_gb", 5))
+    except (Refused, OSError) as exc:
+        why = str(exc) if isinstance(exc, Refused) else "Fejl på maskinen"
+        raise Refused(f"Disken er formateret, men kunne ikke tages i brug: {why.rstrip('.')}. "
+                      "Tryk Tag i brug på disksiden.") from None
+    job.save(phase="adopted")
+
+
+def disk_recover_format(conf, job):
+    """A format cut off by a power cut or a kill. Nothing can be undone; say how far it got and finish what is safe."""
+    phase = job.get("phase")
+    if phase == "wiping":
+        job["error"] = "Formateringen blev afbrudt, og disken er delvist slettet. Formatér den igen."
+    elif phase == "formatted" and job.get("uuid") and job.get("drive"):
+        job["error"] = "Disken er formateret, men ikke taget i brug. Tryk Tag i brug på disksiden."
+        try:
+            with disk_lock():
+                fresh = load_conf()
+                if job["drive"] not in disk_place_ids(fresh):
+                    disk_take(fresh, job["uuid"], job["drive"], job.get("title") or job["drive"],
+                              job.get("min_free_gb", 5))
+            job.update(state="ok", step="Færdig", error=None)
+        except (Refused, OSError):
+            pass
+    elif phase == "adopted":
+        job.update(state="ok", step="Færdig", error=None)
+    else:
+        job["error"] = "Formateringen kom ikke i gang. Der er ikke slettet noget."
+    save_job(job)
+
+
+def disk_command(conf, args):
+    if args == ["disks", "list"]:
+        return disk_list(conf)
+    actions = {"adopt": disk_adopt, "release": disk_release, "format": disk_format}
+    if len(args) != 2 or args[1] not in actions:
+        raise Refused("Ukendt handling")
+    req = read_stdin()
+    if not isinstance(req, dict):
+        raise Refused("Beskrivelsen er ikke gyldig")
+    return actions[args[1]](conf, req)
+
+
+HANDLERS["disks"] = disk_command
+WORK["disk-format"] = work_disk_format
+RECOVER["disk-format"] = disk_recover_format
+
+
+# ---- rootsrc/65_shares.py
+# Shared folders (Samba) and the users who may open them. Warden owns one file that smb.conf includes; nothing else of
+# Samba's setup is changed. Passwords only ever travel on standard input. Removing a share never deletes its files.
+#
+# For other modules: share_gid() (the group of the shared files), share_setup(conf) (after installing Samba),
+# share_folders(conf) (the folders that are shared now) and share_uses(conf, path) (names of shares below a folder).
+SHARE_STATE = "/etc/kiosk-warden/shares.json"
+SHARE_SMB_CONF = "/etc/samba/smb.conf"
+SHARE_OWN_CONF = "/etc/samba/kiosk-warden.conf"
+SHARE_MAP = "/etc/samba/kiosk-warden.users"
+SHARE_GROUP = "kw-share"
+SHARE_PREFIX = "kw-"
+SHARE_MARK = "Kiosk Warden share user"
+SHARE_TRASH = "Papirkurv"
+SHARE_USER = re.compile(r"[a-z][a-z0-9_-]{0,27}")
+SHARE_RESERVED_USERS = ("app", "apps", "disk", "feature", "files", "guest", "nobody", "root", "share", "store", "vm", "vms")
+SHARE_RESERVED_NAMES = ("admin$", "global", "homes", "ipc$", "print$", "printers")
+SHARE_PRIVATE = "127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 ::1 fe80::/10 fc00::/7"
+SHARE_TOPS = ("delt", "filer")  # the only folders that may be shared on a disk Warden also uses for other things
+SHARE_MAX = 64
+SHARE_MAX_USERS = 64
+SHARE_WATCH_UNIT = "kiosk-warden-share-watch"
+SHARE_NOT_INSTALLED = "Delte mapper er ikke installeret endnu. Tryk Installér under Funktioner."
+SHARE_BROKEN = "Indstillingerne for delte mapper kan ikke læses. Ret eller slet /etc/kiosk-warden/shares.json."
+SHARE_BUSY = "Delte mapper er i gang med noget andet. Vent lidt, og prøv igen."
+SHARE_UNKNOWN = "Den delte mappe findes ikke."
+SHARE_NO_USER = "Brugeren findes ikke."
+SHARE_REFUSED_CONF = "Samba afviste den nye opsætning, så den gamle bruges stadig."
+SHARE_NO_SMB_CONF = "Sambas opsætning mangler. Installér delte mapper igen."
+SHARE_NO_RELOAD = "Ændringen er gemt, men Samba kunne ikke genindlæse den. Genstart maskinen, hvis den ikke virker."
+SHARE_ONLY_READ = "Drevet lader kun delingsbrugerne læse, så ingen kan skrive i mappen endnu. Tag drevet i brug igen under Diske."
+SHARE_WHY = {
+    "ok": "", "full": "Disken er næsten fuld, så mappen kan kun læses lige nu. Ryd op på stedet.",
+    "nodrive": "Stedet kan ikke bruges. Er drevet sat i?", "missing": "Mappen findes ikke på disken.",
+    "link": "Mappen er blevet til en genvej, så den deles ikke.",
+    "empty": "Ingen har adgang. Vælg en bruger, ellers deles mappen ikke.",
+}
+
+
+def share_gid(create=True):
+    """The gid of kw-share, made when asked; None when it is not there."""
+    try:
+        return grp.getgrnam(SHARE_GROUP).gr_gid
+    except KeyError:
+        if not create:
+            return None
+    run(["groupadd", "--system", "--", SHARE_GROUP])
+    try:
+        return grp.getgrnam(SHARE_GROUP).gr_gid
+    except KeyError:
+        raise Refused("Gruppen til delte mapper kunne ikke oprettes.") from None
+
+
+def share_account(login):
+    try:
+        return pwd.getpwnam(login)
+    except KeyError:
+        return None
+
+
+def share_installed():
+    return all(shutil.which(name, path=ENV["PATH"]) for name in ("smbd", "testparm", "smbpasswd", "pdbedit"))
+
+
+def share_need_samba():
+    if not share_installed():
+        raise Refused(SHARE_NOT_INSTALLED)
+
+
+@contextlib.contextmanager
+def share_lock(wait=30):
+    with Lock("share-conf", wait) as lock:
+        if not lock.got:
+            raise Refused(SHARE_BUSY)
+        yield
+
+
+def share_write(path, data, mode):
+    """In one step, and nothing is left behind when the disk is full. An existing file keeps its mode and owner."""
+    folder = os.path.dirname(path)
+    tmp = os.path.join(folder, f".{os.path.basename(path)}.{os.getpid()}.tmp")
+    try:
+        old = os.stat(path)
+    except FileNotFoundError:
+        old = None
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            if old:
+                os.fchown(fh.fileno(), old.st_uid, old.st_gid)
+            os.fchmod(fh.fileno(), stat.S_IMODE(old.st_mode) if old else mode)
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+    dfd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+
+
+def share_bytes(path):
+    try:
+        with open(path, "rb") as fh:
+            return fh.read()
+    except FileNotFoundError:
+        return None
+
+
+# ---- names, folders and the saved state
+
+def share_name(value):
+    if not isinstance(value, str) or not 0 < len(value) <= 40 or not value[0].isalnum() or value != value.rstrip() \
+            or not all(c.isalnum() or c in " _-" for c in value):
+        raise Refused("Delingens navn må være højst 40 bogstaver, tal, mellemrum, - og _, og skal starte med et bogstav eller tal.")
+    if share_key(value) in SHARE_RESERVED_NAMES:
+        raise Refused("Det navn bruger Samba selv. Vælg et andet.")
+    return value
+
+
+def share_key(name):
+    """Samba compares names without case and without spaces."""
+    return "".join(str(name).split()).casefold()
+
+
+def share_part(part):
+    return 0 < len(part) <= 64 and part == part.strip() and not part.startswith(".") and part.casefold() != "lost+found" \
+        and all(c.isalnum() or c in " _-.@+(),&!" for c in part)
+
+
+def share_parts(folder):
+    """["delt", "Film"] from "delt/Film"; [] is the whole drive, written "/"."""
+    if folder == "/":
+        return []
+    parts = folder.split("/") if isinstance(folder, str) else []
+    if not parts or len(folder) > 200 or len(parts) > 6 or not all(share_part(p) for p in parts):
+        raise Refused("Mappens navn er ikke gyldigt.")
+    return parts
+
+
+def share_login_name(value):
+    if not isinstance(value, str) or not SHARE_USER.fullmatch(value) or value.startswith(SHARE_PREFIX):
+        raise Refused("Brugernavnet skal være små bogstaver a-z, tal, - og _, starte med et bogstav og være højst 28 tegn.")
+    if value in SHARE_RESERVED_USERS:
+        raise Refused("Det brugernavn er optaget. Vælg et andet.")
+    return value
+
+
+def share_password(value):
+    bad = "Adgangskoden skal være 8 til 127 tegn uden linjeskift."
+    if not isinstance(value, str) or not 8 <= len(value) <= 127 or any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise Refused(bad)
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise Refused(bad) from None
+    return value
+
+
+def share_state():
+    """Raises when the file is there but cannot be used, so a damaged file is never taken for "nothing is shared"."""
+    if not os.path.lexists(SHARE_STATE):
+        return {"v": 1, "users": {}, "shares": {}}
+    data = trusted_json(SHARE_STATE)
+    try:
+        users, shares = data["users"], data["shares"]
+        if data["v"] != 1:
+            raise ValueError
+        for name, row in users.items():
+            share_login_name(name)
+            if not isinstance(row["enabled"], bool):
+                raise ValueError
+        for key, row in shares.items():
+            share_parts(row["folder"])
+            if share_key(share_name(row["name"])) != key or not APP_ID.fullmatch(row["place"]) \
+                    or row["guest"] not in ("", "read", "write") \
+                    or not all(SHARE_USER.fullmatch(u) for u in row["read"] + row["write"]) \
+                    or not all(isinstance(row[k], bool) for k in ("time_machine", "recycle")):
+                raise ValueError
+            whole_number(row["tm_gb"], 0, 1_000_000, "tm_gb")
+    except (KeyError, TypeError, ValueError, AttributeError, Refused):
+        raise Refused(SHARE_BROKEN) from None
+    return data
+
+
+def share_save(state):
+    share_write(SHARE_STATE, (json.dumps(state, ensure_ascii=False, indent=1) + "\n").encode("utf-8"), 0o600)
+
+
+def share_place(conf, row):
+    return next((p for p in conf["places"] if p["id"] == row["place"]), None)
+
+
+def share_path(place_path, folder):
+    return os.path.join(place_path, *share_parts(folder))
+
+
+def share_is_drive(place):
+    return path_inside(place["path"], DRIVES)
+
+
+def share_warden_folders():
+    """Top folders Warden keeps its own things in: never shared as part of a whole drive."""
+    return {"vm", "vms", ".backup", ".removed"} | {s["id"] for s in all_specs() if isinstance(s.get("id"), str)}
+
+
+def share_folders(conf):
+    """[{name, place, folder, path, time_machine}] for the shares that are on the network now."""
+    state = share_state()
+    status = share_statuses(conf, state, set())
+    return [{"name": row["name"], "place": row["place"], "folder": row["folder"], "path": status[key][1],
+             "time_machine": row["time_machine"]}
+            for key, row in sorted(state["shares"].items()) if status[key][0] in ("ok", "full")]
+
+
+def share_uses(conf, path):
+    """Names of the shares on or below a folder, also when its drive is not there."""
+    where = {p["id"]: p["path"] for p in conf["bad_places"] + conf["places"] if p.get("path")}
+    return [row["name"] for row in share_state()["shares"].values()
+            if row["place"] in where and path_inside(share_path(where[row["place"]], row["folder"]), path)]
+
+
+# ---- what each share is right now, and the Samba file
+
+def share_status(conf, row, was_full):
+    """(state, path or None)"""
+    place = share_place(conf, row)
+    if not place:
+        return "nodrive", None
+    path = share_path(place["path"], row["folder"])
+    if not os.path.lexists(path):
+        return "missing", path
+    if os.path.realpath(path) != path or not os.path.isdir(path) or protected_path(path):
+        return "link", path
+    if not (row["read"] or row["write"] or row["guest"]):
+        return "empty", path
+    try:
+        free = free_gb(path)
+    except OSError:  # a drive on its way out
+        return "missing", path
+    # One GB of slack before it opens again, so it does not flap.
+    if free < place["min_free_gb"] + (1 if was_full else 0):
+        return "full", path
+    return "ok", path
+
+
+def share_statuses(conf, state, was_full):
+    return {key: share_status(conf, row, key in was_full) for key, row in state["shares"].items()}
+
+
+def share_was_full(text):
+    return set(re.findall(r"^# kw-full: (.+)$", text, re.M))
+
+
+def share_current_full():
+    return share_was_full((share_bytes(SHARE_OWN_CONF) or b"").decode("utf-8", "replace"))
+
+
+def share_xattr(path):
+    """Whether the filesystem stores extended attributes (exFAT does not). Only reads, so idle drives stay idle."""
+    try:
+        os.getxattr(path, "user.kiosk_warden")
+    except OSError as exc:
+        return exc.errno != errno.ENOTSUP
+    return True
+
+
+def share_foreign(main):
+    """(names of the sections in smb.conf itself, whether it has its own username map)."""
+    names = {share_key(n) for n in re.findall(r"^[ \t]*\[([^\]\n]+)\]", main, re.M)}
+    return names, bool(re.search(r"^[ \t]*username[ \t]*map[ \t]*=[ \t]*(?!%s[ \t]*$)\S" % re.escape(SHARE_MAP), main, re.M))
+
+
+def share_logins(state, own_map):
+    """{user: the name typed at the computer}. The short name only when no account of the machine has it."""
+    return {name: name if not own_map and share_account(name) is None else SHARE_PREFIX + name for name in state["users"]}
+
+
+def share_section(row, key, state_word, path):
+    users = sorted(set(row["read"]) | set(row["write"]))
+    names = lambda rows: " ".join(SHARE_PREFIX + u for u in sorted(rows))
+    full, guest = state_word == "full", row["guest"]
+    xattr = share_xattr(path)
+    vfs = ["fruit", "streams_xattr"] if xattr else []
+    trash = row["recycle"] and not row["time_machine"]
+    vfs += ["recycle"] if trash else []
+    lines = [f"[{row['name']}]", f"   path = {path}", "   browseable = yes",
+             f"   read only = {'no' if guest == 'write' and not full else 'yes'}",
+             f"   guest ok = {'yes' if guest else 'no'}"]
+    if users and not guest:  # without "valid users" everyone could get in, so such a share is left out in share_status
+        lines.append(f"   valid users = {names(users)}")
+    if row["write"] and not full:
+        lines.append(f"   write list = {names(row['write'])}")
+    if row["read"] and guest == "write":  # also when guests may write, these may only read
+        lines.append(f"   read list = {names(row['read'])}")
+    lines += [f"   force group = {SHARE_GROUP}", "   create mask = 0660", "   force create mode = 0660",
+              "   directory mask = 2770", "   force directory mode = 2770", "   wide links = no"]
+    if vfs:
+        lines.append(f"   vfs objects = {' '.join(vfs)}")
+    if not xattr:
+        lines += ["   ea support = no", "   store dos attributes = no"]
+    veto = sorted(f for f in share_warden_folders() if os.path.isdir(os.path.join(path, f))) if row["folder"] == "/" else []
+    if veto:
+        lines += [f"   veto files = /{'/'.join(veto)}/", "   delete veto files = no"]
+    if trash:
+        lines += [f"   recycle:repository = {SHARE_TRASH}", "   recycle:keeptree = yes", "   recycle:versions = yes",
+                  "   recycle:touch_mtime = yes", "   recycle:directory_mode = 2770", "   recycle:subdir_mode = 2770",
+                  "   recycle:exclude = *.tmp *.temp ~$* .DS_Store ._*"]
+    if row["time_machine"]:
+        lines += ["   fruit:time machine = yes", f"   fruit:time machine max size = {row['tm_gb']}G",
+                  "   durable handles = yes", "   kernel oplocks = no", "   kernel share modes = no",
+                  "   posix locking = no", "   inherit acls = yes"]
+    if full:
+        lines.append(f"# kw-full: {key}")
+    return "\n".join(lines) + "\n"
+
+
+def share_render(conf, state, main, was_full):
+    """(the text of Warden's file, the text of the username map)."""
+    foreign, own_map = share_foreign(main)
+    status = share_statuses(conf, state, was_full)
+    shown = [(key, row) for key, row in sorted(state["shares"].items()) if status[key][0] in ("ok", "full")]
+    logins = share_logins(state, own_map)
+    mapped = "".join(f"!{SHARE_PREFIX}{u} = {u}\n" for u, login in sorted(logins.items()) if login == u)
+    lines = [
+        "# Written by Kiosk Warden. Changes here are overwritten.", "[global]",
+        "   server role = standalone server", "   security = user",
+        f"   map to guest = {'Bad User' if any(row['guest'] for _, row in shown) else 'Never'}",
+        "   guest account = nobody", "   server min protocol = SMB3_00", "   ntlm auth = ntlmv2-only",
+        f"   hosts allow = {SHARE_PRIVATE}", "   hosts deny = ALL",
+        "   disable netbios = yes", "   smb ports = 445",
+        "   load printers = no", "   printing = bsd", "   printcap name = /dev/null", "   disable spoolss = yes",
+        "   usershare max shares = 0", "   usershare allow guests = no",
+        "   unix password sync = no", "   pam password change = no",
+        "   allow insecure wide links = no",
+        "   fruit:aapl = yes", "   fruit:model = MacSamba", "   fruit:nfs_aces = no",
+        "   fruit:posix_rename = yes", "   fruit:veto_appledouble = no", "   fruit:delete_empty_adfiles = yes",
+        "   fruit:wipe_intentionally_left_blank_rfork = yes"]
+    if not own_map:
+        lines.append(f"   username map = {SHARE_MAP}")
+    text = "\n".join(lines) + "\n"
+    for name in ("homes", "printers", "print$"):  # smb.conf's own; they stay in the file but are not offered
+        if share_key(name) in foreign:
+            text += f"\n[{name}]\n   available = no\n   browseable = no\n"
+    for key, row in shown:
+        text += "\n" + share_section(row, key, *status[key])
+    return text, mapped
+
+
+def share_sections(text):
+    """{name: lines} of the sections in Warden's file."""
+    found = {}
+    for block in re.split(r"^(?=\[)", text, flags=re.M)[1:]:
+        found[block[1:block.find("]")]] = block.strip()
+    return found
+
+
+def share_testparm(path):
+    code, out = run(["testparm", "-s", "--suppress-prompt", path], timeout=30)
+    return code == 0, out
+
+
+def share_close(names):
+    for name in sorted(names):
+        run(["smbcontrol", "smbd", "close-share", name], timeout=20)
+
+
+def share_apply(conf, state):
+    """Makes Samba match the state. The old setup stays when anything goes wrong. Returns a warning or None."""
+    main = share_bytes(SHARE_SMB_CONF)
+    if main is None:
+        raise Refused(SHARE_NO_SMB_CONF)
+    main_text = main.decode("utf-8", "surrogateescape")
+    old = (share_bytes(SHARE_OWN_CONF) or b"").decode("utf-8", "replace")
+    text, mapped = share_render(conf, state, main_text, share_was_full(old))
+    line = f"include = {SHARE_OWN_CONF}"
+    included = re.search(r"^[ \t]*include[ \t]*=[ \t]*%s[ \t]*$" % re.escape(SHARE_OWN_CONF), main_text, re.M)
+    if text == old and included and (share_bytes(SHARE_MAP) or b"") == mapped.encode():
+        return None
+    new = main_text if included else main_text.rstrip("\n") + f"\n\n# Kiosk Warden\n{line}\n"
+    real_main = os.path.realpath(SHARE_SMB_CONF)
+    candidate = SHARE_OWN_CONF + ".new"
+    trial = os.path.join(os.path.dirname(SHARE_OWN_CONF), ".kiosk-warden-test.conf")
+    try:
+        share_write(candidate, text.encode("utf-8"), 0o644)
+        os.chmod(candidate, 0o644)
+        tried = re.sub(r"^([ \t]*include[ \t]*=[ \t]*)%s[ \t]*$" % re.escape(SHARE_OWN_CONF),
+                       lambda m: m.group(1) + candidate, new, flags=re.M)
+        share_write(trial, tried.encode("utf-8", "surrogateescape"), 0o600)
+        # Warden's file alone shows mistakes of its own (testparm only warns about them); together with smb.conf it
+        # must be a setup Samba accepts.
+        own = share_testparm(candidate)[1]
+        good, out = share_testparm(trial)
+        if not good or re.search(r"unknown parameter|ignoring invalid|badly formed", own, re.I):
+            print(own[-2000:], out[-2000:], file=sys.stderr)
+            raise Refused(SHARE_REFUSED_CONF)
+        share_write(SHARE_MAP, mapped.encode("utf-8"), 0o644)
+        os.chmod(SHARE_MAP, 0o644)
+        os.replace(candidate, SHARE_OWN_CONF)
+        if not included:
+            backup = real_main + ".before-kiosk-warden"
+            if not os.path.lexists(backup):
+                share_write(backup, main, stat.S_IMODE(os.stat(real_main).st_mode))
+            share_write(real_main, new.encode("utf-8", "surrogateescape"), 0o644)
+    finally:
+        for path in (candidate, trial):
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(path)
+    code = 0  # a server that is not running reads the new file when it starts
+    if share_running():
+        code, _ = run(["systemctl", "reload-or-restart", "smbd.service"], timeout=60)
+    before, after = share_sections(old), share_sections(text)
+    share_close(name for name, block in before.items() if after.get(name) != block and name not in ("global", "homes", "printers", "print$"))
+    return SHARE_NO_RELOAD if code else None
+
+
+def share_running():
+    return not run(["systemctl", "is-active", "--quiet", "smbd.service"], timeout=30)[0]
+
+
+def share_services():
+    """Lets the servers run, only ever after Warden's setup is in place (the installer leaves them masked).
+    Returns a warning or None. wsdd only makes the machine show up in Windows, so it may fail."""
+    run(["systemctl", "unmask", "smbd.service"], timeout=60)
+    code, _ = run(["systemctl", "enable", "--now", "smbd.service"], timeout=60)
+    run(["systemctl", "unmask", "wsdd.service"], timeout=60)
+    run(["systemctl", "enable", "--now", "wsdd.service"], timeout=60)
+    return "Samba kunne ikke startes. Se systemets log." if code else None
+
+
+def share_watch_start():
+    """A timer that keeps the shares true to the disks: full, gone or back. Running already is fine."""
+    run(["systemd-run", "--quiet", "--collect", f"--unit={SHARE_WATCH_UNIT}", "--on-active=60", "--on-unit-active=60",
+         "--timer-property=AccuracySec=5", "--property=LogLevelMax=notice", HELPER, "share", "watch"], timeout=30)
+
+
+def share_reply(warning, **extra):
+    return {**extra, **({"warning": warning} if warning else {})}
+
+
+def share_setup(conf):
+    """Samba set up the way Warden wants it, and running. Also right after it is installed."""
+    share_need_samba()
+    with share_lock():
+        state = share_state()
+        share_gid()
+        warning = share_apply(conf, state)
+    run(["systemctl", "disable", "--now", "nmbd.service"], timeout=60)
+    run(["systemctl", "disable", "--now", "samba-ad-dc.service"], timeout=60)
+    failed = share_services()
+    if state["shares"]:
+        share_watch_start()
+    return share_reply(failed or warning)
+
+
+def share_watch(conf):
+    if not share_installed():
+        return {"changed": False}
+    with share_lock(5):
+        state = share_state()
+        if not state["shares"] and not os.path.exists(SHARE_OWN_CONF):
+            return {"changed": False}
+        before = share_bytes(SHARE_OWN_CONF)
+        share_apply(conf, state)
+        return {"changed": before != share_bytes(SHARE_OWN_CONF)}
+
+
+def share_at_boot(conf):
+    if share_installed() and os.path.lexists(SHARE_STATE):
+        share_watch(conf)
+        share_watch_start()
+
+
+# ---- shares
+
+def share_ip():
+    """The address on the home network, for computers that cannot use the name."""
+    code, out = run(["ip", "-j", "-4", "route", "get", "1.1.1.1"], timeout=10, merge=False)
+    try:
+        return str(ipaddress.IPv4Address(json.loads(out)[0]["prefsrc"])) if not code else ""
+    except (ValueError, KeyError, IndexError, TypeError):
+        return ""
+
+
+def share_addresses(ip, name=""):
+    host = socket.gethostname().split(".")[0].lower()
+    tail = "/" + urllib.parse.quote(name) if name else ""
+    win = "\\" + name if name else ""
+    return {"mac": f"smb://{host}.local{tail}", "windows": f"\\\\{host.upper()}{win}",
+            "mac_ip": f"smb://{ip}{tail}" if ip else "", "windows_ip": f"\\\\{ip}{win}" if ip else ""}
+
+
+def share_open(info, gid):
+    """Whether members of kw-share can open what has this stat, and change it."""
+    need = 0o7 if stat.S_ISDIR(info.st_mode) else 0o6
+    bits = (info.st_mode >> 3 if info.st_gid == gid else info.st_mode) & need
+    return bits == need
+
+
+def share_writable(path, gid):
+    try:
+        return share_open(os.stat(path), gid)
+    except OSError:
+        return False
+
+
+def share_needs_rights(path, gid):
+    try:
+        if not share_open(os.stat(path), gid):
+            return True
+        with os.scandir(path) as entries:
+            for number_, entry in enumerate(entries):
+                if number_ >= 200:
+                    break
+                if entry.name.startswith(".") or entry.name in share_warden_folders() or entry.name == "lost+found" \
+                        or entry.is_symlink():
+                    continue
+                if not share_open(entry.stat(follow_symlinks=False), gid):
+                    return True
+    except OSError:
+        pass
+    return False
+
+
+def share_view(conf, row, status, gid, ip):
+    state_word, path = status
+    place = share_place(conf, row)
+    view = {k: row[k] for k in ("name", "place", "folder", "read", "write", "guest", "time_machine", "tm_gb", "recycle")}
+    view.update(path=path, place_name=place["name"] if place else row["place"], state=state_word, why=SHARE_WHY[state_word],
+                needs_rights=state_word in ("ok", "full") and share_needs_rights(path, gid),
+                writable=state_word == "ok" and share_writable(path, gid),
+                **share_addresses(ip, row["name"]))
+    return view
+
+
+def share_overview(conf):
+    try:
+        state, broken = share_state(), ""
+    except Refused as exc:
+        state, broken = {"users": {}, "shares": {}}, str(exc)
+    installed = share_installed()
+    gid = share_gid(create=False)
+    status = share_statuses(conf, state, share_current_full())
+    ip = share_ip()
+    main = (share_bytes(SHARE_SMB_CONF) or b"").decode("utf-8", "replace")
+    logins = share_logins(state, share_foreign(main)[1])
+    known = set()
+    if installed:
+        code, out = run(["pdbedit", "-L"], timeout=30, merge=False)
+        known = {line.split(":")[0] for line in out.splitlines()} if not code else set()
+    users = [{"name": name, "account": SHARE_PREFIX + name, "login": logins[name], "enabled": row["enabled"],
+              "password_set": SHARE_PREFIX + name in known,
+              "shares": sorted(s["name"] for s in state["shares"].values() if name in s["read"] + s["write"])}
+             for name, row in sorted(state["users"].items())]
+    places = []
+    for place in conf["places"]:
+        why = "Delte mapper kan ikke ligge på systemdisken. Brug datadisken eller et drev." if place["id"] == "system" else ""
+        try:
+            free = round(free_gb(place["path"]), 1)
+        except OSError:
+            free = None
+        places.append({"id": place["id"], "name": place["name"], "path": place["path"], "free_gb": free,
+                       "min_free_gb": place["min_free_gb"], "drive": share_is_drive(place), "usable": not why, "why": why})
+    running = installed and share_running()
+    included = re.search(r"^[ \t]*include[ \t]*=[ \t]*%s[ \t]*$" % re.escape(SHARE_OWN_CONF), main, re.M)
+    return {"installed": installed, "running": running, "ready": bool(running and included), "broken": broken, "server": share_addresses(ip),
+            "trash": SHARE_TRASH, "places": places, "users": users,
+            "shares": [share_view(conf, row, status[key], gid, ip) for key, row in sorted(state["shares"].items())]}
+
+
+def share_trash_size(path):
+    total, seen = 0, 0
+    with contextlib.suppress(OSError):  # no trash folder yet
+        for _top, _dirs, files, fd in os.fwalk(os.path.join(path, SHARE_TRASH), follow_symlinks=False):
+            for name in files:
+                seen += 1
+                with contextlib.suppress(OSError):
+                    total += os.stat(name, dir_fd=fd, follow_symlinks=False).st_size
+            if seen > 100_000:
+                break
+    return total
+
+
+def share_find(state, name):
+    row = state["shares"].get(share_key(name)) if isinstance(name, str) else None
+    if not row:
+        raise Refused(SHARE_UNKNOWN)
+    return row
+
+
+def share_get(conf, raw):
+    state = share_state()
+    row = share_find(state, raw.get("name"))
+    status = share_status(conf, row, share_key(row["name"]) in share_current_full())
+    view = share_view(conf, row, status, share_gid(create=False), share_ip())
+    if status[0] in ("ok", "full", "empty"):
+        view["trash_bytes"] = share_trash_size(status[1])
+    return {"share": view}
+
+
+def share_access(raw, state, old=None):
+    """Who may do what, from the request (missing fields keep what the share has)."""
+    old = old or {"read": [], "write": [], "guest": "", "time_machine": False, "tm_gb": 0, "recycle": True}
+    row = {k: raw.get(k, old[k]) for k in ("read", "write", "guest", "time_machine", "tm_gb", "recycle")}
+    for key in ("read", "write"):
+        if not isinstance(row[key], list) or len(row[key]) > SHARE_MAX_USERS or \
+                not all(isinstance(u, str) and u in state["users"] for u in row[key]):
+            raise Refused("Listen over brugere er ikke gyldig. Opret brugeren først.")
+    row["write"] = sorted(set(row["write"]))
+    row["read"] = sorted(set(row["read"]) - set(row["write"]))
+    if row["guest"] not in ("", "read", "write"):
+        raise Refused("Gæsteadgang skal være ingen, læse eller skrive.")
+    if not isinstance(row["time_machine"], bool) or not isinstance(row["recycle"], bool):
+        raise Refused("Time Machine og papirkurv skal være til eller fra.")
+    if not (row["read"] or row["write"] or row["guest"]):
+        raise Refused("Vælg mindst én bruger, eller tillad gæster.")
+    if row["guest"] and row["guest"] != old["guest"] and raw.get("accept") is not True:
+        raise Refused("Med gæsteadgang kan alle på netværket åbne mappen uden adgangskode. Bekræft, at du vil det.")
+    if row["time_machine"]:
+        if row["guest"] or not row["write"]:
+            raise Refused("Time Machine kræver en bruger, der må skrive, og ingen gæsteadgang.")
+        whole_number(row["tm_gb"], 10, 100_000, "Grænsen for Time Machine i GB")
+        row["recycle"] = False
+    else:
+        row["tm_gb"] = 0
+    return row
+
+
+def share_check_time_machine(row, place, path):
+    if not row["time_machine"]:
+        return
+    if not share_xattr(path):
+        raise Refused("Drevets filsystem kan ikke bruges til Time Machine. Brug et drev med ext4, xfs eller btrfs.")
+    if row["tm_gb"] > shutil.disk_usage(path).total / 1e9 - place["min_free_gb"]:
+        raise Refused("Time Machine-grænsen er større, end der er plads til på stedet.")
+
+
+def share_reachable(place, path, gid):
+    """Everyone on the way to the share must be able to pass through. Only the place's own folder is opened for that."""
+    folder = os.path.dirname(path) if path != "/" else "/"
+    while True:
+        info = os.stat(folder)
+        passes = info.st_mode & (0o010 if info.st_gid == gid else 0o001)
+        if not passes and folder == place["path"]:
+            os.chmod(folder, stat.S_IMODE(info.st_mode) | 0o001)
+        elif not passes and path_inside(folder, place["path"]):
+            raise Refused("En mappe over den delte er lukket for delingsbrugerne. Vælg en anden mappe.")
+        elif not passes:
+            raise Refused(f"Delingsbrugerne kan ikke komme forbi {folder}. Giv mappen adgang for alle (chmod o+x).")
+        if folder == "/":
+            return
+        folder = os.path.dirname(folder)
+
+
+def share_new_folder(conf, raw, name, state):
+    """Checks the wanted folder and returns (place, folder, path)."""
+    place = place_of(conf, raw.get("place"))
+    if place["id"] == "system":
+        raise Refused("Delte mapper kan ikke ligge på systemdisken. Brug datadisken eller et drev.")
+    folder = raw.get("folder") or f"delt/{name}"
+    parts = share_parts(folder)
+    if not share_is_drive(place) and (not parts or parts[0] not in SHARE_TOPS or parts == ["delt"]):
+        raise Refused("På dette sted skal mappen ligge under delt/ eller filer/.")
+    if parts and parts[0] in share_warden_folders():
+        raise Refused("Mappen bruges af Warden til apps eller maskiner og kan ikke deles.")
+    if not parts and any(os.path.lexists(os.path.join(place["path"], f)) for f in share_warden_folders()):
+        raise Refused("Drevet indeholder apps eller maskiner, så hele drevet kan ikke deles. Vælg en mappe.")
+    path = os.path.join(place["path"], *parts)
+    if protected_path(path):
+        raise Refused("Mappen rummer reservens data og kan ikke deles.")
+    for row in state["shares"].values():
+        other = share_place(conf, row)
+        if other and path_overlaps(path, share_path(other["path"], row["folder"])):
+            raise Refused(f"Mappen overlapper den delte mappe {row['name']}. Vælg en anden mappe.")
+    return place, "/".join(parts) or "/", path
+
+
+def share_make_folder(place, folder, path, gid):
+    """Returns the folders that were made, outermost first. Never follows a link."""
+    parts, made = share_parts(folder), []
+    for number_ in range(len(parts)):
+        step = os.path.join(place["path"], *parts[:number_ + 1])
+        if not os.path.lexists(step):
+            made.append(step)
+    try:
+        fd = open_dir(place["path"], *parts, create=True, mode=0o755)
+    except OSError as exc:
+        share_unmake(made)
+        raise Refused(f"Mappen kunne ikke oprettes: {exc.strerror}") from None
+    except Refused:
+        share_unmake(made)
+        raise
+    try:
+        info = os.fstat(fd)
+        mode = 0o2770 if path in made else stat.S_IMODE(info.st_mode) | 0o2070
+        for change in (lambda: os.fchown(fd, -1, gid), lambda: os.fchmod(fd, mode)):
+            with contextlib.suppress(PermissionError):  # NTFS and exFAT decide this when they are mounted
+                change()
+        info = os.fstat(fd)
+    finally:
+        os.close(fd)
+    if (info.st_mode >> 3 if info.st_gid == gid else info.st_mode) & 0o5 != 0o5:  # not even to read
+        share_unmake(made)
+        raise Refused("Drevet styrer selv rettighederne og lukker delingsbrugerne ude. Tag drevet i brug igen under Diske.")
+    return made
+
+
+def share_unmake(made):
+    for folder in reversed(made):
+        with contextlib.suppress(OSError):  # only when empty
+            os.rmdir(folder)
+
+
+def share_commit(conf, state, before):
+    """Saves and applies; the earlier state comes back when Samba does not get the new one."""
+    share_save(state)
+    try:
+        return share_apply(conf, state)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            share_save(before)
+        raise
+
+
+def share_add(conf, raw):
+    share_need_samba()
+    name = share_name(raw.get("name"))
+    with share_lock():
+        state = share_state()
+        before = copy.deepcopy(state)
+        key = share_key(name)
+        main = (share_bytes(SHARE_SMB_CONF) or b"").decode("utf-8", "replace")
+        if key in state["shares"] or key in share_foreign(main)[0]:
+            raise Refused("Der er allerede en delt mappe med det navn.")
+        if len(state["shares"]) >= SHARE_MAX:
+            raise Refused("Der kan ikke være flere delte mapper.")
+        access = share_access(raw, state)
+        place, folder, path = share_new_folder(conf, raw, name, state)
+        gid = share_gid()
+        made = share_make_folder(place, folder, path, gid)
+        try:
+            share_reachable(place, path, gid)
+            share_check_time_machine(access, place, path)
+            writable = share_writable(path, gid)
+            if access["time_machine"] and not writable:
+                raise Refused(SHARE_ONLY_READ)
+            state["shares"][key] = {"name": name, "place": place["id"], "folder": folder, **access}
+            warning = share_commit(conf, state, before)
+        except BaseException:
+            share_unmake(made)
+            raise
+    warning = share_services() or warning
+    share_watch_start()
+    if not writable and (access["write"] or access["guest"] == "write"):
+        warning = warning or SHARE_ONLY_READ
+    return share_reply(warning, needs_rights=share_needs_rights(path, gid), addresses=share_addresses(share_ip(), name))
+
+
+def share_edit(conf, raw):
+    share_need_samba()
+    with share_lock():
+        state = share_state()
+        before = copy.deepcopy(state)
+        row = share_find(state, raw.get("name"))
+        for key in ("place", "folder"):
+            if raw.get(key) not in (None, "", row[key]):
+                raise Refused("Stedet og mappen kan ikke ændres. Fjern delingen, og opret den igen.")
+        access = share_access(raw, state, row)
+        place = share_place(conf, row)
+        if access["time_machine"] and (access["tm_gb"] != row["tm_gb"] or not row["time_machine"]):
+            if not place or share_status(conf, row, False)[0] not in ("ok", "full", "empty"):
+                raise Refused("Mappen kan ikke nås lige nu, så Time Machine kan ikke ændres.")
+            share_check_time_machine(access, place, share_path(place["path"], row["folder"]))
+        row.update(access)
+        return share_reply(share_commit(conf, state, before))
+
+
+def share_remove(conf, raw):
+    share_need_samba()
+    with share_lock():
+        state = share_state()
+        before = copy.deepcopy(state)
+        row = share_find(state, raw.get("name"))
+        del state["shares"][share_key(row["name"])]
+        return share_reply(share_commit(conf, state, before))
+
+
+def share_job(conf, what, raw):
+    """"Fix the rights" and "empty the trash" may take long, so they are jobs."""
+    state = share_state()
+    row = share_find(state, raw.get("name"))
+    if share_status(conf, row, False)[0] not in ("ok", "full", "empty"):
+        raise Refused("Mappen kan ikke nås lige nu. Sæt drevet i, og prøv igen.")
+    return queue_job(conf, "share", what, {"name": row["name"]})
+
+
+def share_job_folder(conf, spec):
+    """(row, fd of the shared folder), checked again when the job runs."""
+    row = share_find(share_state(), (spec or {}).get("name"))
+    if share_status(conf, row, False)[0] not in ("ok", "full", "empty"):
+        raise Refused("Mappen kan ikke nås lige nu. Sæt drevet i, og prøv igen.")
+    return row, open_dir(share_place(conf, row)["path"], *share_parts(row["folder"]))
+
+
+def share_fix_one(name, dirfd, gid, device):
+    """1 changed, 0 fine or left alone, -1 could not."""
+    try:
+        info = os.stat(name, dir_fd=dirfd, follow_symlinks=False)
+        folder = stat.S_ISDIR(info.st_mode)
+        if not (folder or stat.S_ISREG(info.st_mode)) or info.st_dev != device:
+            return 0
+        # A file with several names may also be reachable from outside the share, and set-id files are never opened up.
+        if not folder and (info.st_nlink > 1 or info.st_mode & (stat.S_ISUID | stat.S_ISGID)):
+            return 0
+        if info.st_gid == gid and share_open(info, gid) and (not folder or info.st_mode & stat.S_ISGID):
+            return 0
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dirfd)
+        try:
+            now_ = os.fstat(fd)
+            if (now_.st_ino, now_.st_dev, stat.S_IFMT(now_.st_mode)) != (info.st_ino, info.st_dev, stat.S_IFMT(info.st_mode)) \
+                    or not folder and now_.st_nlink > 1:
+                return 0
+            os.fchown(fd, -1, gid)
+            os.fchmod(fd, stat.S_IMODE(now_.st_mode) | (0o2070 if folder else 0o060))
+        finally:
+            os.close(fd)
+    except OSError:
+        return -1
+    return 1
+
+
+def share_work_rights(conf, job, spec):
+    row, top = share_job_folder(conf, spec)
+    try:
+        gid, device = share_gid(), os.fstat(top).st_dev
+        skip = share_warden_folders() if row["folder"] == "/" else set()
+        job.step("Retter rettigheder")
+        changed = failed = seen = 0
+        done = share_fix_one(".", top, gid, device)
+        changed, failed = changed + (done > 0), failed + (done < 0)
+        for root, dirs, files, fd in os.fwalk(".", dir_fd=top, follow_symlinks=False):
+            if root == ".":
+                dirs[:] = [d for d in dirs if d not in skip and d != "lost+found"]
+                files = [f for f in files if f not in skip]
+            for name in dirs + files:
+                done = share_fix_one(name, fd, gid, device)
+                changed, failed, seen = changed + (done > 0), failed + (done < 0), seen + 1
+                if seen % 5000 == 0:
+                    job.say(f"{seen} filer og mapper gennemgået")
+        job.say(f"{changed} rettet, {failed} kunne ikke rettes, {seen} gennemgået")
+    finally:
+        os.close(top)
+    if failed and not changed:
+        raise Refused("Drevet tillader ikke at rettighederne ændres. Tag drevet i brug igen under Diske.")
+
+
+def share_work_empty(conf, job, spec):
+    _row, top = share_job_folder(conf, spec)
+    try:
+        job.step("Tømmer papirkurven")
+        try:
+            info = os.stat(SHARE_TRASH, dir_fd=top, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        try:
+            if stat.S_ISDIR(info.st_mode):
+                shutil.rmtree(SHARE_TRASH, dir_fd=top)  # does not follow links
+            else:
+                os.unlink(SHARE_TRASH, dir_fd=top)
+        except OSError as exc:
+            raise Refused(f"Papirkurven kunne ikke tømmes helt: {exc.strerror}") from None
+    finally:
+        os.close(top)
+
+
+# ---- users
+
+def share_set_password(account, password):
+    """smbpasswd reads it twice from standard input; it is never an argument and never logged."""
+    try:
+        done = subprocess.run(["smbpasswd", "-s", "-a", account], input=f"{password}\n{password}\n".encode("utf-8"),
+                              env=ENV, capture_output=True, timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        done = None
+    if done is None or done.returncode:
+        raise Refused("Samba kunne ikke gemme adgangskoden.")
+
+
+def share_delete_account(account):
+    """Takes away the login first, then the account. Only accounts made here are ever removed."""
+    found = share_account(account)
+    if found and found.pw_gecos.split(",")[0] != SHARE_MARK:
+        return
+    code, out = run(["pdbedit", "-L"], timeout=30, merge=False)
+    if code or any(line.split(":")[0] == account for line in out.splitlines()):
+        if run(["pdbedit", "-x", "-u", account], timeout=60)[0]:
+            raise Refused("Samba kunne ikke fjerne brugerens adgang. Prøv igen.")
+    if found:
+        run(["userdel", "--", account], timeout=60)
+        if share_account(account):
+            raise Refused("Brugerens konto kunne ikke slettes. Prøv igen om lidt.")
+
+
+def share_user_add(conf, raw):
+    share_need_samba()
+    name, password = share_login_name(raw.get("name")), share_password(raw.get("password"))
+    with share_lock():
+        state = share_state()
+        before = copy.deepcopy(state)
+        if name in state["users"]:
+            raise Refused("Der er allerede en bruger med det navn.")
+        if len(state["users"]) >= SHARE_MAX_USERS:
+            raise Refused("Der kan ikke være flere brugere.")
+        account = SHARE_PREFIX + name
+        found = share_account(account)
+        if found and found.pw_gecos.split(",")[0] != SHARE_MARK:
+            raise Refused("Maskinen har allerede en konto med det navn, som ikke er lavet her. Vælg et andet navn.")
+        share_gid()
+        if not found:  # one left by a power cut halfway is simply used again
+            run(["useradd", "--no-create-home", "--no-user-group", "--home-dir", "/nonexistent", "--shell",
+                 "/usr/sbin/nologin", "--gid", SHARE_GROUP, "--comment", SHARE_MARK, "--", account], timeout=60)
+            if not share_account(account):
+                raise Refused("Brugerens konto kunne ikke oprettes.")
+        try:
+            share_set_password(account, password)
+            state["users"][name] = {"enabled": True}
+            run(["smbpasswd", "-e", account], timeout=60)
+            warning = share_commit(conf, state, before)
+        except BaseException:
+            with contextlib.suppress(Refused, OSError):
+                share_delete_account(account)
+            raise
+        warning = share_services() or warning
+        main = (share_bytes(SHARE_SMB_CONF) or b"").decode("utf-8", "replace")
+        return share_reply(warning, user={"name": name, "login": share_logins(state, share_foreign(main)[1])[name]})
+
+
+def share_known(state, raw):
+    name = raw.get("name")
+    if not isinstance(name, str) or name not in state["users"]:
+        raise Refused(SHARE_NO_USER)
+    return name
+
+
+def share_close_for(state, name):
+    """Open connections outlive a changed password, so the user's shares are reopened."""
+    share_close(row["name"] for row in state["shares"].values() if row["guest"] or name in row["read"] + row["write"])
+
+
+def share_user_password(conf, raw):
+    share_need_samba()
+    password = share_password(raw.get("password"))
+    with share_lock():
+        state = share_state()
+        name = share_known(state, raw)
+        account = SHARE_PREFIX + name
+        if not share_account(account):
+            raise Refused("Brugerens konto mangler. Slet brugeren, og opret den igen.")
+        share_set_password(account, password)
+        if not state["users"][name]["enabled"]:
+            run(["smbpasswd", "-d", account], timeout=60)
+        share_close_for(state, name)
+        return {}
+
+
+def share_user_enable(conf, raw):
+    share_need_samba()
+    enabled = raw.get("enabled")
+    if not isinstance(enabled, bool):
+        raise Refused("Brugeren skal være til eller fra.")
+    with share_lock():
+        state = share_state()
+        name = share_known(state, raw)
+        if run(["smbpasswd", "-e" if enabled else "-d", SHARE_PREFIX + name], timeout=60)[0]:
+            raise Refused("Samba kunne ikke ændre brugeren. Sæt en ny adgangskode, og prøv igen.")
+        state["users"][name]["enabled"] = enabled
+        share_save(state)
+        if not enabled:
+            share_close_for(state, name)
+        return {}
+
+
+def share_user_remove(conf, raw):
+    share_need_samba()
+    with share_lock():
+        state = share_state()
+        name = share_known(state, raw)
+        share_delete_account(SHARE_PREFIX + name)  # first: whatever happens next, this login is gone
+        share_close_for(state, name)
+        del state["users"][name]
+        for row in state["shares"].values():
+            row["read"] = [u for u in row["read"] if u != name]
+            row["write"] = [u for u in row["write"] if u != name]
+        share_save(state)
+        warning = share_apply(conf, state)
+        empty = sorted(r["name"] for r in state["shares"].values() if not (r["read"] or r["write"] or r["guest"]))
+        return share_reply(warning, no_access=empty)
+
+
+SHARE_ACTIONS = {"add": share_add, "edit": share_edit, "remove": share_remove, "get": share_get,
+                 "rights": lambda conf, raw: share_job(conf, "share-rights", raw),
+                 "empty": lambda conf, raw: share_job(conf, "share-empty", raw),
+                 "user-add": share_user_add, "user-password": share_user_password,
+                 "user-enable": share_user_enable, "user-remove": share_user_remove}
+
+
+def share_command(conf, args):
+    what = args[1] if len(args) == 2 else ""
+    if what == "status":
+        return share_overview(conf)
+    if what == "setup":
+        return share_setup(conf)
+    if what == "watch":
+        return share_watch(conf)
+    if what not in SHARE_ACTIONS:
+        raise Refused("Ukendt handling")
+    raw = read_stdin()
+    if not isinstance(raw, dict):
+        raise Refused("Beskrivelsen er ikke gyldig")
+    return SHARE_ACTIONS[what](conf, raw)
+
+
+HANDLERS["share"] = share_command
+WORK["share-rights"] = share_work_rights
+WORK["share-empty"] = share_work_empty
+AT_BOOT.append(share_at_boot)
+
+
+# ---- rootsrc/66_files.py
+# Files: only the shared folders and "filer/" on each place. Root does no more than open a root folder; every file is then
+# touched as kw-files:kw-share, relative to that open folder and never through a link.
+FILE_USER = "kw-files"
+FILE_GROUP = "kw-share"
+FILE_FOLDER = "filer"
+FILE_TRASH = "Papirkurv"  # one at the top of each root, the same as Samba's recycle bin; mirrors where things came from
+FILE_HIDDEN = ".kw-"
+FILE_STAGING = ".kw-upload"  # uploads are written here and get their real name only when complete
+FILE_UPLOAD_PART = ".kw-upload-"
+FILE_COPY_PART = ".kw-part-"
+FILE_JOBS = ("file-copy", "file-move", "file-delete")
+FILE_STDIN, FILE_STDOUT = 0, 1
+FILE_CHUNK = 1024 * 1024
+FILE_MAX_UPLOAD = 50 * 1000 ** 3
+FILE_CHECK_BYTES = 256 * 1024 * 1024  # how often the free space is looked at while writing
+FILE_MAX_PATH = 2000
+FILE_MAX_DEPTH = 100
+FILE_MAX_ITEMS = 500
+FILE_MAX_ZIP = 100
+FILE_LIST_MAX = 5000
+FILE_SEARCH_HITS = 500
+FILE_SEARCH_SEEN = 200_000
+FILE_SEARCH_SECONDS = 20
+FILE_THUMB_BYTES = 25 * 1000 * 1000
+FILE_SWEEP_AGE = 60
+FILE_IMAGE_NAME = re.compile(r".*\.(png|jpe?g|gif|webp)", re.I | re.S)
+
+FILE_NO_ROOT = "Mappen er ikke delt eller findes ikke længere. Genindlæs siden."
+FILE_BAD_PATH = "Stien til filen er ikke gyldig."
+FILE_BAD_NAME = "Navnet kan ikke bruges. Undgå skråstreg og meget lange navne."
+FILE_BAD_REQUEST = "Forespørgslen om filer mangler oplysninger. Genindlæs siden og prøv igen."
+FILE_GONE = "Filen eller mappen findes ikke længere. Genindlæs listen."
+FILE_EXISTS = "Der findes allerede noget med det navn. Vælg et andet navn, eller flyt det gamle først."
+FILE_LINK = "Genveje kan ikke åbnes eller følges."
+FILE_SHARED = "Mappen er delt eller indeholder en delt mappe. Fjern delingen først."
+FILE_INSIDE = "En mappe kan ikke lægges ind i sig selv."
+FILE_SAME = "Filen ligger allerede i den mappe."
+FILE_READONLY = "Ingen adgang til at skrive her. Filerne tilhører en anden bruger, eller drevet kan kun læses."
+FILE_NO_ROOM = "Der er ikke plads nok på drevet. Der skal blive ved med at være ledig plads til reserven og systemet."
+FILE_CUT = "Overførslen blev afbrudt, før hele filen var modtaget. Prøv igen."
+FILE_TOO_BIG = "Filen er større end 50 GB. Del den op, eller kopiér den over netværksdelingen."
+FILE_TOO_DEEP = "Mapperne ligger for dybt inde i hinanden."
+FILE_MOUNT = "Mappen er et andet drev, der er monteret her. Den kan ikke slettes."
+FILE_OTHER_DRIVE = "Det ligger på et andet drev end papirkurven. Vælg Slet permanent."
+FILE_NO_TRASH = "Papirkurven kan ikke bruges i denne mappe. Vælg Slet permanent."
+FILE_NOT_FILE = "Det er ikke en almindelig fil."
+FILE_NO_THUMB = "Der kan ikke vises et lille billede af den fil."
+FILE_NO_USER = "Brugeren til filer kunne ikke oprettes. Se systemets log."
+FILE_DIED = "Filhandlingen blev afbrudt. Se systemets log, og prøv igen."
+FILE_FOREIGN = "Mappen filer på stedet tilhører noget andet (fx en app med navnet filer). Flyt eller omdøb den først."
+FILE_UNKNOWN_JOB = "Ukendt job."
+FILE_LEFT = "Alt er kopieret, men noget blev også liggende, hvor det var: det blev ændret imens, eller må ikke slettes."
+FILE_SKIPPED = "Særlige filer (fx forbindelser til programmer) blev sprunget over."
+
+
+# ---------------------------------------------------------------- who we are and where we may go
+
+def file_identity():
+    """(uid, gid) every file is touched as. The user and the group are made the first time they are needed."""
+    def group():
+        try:
+            return grp.getgrnam(FILE_GROUP).gr_gid
+        except KeyError:
+            return None
+
+    def user():
+        try:
+            return pwd.getpwnam(FILE_USER).pw_uid
+        except KeyError:
+            return None
+
+    gid = group()
+    if gid is None:
+        run(["groupadd", "--system", FILE_GROUP])
+        gid = group()
+    uid = user()
+    if uid is None and gid is not None:
+        run(["useradd", "--system", "--gid", FILE_GROUP, "--no-create-home", "--home-dir", "/nonexistent",
+             "--shell", "/usr/sbin/nologin", FILE_USER])
+        uid = user()
+    if not uid or not gid:  # also never root
+        raise Refused(FILE_NO_USER)
+    return uid, gid
+
+
+def file_drop(identity=None):
+    """Gives up root for good. Fails closed: nothing is touched unless the process is exactly the files user."""
+    uid, gid = identity or file_identity()
+    try:
+        if os.geteuid() == 0:
+            os.setgroups([gid])
+            os.setgid(gid)
+            os.setuid(uid)
+    except OSError:
+        raise Refused(FILE_NO_USER) from None
+    if os.geteuid() != uid or os.geteuid() == 0:
+        raise Refused(FILE_NO_USER)
+    os.umask(0o007)
+
+
+def file_error(exc):
+    return {errno.ENOSPC: "Disken er fuld. Slet noget, eller vælg et andet sted.",
+            errno.EDQUOT: "Disken er fuld. Slet noget, eller vælg et andet sted.",
+            errno.EACCES: FILE_READONLY, errno.EPERM: FILE_READONLY, errno.EROFS: FILE_READONLY,
+            errno.ENOENT: FILE_GONE, errno.EEXIST: FILE_EXISTS, errno.ENOTEMPTY: FILE_EXISTS,
+            errno.ELOOP: FILE_LINK, errno.ENAMETOOLONG: FILE_BAD_NAME, errno.EINVAL: "Navnet kan ikke bruges på det drev.",
+            errno.EXDEV: "Det ligger på to forskellige drev. Kopiér det i stedet, og slet originalen bagefter.", errno.EFBIG: "Filen er for stor til drevets filsystem.",
+            errno.EIO: "Drevet gav en læse- eller skrivefejl. Tjek drevet under Diske.",
+            errno.EBUSY: "Mappen er i brug. Prøv igen om lidt."}.get(exc.errno, "Filhandlingen lykkedes ikke.")
+
+
+@contextlib.contextmanager
+def file_errors():
+    try:
+        yield
+    except OSError as exc:
+        raise Refused(file_error(exc)) from None
+
+
+def file_as_user(work, on_progress=None):
+    """work(report) in a child that is no longer root; returns what it returns. The parent stays root (job files)."""
+    identity = file_identity()
+    reader, writer = os.pipe()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.close(reader)
+
+            def send(message):
+                file_write(writer, (json.dumps(message) + "\n").encode("ascii"))
+
+            try:
+                file_drop(identity)
+                send({"done": work(lambda progress: send({"progress": progress}))})
+            except Refused as exc:
+                send({"refused": str(exc)})
+            except OSError as exc:
+                send({"refused": file_error(exc)})
+            except BaseException:
+                print(traceback.format_exc(), file=sys.stderr, flush=True)
+                send({"refused": FILE_DIED})
+        finally:
+            os._exit(0)
+    os.close(writer)
+    last = None
+    try:
+        with os.fdopen(reader, "rb") as fh:
+            for line in fh:
+                try:
+                    message = json.loads(line)
+                except ValueError:  # cut off: the child was killed
+                    break
+                if "progress" not in message:
+                    last = message
+                elif on_progress:
+                    on_progress(message["progress"])
+    finally:
+        os.waitpid(pid, 0)
+    if last is None:
+        raise Refused(FILE_DIED)
+    if "refused" in last:
+        raise Refused(last["refused"])
+    return last["done"]
+
+
+def file_share_roots(conf):
+    """[{id, name, path, time_machine, deny}] of the folders that are shared now, from share_folders() of the shares
+    module when it is there. deny: Warden's own top folders in a share of a whole drive."""
+    source = globals().get("share_folders")
+    if not callable(source):
+        return []
+    try:
+        rows, found = source(conf), []
+        for row in rows:
+            name, path = row.get("name"), row.get("path")
+            if isinstance(name, str) and name and isinstance(path, str):
+                own = globals().get("share_warden_folders")
+                found.append({"id": name, "name": name, "path": path, "time_machine": row.get("time_machine") is True,
+                              "deny": set(own()) if row.get("folder") == "/" and callable(own) else set()})
+        return found
+    except Exception:  # a broken share list must not take the places' files with it
+        print(traceback.format_exc(), file=sys.stderr)
+        return []
+
+
+def file_share_place(conf, path):
+    """The place a shared folder lies in, or None when it may not be opened."""
+    if not path.startswith("/") or "\0" in path or os.path.normpath(path) != path or protected_path(path):
+        return None
+    homes = [p for p in conf["places"] if path_inside(path, p["path"])]
+    if not homes:
+        return None
+    place = max(homes, key=lambda p: len(p["path"]))
+    rest = path[len(place["path"]):].strip("/")
+    if rest.startswith(".") or (place["path"] == DATA and not rest):  # app backups and removed data
+        return None
+    return place
+
+
+def file_roots(conf):
+    rows = []
+    for share in file_share_roots(conf):
+        place = file_share_place(conf, share["path"])
+        if place:
+            rows.append({"id": "share:" + share["id"], "name": share["name"], "path": share["path"], "kind": "share",
+                         "place": place["id"], "spare": place["min_free_gb"], "deny": share["deny"],
+                         "time_machine": share["time_machine"]})
+    for place in conf["places"]:
+        rows.append({"id": "place:" + place["id"], "name": place["name"], "path": os.path.join(place["path"], FILE_FOLDER),
+                     "kind": "place", "place": place["id"], "spare": place["min_free_gb"], "deny": set(),
+                     "time_machine": False})
+    return rows
+
+
+def file_make_folder(conf, row):
+    """<place>/filer, made by root. A place is only root's to write in, so nobody can swap it under our feet."""
+    path = row["path"]
+    app = read_spec(FILE_FOLDER)
+    if app and (app.get("place") or "system") == row["place"]:
+        raise Refused(FILE_FOREIGN)
+    if os.path.dirname(path) == DATA:
+        data_root()
+    _uid, gid = file_identity()
+    passing = 0  # "others may pass through", which the shares module sets where Samba needs it, is kept
+    try:
+        os.mkdir(path, 0o770)
+    except FileExistsError:
+        info = os.lstat(path)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, ROOT_UID):
+            raise Refused(FILE_FOREIGN) from None
+        if info.st_gid == gid and info.st_mode & 0o2770 == 0o2770 and not info.st_mode & 0o006:
+            return
+        passing = info.st_mode & 0o001
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for change in (lambda: os.fchown(fd, -1, gid), lambda: os.fchmod(fd, 0o2770 | passing)):
+            try:
+                change()
+            except OSError:  # exfat and ntfs: the mount options decide who may write
+                pass
+    finally:
+        os.close(fd)
+
+
+def file_root(conf, rid, make=True, rows=None):
+    """(row, open folder) of one root. Call it as root; everything below is done relative to the folder."""
+    row = next((r for r in (file_roots(conf) if rows is None else rows) if r["id"] == rid), None)
+    if not row:
+        raise Refused(FILE_NO_ROOT)
+    path = row["path"]
+    with file_errors():
+        if protected_path(path):
+            raise Refused(FILE_NO_ROOT)
+        if row["kind"] == "place" and make:
+            file_make_folder(conf, row)
+        return row, open_dir("/", *path.strip("/").split("/"))
+
+
+# ---------------------------------------------------------------- names and folders
+
+def file_text_ok(text):
+    return not any(c == "\0" or "\ud800" <= c <= "\udfff" for c in text)
+
+
+def file_parts(path, allow_empty=True, row=None):
+    """The names of a path below a root. No "..", nothing of ours, nothing that is not text."""
+    if path in (None, "", "/") and allow_empty:
+        return []
+    if not isinstance(path, str) or not file_text_ok(path) or len(path.encode()) > FILE_MAX_PATH:
+        raise Refused(FILE_BAD_PATH)
+    parts = path.strip("/").split("/")
+    if len(parts) > FILE_MAX_DEPTH or any(p in ("", ".", "..") or len(p.encode()) > 255 or p.startswith(FILE_HIDDEN)
+                                          for p in parts) \
+            or parts[0] == FILE_TRASH or (row and parts[0] in row["deny"]):
+        raise Refused(FILE_BAD_PATH)
+    return parts
+
+
+def file_name(name, row=None, parts=()):
+    """A name a new file or folder may get in parts of a root."""
+    if not isinstance(name, str) or name in ("", ".", "..") or "/" in name or not file_text_ok(name) \
+            or any(ord(c) < 32 or ord(c) == 127 for c in name) or len(name.encode()) > 255 \
+            or name.startswith(FILE_HIDDEN) or (not parts and (name == FILE_TRASH or (row and name in row["deny"]))):
+        raise Refused(FILE_BAD_NAME)
+    return name
+
+
+def file_show(name):
+    """A name as it can be sent on: bytes that are not UTF-8 become question marks."""
+    return name.encode("utf-8", "replace").decode("utf-8")
+
+
+def file_dir(fd, name):
+    try:
+        return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise Refused(FILE_LINK if stat.S_ISLNK(file_stat(fd, name).st_mode) else FILE_GONE) from None
+        raise
+
+
+def file_stat(fd, name):
+    return os.stat(name, dir_fd=fd, follow_symlinks=False)
+
+
+def file_exists(fd, name):
+    try:
+        file_stat(fd, name)
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def file_open(fd, parts, create=False):
+    """A new open folder for parts below fd."""
+    current = os.dup(fd)
+    try:
+        for part in parts:
+            if create:
+                try:
+                    os.mkdir(part, 0o770, dir_fd=current)
+                except FileExistsError:
+                    if not stat.S_ISDIR(file_stat(current, part).st_mode):
+                        raise Refused(FILE_EXISTS) from None
+            below = file_dir(current, part)
+            os.close(current)
+            current = below
+        return current
+    except BaseException:
+        os.close(current)
+        raise
+
+
+def file_numbered(name, number_, is_dir):
+    stem, ext = (name, "") if is_dir else os.path.splitext(name)
+    tail = f" ({number_}){ext}"
+    while stem and len((stem + tail).encode("utf-8", "surrogateescape")) > 255:
+        stem = stem[:-1]
+    return stem + tail
+
+
+def file_rename_new(sfd, sname, dfd, dname):
+    """A rename that never replaces anything (FileExistsError). The name is first reserved, so this works on every drive."""
+    info = file_stat(sfd, sname)
+    try:
+        there = file_stat(dfd, dname)
+    except FileNotFoundError:
+        there = None
+    if there is not None:
+        if os.path.samestat(info, there) and sname != dname and sname.casefold() == dname.casefold():
+            os.rename(sname, dname, src_dir_fd=sfd, dst_dir_fd=dfd)  # only the case changes on exfat or ntfs
+            return
+        raise FileExistsError(errno.EEXIST, "exists", dname)
+    folder = stat.S_ISDIR(info.st_mode)
+    if folder:
+        os.mkdir(dname, 0o700, dir_fd=dfd)
+    else:
+        os.close(os.open(dname, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dfd))
+    try:
+        os.rename(sname, dname, src_dir_fd=sfd, dst_dir_fd=dfd)
+    except BaseException:
+        try:
+            (os.rmdir if folder else os.unlink)(dname, dir_fd=dfd)
+        except OSError:
+            pass
+        raise
+
+
+def file_place_new(sfd, sname, dfd, name):
+    """Like file_rename_new, but takes "name (2)" and so on when the name is taken. Returns the name it got."""
+    is_dir = stat.S_ISDIR(file_stat(sfd, sname).st_mode)
+    for number_ in range(1, 1000):
+        candidate = name if number_ == 1 else file_numbered(name, number_, is_dir)
+        try:
+            file_rename_new(sfd, sname, dfd, candidate)
+            return candidate
+        except FileExistsError:
+            continue
+    raise Refused(FILE_EXISTS)
+
+
+def file_merge(sfd, sname, dfd, name, depth=0):
+    """Moves into a folder tree: folders that are there already are merged, files get a number. Used for the trash."""
+    if depth > FILE_MAX_DEPTH:
+        raise Refused(FILE_TOO_DEEP)
+    try:
+        file_rename_new(sfd, sname, dfd, name)
+        return name
+    except FileExistsError:
+        pass
+    if not (stat.S_ISDIR(file_stat(sfd, sname).st_mode) and stat.S_ISDIR(file_stat(dfd, name).st_mode)):
+        return file_place_new(sfd, sname, dfd, name)
+    source = file_dir(sfd, sname)
+    try:
+        target = file_dir(dfd, name)
+        try:
+            for child in os.listdir(source):
+                file_merge(source, child, target, child, depth + 1)
+        finally:
+            os.close(target)
+    finally:
+        os.close(source)
+    os.rmdir(sname, dir_fd=sfd)
+    return name
+
+
+def file_remove(fd, name, dev=None, depth=0):
+    """Deletes for good, without following links and without going into another drive."""
+    info = file_stat(fd, name)
+    if not stat.S_ISDIR(info.st_mode):
+        os.unlink(name, dir_fd=fd)
+        return
+    if info.st_dev != (os.fstat(fd).st_dev if dev is None else dev):
+        raise Refused(FILE_MOUNT)
+    if depth > FILE_MAX_DEPTH * 2:
+        raise Refused(FILE_TOO_DEEP)
+    inner = file_dir(fd, name)
+    try:
+        for child in os.listdir(inner):
+            file_remove(inner, child, info.st_dev, depth + 1)
+    finally:
+        os.close(inner)
+    os.rmdir(name, dir_fd=fd)
+
+
+def file_discard(fd, name):
+    if file_exists(fd, name):
+        file_remove(fd, name)
+
+
+def file_write(fd, data):
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view):]
+
+
+def file_free(fd):
+    info = os.fstatvfs(fd)
+    return info.f_bavail * info.f_frsize
+
+
+def file_guard(conf, row, items):
+    """A folder that is (or holds) a shared folder or a place's "filer" is not moved, renamed or deleted from outside.
+    That also goes for a share that is not on the network right now."""
+    others = [other["path"] for other in file_roots(conf)]
+    used = globals().get("share_uses")
+    for parts in items:
+        path = os.path.join(row["path"], *parts)
+        try:
+            names = used(conf, path) if callable(used) else []
+        except Refused:  # the list of shares is damaged: only what is known can be protected
+            names = []
+        if names or any(path_inside(other, path) for other in others):
+            raise Refused(FILE_SHARED)
+
+
+# ---------------------------------------------------------------- uploads left behind
+
+def file_sweep(fd):
+    """Removes half uploads nobody is writing any more (their writer holds a lock while it lives)."""
+    for name in os.listdir(fd):
+        if not name.startswith(FILE_UPLOAD_PART):
+            continue
+        try:
+            part = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        except OSError:
+            continue
+        try:
+            info = os.fstat(part)
+            if stat.S_ISREG(info.st_mode) and time.time() - info.st_mtime >= FILE_SWEEP_AGE:
+                fcntl.flock(part, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                os.unlink(name, dir_fd=fd)
+        except OSError:
+            pass
+        finally:
+            os.close(part)
+
+
+def file_active_jobs():
+    return {j["id"] for j in all_jobs() if j.get("state") in ("queued", "running")}
+
+
+def file_sweep_copies(fd, active):
+    """Removes hidden half copies that belong to no job that is queued or running."""
+    for name in os.listdir(fd):
+        jid = name[len(FILE_COPY_PART):]
+        if not name.startswith(FILE_COPY_PART) or not JOB_ID.fullmatch(jid) or jid in active:
+            continue
+        try:
+            if time.time() - file_stat(fd, name).st_ctime >= FILE_SWEEP_AGE:
+                file_remove(fd, name)
+        except (OSError, Refused):
+            pass
+
+
+def file_sweep_root(fd):
+    try:
+        staging = file_dir(fd, FILE_STAGING)
+    except (OSError, Refused):
+        return
+    try:
+        file_sweep(staging)
+    finally:
+        os.close(staging)
+
+
+def file_boot(conf):
+    try:
+        pwd.getpwnam(FILE_USER)
+    except KeyError:  # files were never used here
+        return
+    for row in file_roots(conf):
+        try:
+            _row, fd = file_root(conf, row["id"], make=False)
+        except (Refused, OSError):
+            continue
+        try:
+            file_as_user(lambda report, fd=fd: file_sweep_root(fd))
+        except (Refused, OSError):
+            pass
+        finally:
+            os.close(fd)
+
+
+# ---------------------------------------------------------------- reading
+
+def file_rows(conf):
+    """Every root with its free space; one that cannot be opened says why."""
+    opened, rows, known = [], [], file_roots(conf)
+    for row in known:
+        entry = {k: row[k] for k in ("id", "name", "kind", "place", "time_machine")}
+        try:
+            opened.append((entry, file_root(conf, row["id"], rows=known)[1]))
+        except (Refused, OSError) as exc:
+            entry["error"] = str(exc) if isinstance(exc, Refused) else file_error(exc)
+        rows.append(entry)
+
+    def look(report):
+        found = []
+        for _entry, fd in opened:
+            try:
+                info = os.fstatvfs(fd)
+                found.append({"free_gb": round(info.f_bavail * info.f_frsize / 1e9, 1),
+                              "total_gb": round(info.f_blocks * info.f_frsize / 1e9, 1),
+                              "writable": os.access(".", os.W_OK | os.X_OK, dir_fd=fd)})
+            except OSError as exc:
+                found.append({"error": file_error(exc)})
+        return found
+
+    if opened:
+        for (entry, fd), extra in zip(opened, file_as_user(look)):
+            entry.update(extra)
+            os.close(fd)
+    return {"roots": rows}
+
+
+def file_area(fd, spec_parts, trash):
+    """The open folder of parts below the root, or below its trash."""
+    if not trash:
+        return file_open(fd, spec_parts)
+    if not spec_parts and not file_exists(fd, FILE_TRASH):
+        return None  # an empty trash
+    return file_open(fd, [FILE_TRASH, *spec_parts])
+
+
+def file_entry(fd, name):
+    info = file_stat(fd, name)
+    is_dir, regular = stat.S_ISDIR(info.st_mode), stat.S_ISREG(info.st_mode)
+    row = {"name": file_show(name), "dir": is_dir, "size": info.st_size if regular else None, "mtime": int(info.st_mtime)}
+    if stat.S_ISLNK(info.st_mode):
+        row["link"] = True
+    elif not is_dir and not regular:
+        row["other"] = True
+    if name.startswith("."):
+        row["hidden"] = True
+    if row["name"] != name:
+        row["unusable"] = True  # not UTF-8: it can only be handled together with its folder
+    if regular and FILE_IMAGE_NAME.fullmatch(name) and info.st_size <= FILE_THUMB_BYTES:
+        row["image"] = True
+    return row, info
+
+
+def file_list(conf, spec):
+    row, fd = file_root(conf, spec.get("root"))
+    trash = spec.get("trash") is True
+    parts = file_parts(spec.get("path"), row=row)
+    shared = {other["path"] for other in file_roots(conf)}
+    base = os.path.join(row["path"], *parts)
+    active = file_active_jobs()
+
+    def look(report):
+        folder = file_area(fd, parts, trash)
+        entries = []
+        if folder is not None:
+            file_sweep_root(fd)
+            file_sweep(folder)
+            file_sweep_copies(folder, active)
+            for name in os.listdir(folder):
+                if name.startswith(FILE_HIDDEN) or (not trash and not parts and (name == FILE_TRASH or name in row["deny"])):
+                    continue
+                try:
+                    entry, info = file_entry(folder, name)
+                except FileNotFoundError:
+                    continue
+                if trash:
+                    entry["deleted"] = int(info.st_ctime)
+                elif entry["dir"] and any(path_inside(other, os.path.join(base, name)) for other in shared):
+                    entry["shared"] = True
+                entries.append(entry)
+        entries.sort(key=lambda e: (not e["dir"], e["name"].casefold(), e["name"]))
+        return {"entries": entries[:FILE_LIST_MAX], "total": len(entries), "truncated": len(entries) > FILE_LIST_MAX,
+                "writable": os.access(".", os.W_OK | os.X_OK, dir_fd=fd if folder is None else folder),
+                "free_gb": round(file_free(fd) / 1e9, 1)}
+
+    try:
+        found = file_as_user(look)
+    finally:
+        os.close(fd)
+    return {"folder": {"root": row["id"], "name": row["name"], "path": "/".join(parts), "trash": trash, **found}}
+
+
+def file_search(conf, spec):
+    row, fd = file_root(conf, spec.get("root"))
+    parts = file_parts(spec.get("path"), row=row)
+    text = spec.get("q")
+    if not isinstance(text, str) or not text.strip() or len(text) > 100 or not file_text_ok(text):
+        os.close(fd)
+        raise Refused("Skriv 1 til 100 tegn at søge efter.")
+    wanted = text.strip().casefold()
+
+    def look(report):
+        hits, state = [], {"seen": 0, "truncated": False}
+        deadline = time.monotonic() + FILE_SEARCH_SECONDS
+
+        def walk(folder, below, depth):
+            try:
+                names = sorted(os.listdir(folder))
+            except OSError:
+                return
+            for name in names:
+                if state["truncated"]:
+                    return
+                if name.startswith(FILE_HIDDEN) or (not below and (name == FILE_TRASH or name in row["deny"])):
+                    continue
+                state["seen"] += 1
+                try:
+                    info = file_stat(folder, name)
+                except OSError:
+                    continue
+                is_dir = stat.S_ISDIR(info.st_mode)
+                if wanted in name.casefold():
+                    hits.append({"path": file_show("/".join([*below, name])), "name": file_show(name), "dir": is_dir,
+                                 "size": info.st_size if stat.S_ISREG(info.st_mode) else None, "mtime": int(info.st_mtime)})
+                if len(hits) >= FILE_SEARCH_HITS or state["seen"] >= FILE_SEARCH_SEEN or time.monotonic() > deadline:
+                    state["truncated"] = True
+                elif is_dir and depth < FILE_MAX_DEPTH:
+                    try:
+                        inner = file_dir(folder, name)
+                    except (OSError, Refused):
+                        continue
+                    try:
+                        walk(inner, [*below, name], depth + 1)
+                    finally:
+                        os.close(inner)
+
+        start = file_open(fd, parts)
+        walk(start, parts, 0)
+        return {"hits": hits, "truncated": state["truncated"]}
+
+    try:
+        found = file_as_user(look)
+    finally:
+        os.close(fd)
+    return {"search": {"root": row["id"], "path": "/".join(parts), "q": text.strip(), **found}}
+
+
+# ---------------------------------------------------------------- changes that are done at once
+
+def file_items(spec, row):
+    """[[name, ...], ...] of the paths a request is about."""
+    paths = spec.get("paths")
+    if not isinstance(paths, list) or not 0 < len(paths) <= FILE_MAX_ITEMS:
+        raise Refused(FILE_BAD_REQUEST)
+    items = []
+    for path in paths:
+        parts = file_parts(path, allow_empty=False, row=row)
+        if parts not in items:
+            items.append(parts)
+    # a folder and something in it: the folder is enough
+    return [p for p in items if not any(o != p and p[:len(o)] == o for o in items)]
+
+
+def file_mkdir(conf, spec):
+    row, fd = file_root(conf, spec.get("root"))
+    parts = file_parts(spec.get("path"), row=row)
+    name = file_name(spec.get("name"), row, parts)
+
+    def work(report):
+        os.mkdir(name, 0o770, dir_fd=file_open(fd, parts))
+
+    try:
+        file_as_user(work)
+    finally:
+        os.close(fd)
+    return {"made": {"name": name}}
+
+
+def file_rename(conf, spec):
+    row, fd = file_root(conf, spec.get("root"))
+    parts = file_parts(spec.get("path"), allow_empty=False, row=row)
+    name = file_name(spec.get("name"), row, parts[:-1])
+    file_guard(conf, row, [parts])
+
+    def work(report):
+        folder = file_open(fd, parts[:-1])
+        if name != parts[-1]:
+            file_rename_new(folder, parts[-1], folder, name)
+            os.fsync(folder)
+
+    try:
+        file_as_user(work)
+    finally:
+        os.close(fd)
+    return {"renamed": {"name": name}}
+
+
+def file_trash_folder(fd, parts):
+    """The trash folder that mirrors parts; where a file is in the way of a folder's name, the folder gets a number."""
+    try:
+        os.mkdir(FILE_TRASH, 0o770, dir_fd=fd)
+    except FileExistsError:
+        pass
+    except PermissionError:
+        raise Refused(FILE_NO_TRASH) from None
+    current = file_dir(fd, FILE_TRASH)
+    if not os.access(".", os.W_OK | os.X_OK, dir_fd=current):
+        os.close(current)
+        raise Refused(FILE_NO_TRASH)
+    for part in parts:
+        for number_ in range(1, 100):
+            candidate = part if number_ == 1 else file_numbered(part, number_, True)
+            try:
+                os.mkdir(candidate, 0o770, dir_fd=current)
+            except FileExistsError:
+                if not stat.S_ISDIR(file_stat(current, candidate).st_mode):
+                    continue
+            below = file_dir(current, candidate)
+            os.close(current)
+            current = below
+            break
+        else:
+            raise Refused(FILE_EXISTS)
+    return current
+
+
+def file_to_trash(fd, parts):
+    folder = file_open(fd, parts[:-1])
+    try:
+        if file_stat(folder, parts[-1]).st_dev != os.fstat(fd).st_dev:
+            raise Refused(FILE_OTHER_DRIVE)
+        if not os.access(".", os.W_OK | os.X_OK, dir_fd=folder):
+            raise Refused(FILE_READONLY)
+        target = file_trash_folder(fd, parts[:-1])
+        try:
+            file_merge(folder, parts[-1], target, parts[-1])
+            os.fsync(target)
+        finally:
+            os.close(target)
+        os.fsync(folder)
+    finally:
+        os.close(folder)
+
+
+def file_each(items, act):
+    """Runs act on each; when one fails after others succeeded, the answer says how far it got."""
+    done = 0
+    for parts in items:
+        try:
+            with file_errors():
+                act(parts)
+        except Refused as exc:
+            if not done:
+                raise
+            raise Refused(f"{exc} Antal, der nåede igennem før fejlen: {done}.") from None
+        done += 1
+    return done
+
+
+def file_trash(conf, spec):
+    row, fd = file_root(conf, spec.get("root"))
+    items = file_items(spec, row)
+    file_guard(conf, row, items)
+    try:
+        done = file_as_user(lambda report: file_each(items, lambda parts: file_to_trash(fd, parts)))
+    finally:
+        os.close(fd)
+    return {"deleted": done}
+
+
+def file_restore(conf, spec):
+    row, fd = file_root(conf, spec.get("root"))
+    items = file_items(spec, row)
+
+    def back(parts):
+        source = file_open(fd, [FILE_TRASH, *parts[:-1]])
+        try:
+            file_stat(source, parts[-1])
+            target = file_open(fd, parts[:-1], create=True)
+            try:
+                file_merge(source, parts[-1], target, parts[-1])
+                os.fsync(target)
+            finally:
+                os.close(target)
+        finally:
+            os.close(source)
+        for length in range(len(parts) - 1, 0, -1):  # empty folders left in the trash
+            above = file_open(fd, [FILE_TRASH, *parts[:length - 1]])
+            try:
+                os.rmdir(parts[length - 1], dir_fd=above)
+            except OSError:
+                break
+            finally:
+                os.close(above)
+
+    try:
+        done = file_as_user(lambda report: file_each(items, back))
+    finally:
+        os.close(fd)
+    return {"restored": done}
+
+
+def file_transfer_plan(conf, spec, move):
+    """Checks a move or copy as far as it can without touching anything: (rows, open folders, items, destination)."""
+    row, fd = file_root(conf, spec.get("root"))
+    items = file_items(spec, row)
+    to_row, to_fd = file_root(conf, spec.get("to_root") or spec.get("root"))
+    target = file_parts(spec.get("to"), row=to_row)
+    if move:
+        file_guard(conf, row, items)
+    for parts in items:
+        if not target and (parts[-1] == FILE_TRASH or parts[-1] in to_row["deny"]):
+            raise Refused(FILE_BAD_NAME)
+        if path_inside(os.path.join(to_row["path"], *target), os.path.join(row["path"], *parts)):
+            raise Refused(FILE_INSIDE)
+    return row, fd, to_row, to_fd, items, target
+
+
+def file_check_transfer(fd, to_fd, items, target, move):
+    """As the files user: is everything there, writable and, for a move, free of name clashes? True: one drive."""
+    dest = file_open(to_fd, target)
+    if not os.access(".", os.W_OK | os.X_OK, dir_fd=dest):
+        raise Refused(FILE_READONLY)
+    same, names = True, set()
+    for parts in items:
+        folder = file_open(fd, parts[:-1])
+        try:
+            info = file_stat(folder, parts[-1])
+            if move:
+                if os.path.samestat(os.fstat(folder), os.fstat(dest)):
+                    raise Refused(FILE_SAME)
+                if not os.access(".", os.W_OK | os.X_OK, dir_fd=folder):
+                    raise Refused(FILE_READONLY)
+                if file_exists(dest, parts[-1]) or parts[-1] in names:
+                    raise Refused(FILE_EXISTS)
+                names.add(parts[-1])
+                same = same and info.st_dev == os.fstat(dest).st_dev
+        finally:
+            os.close(folder)
+    return same
+
+
+def file_label(items):
+    return file_show(items[0][-1])[:80] + (f" (+{len(items) - 1})" if len(items) > 1 else "")
+
+
+def file_move(conf, spec):
+    """At once on one drive; between drives it becomes a job."""
+    _row, fd, to_row, to_fd, items, target = file_transfer_plan(conf, spec, move=True)
+
+    def work(report):
+        if not file_check_transfer(fd, to_fd, items, target, True):
+            return None
+        dest = file_open(to_fd, target)
+
+        def rename(parts):
+            folder = file_open(fd, parts[:-1])
+            try:
+                file_rename_new(folder, parts[-1], dest, parts[-1])
+                os.fsync(folder)
+            finally:
+                os.close(folder)
+
+        done = file_each(items, rename)
+        os.fsync(dest)
+        return done
+
+    try:
+        done = file_as_user(work)
+    finally:
+        os.close(fd)
+        os.close(to_fd)
+    if done is None:
+        return file_queue(conf, "file-move", spec.get("root"), items, to_row["id"], target)
+    return {"moved": done}
+
+
+def file_copy(conf, spec):
+    _row, fd, to_row, to_fd, items, target = file_transfer_plan(conf, spec, move=False)
+    try:
+        file_as_user(lambda report: file_check_transfer(fd, to_fd, items, target, False))
+    finally:
+        os.close(fd)
+        os.close(to_fd)
+    return file_queue(conf, "file-copy", spec.get("root"), items, to_row["id"], target)
+
+
+def file_queue(conf, what, root, items, to_root=None, target=None, trash=False):
+    paths = None if items is None else ["/".join(p) for p in items]
+    spec = {"root": root, "paths": paths, "to_root": to_root, "to": "/".join(target or []), "trash": trash}
+    return queue_job(conf, "files", what, spec, label=file_label(items) if items else "Papirkurven",
+                     files={"to_root": to_root, "to": spec["to"]})
+
+
+def file_purge(conf, spec):
+    """For good: from the trash, or straight from the folder."""
+    row, fd = file_root(conf, spec.get("root"))
+    items = file_items(spec, row)
+    trash = spec.get("trash") is True
+    if not trash:
+        file_guard(conf, row, items)
+
+    def check(report):
+        for parts in items:
+            file_stat(file_open(fd, ([FILE_TRASH] if trash else []) + parts[:-1]), parts[-1])
+
+    try:
+        file_as_user(check)
+    finally:
+        os.close(fd)
+    return file_queue(conf, "file-delete", row["id"], items, trash=trash)
+
+
+def file_empty(conf, spec):
+    row, fd = file_root(conf, spec.get("root"))
+    os.close(fd)
+    return file_queue(conf, "file-delete", row["id"], None, trash=True)
+
+
+# ---------------------------------------------------------------- jobs: copy, move between drives, delete for good
+
+def file_measure(fd, name, depth=0):
+    if depth > FILE_MAX_DEPTH:
+        raise Refused(FILE_TOO_DEEP)
+    info = file_stat(fd, name)
+    if stat.S_ISREG(info.st_mode):
+        return info.st_size
+    if not stat.S_ISDIR(info.st_mode):
+        return 0
+    inner = file_dir(fd, name)
+    try:
+        return sum(file_measure(inner, child, depth + 1) for child in os.listdir(inner)
+                   if not child.startswith(FILE_HIDDEN))
+    finally:
+        os.close(inner)
+
+
+def file_key(info):
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size
+
+
+def file_progress_tick(state, force=False):
+    if state["report"] and (force or time.monotonic() - state["told"] >= 2):
+        state["told"] = time.monotonic()
+        state["report"]({"done": state["done"], "total": state["total"]})
+
+
+def file_copy_data(sfd, sname, dfd, dname, state):
+    source = os.open(sname, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=sfd)
+    try:
+        info = os.fstat(source)
+        if not stat.S_ISREG(info.st_mode):
+            raise Refused(FILE_NOT_FILE)
+        os.set_blocking(source, True)
+        out = os.open(dname, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o660, dir_fd=dfd)
+        try:
+            while True:
+                chunk = os.read(source, FILE_CHUNK)
+                if not chunk:
+                    break
+                file_write(out, chunk)
+                state["done"] += len(chunk)
+                state["unchecked"] += len(chunk)
+                if state["unchecked"] >= FILE_CHECK_BYTES:
+                    state["unchecked"] = 0
+                    if file_free(out) < state["spare"]:
+                        raise Refused(FILE_NO_ROOM)
+                file_progress_tick(state)
+            file_keep(out, dfd, info)
+            os.fsync(out)
+        finally:
+            os.close(out)
+        if file_key(os.fstat(source)) == file_key(info):  # changed while we read it: a move leaves it where it is
+            state["copied"].add(file_key(info))
+    finally:
+        os.close(source)
+
+
+def file_keep(target, folder, info):
+    """The folder's group and the old times on a copy, where the drive can."""
+    for change in (lambda: os.fchown(target, -1, os.fstat(folder).st_gid),
+                   lambda: os.utime(target, ns=(info.st_atime_ns, info.st_mtime_ns))):
+        try:
+            change()
+        except OSError:
+            pass
+
+
+def file_copy_entry(sfd, sname, dfd, dname, state, depth=0):
+    if depth > FILE_MAX_DEPTH:
+        raise Refused(FILE_TOO_DEEP)
+    info = file_stat(sfd, sname)
+    if stat.S_ISDIR(info.st_mode):
+        os.mkdir(dname, 0o770, dir_fd=dfd)
+        source = file_dir(sfd, sname)
+        try:
+            target = file_dir(dfd, dname)
+            try:
+                for child in os.listdir(source):
+                    if not child.startswith(FILE_HIDDEN):
+                        file_copy_entry(source, child, target, child, state, depth + 1)
+                file_keep(target, dfd, info)
+                os.fsync(target)
+            finally:
+                os.close(target)
+        finally:
+            os.close(source)
+    elif stat.S_ISREG(info.st_mode):
+        file_copy_data(sfd, sname, dfd, dname, state)
+    elif stat.S_ISLNK(info.st_mode):
+        try:  # the link itself is copied, never what it points at
+            os.symlink(os.readlink(sname, dir_fd=sfd), dname, dir_fd=dfd)
+            state["copied"].add(file_key(info))
+        except OSError:
+            state["skipped"] += 1
+    else:
+        state["skipped"] += 1
+
+
+def file_remove_copied(fd, name, copied, depth=0):
+    """Deletes the source of a move, but only what is known to be at the destination. False: something stayed."""
+    info = file_stat(fd, name)
+    if not stat.S_ISDIR(info.st_mode):
+        if file_key(info) not in copied:
+            return False
+        os.unlink(name, dir_fd=fd)
+        return True
+    if info.st_dev != os.fstat(fd).st_dev or depth > FILE_MAX_DEPTH:
+        return False
+    inner = file_dir(fd, name)
+    try:
+        everything = True
+        for child in os.listdir(inner):
+            try:
+                everything = file_remove_copied(inner, child, copied, depth + 1) and everything
+            except (OSError, Refused):
+                everything = False
+    finally:
+        os.close(inner)
+    if everything:
+        os.rmdir(name, dir_fd=fd)
+    return everything
+
+
+def file_transfer(fd, to_fd, items, target, spare, jid, move, report):
+    """Each item is built under a hidden name and renamed when it is whole. A source goes only after that is on the disk."""
+    dest = file_open(to_fd, target)
+    total = 0
+    for parts in items:
+        folder = file_open(fd, parts[:-1])
+        try:
+            total += file_measure(folder, parts[-1])
+        finally:
+            os.close(folder)
+    if file_free(dest) - total < spare:
+        raise Refused(FILE_NO_ROOM)
+    state = {"done": 0, "total": total, "told": 0, "unchecked": 0, "spare": spare, "report": report, "copied": set(),
+             "skipped": 0}
+    part = FILE_COPY_PART + jid
+    notes = []
+    file_progress_tick(state, force=True)
+
+    def one(parts):
+        folder = file_open(fd, parts[:-1])
+        try:
+            name = parts[-1]
+            if move and file_exists(dest, name):
+                raise Refused(FILE_EXISTS)
+            state["copied"], skipped = set(), state["skipped"]
+            file_discard(dest, part)
+            try:
+                file_copy_entry(folder, name, dest, part, state)
+                os.fsync(dest)
+                file_place_new(dest, part, dest, name)
+            except BaseException:
+                try:
+                    file_discard(dest, part)
+                except (OSError, Refused):
+                    pass
+                raise
+            os.fsync(dest)
+            if state["skipped"] > skipped:
+                notes.append(FILE_SKIPPED)
+            if move:
+                try:
+                    gone = state["skipped"] == skipped and file_remove_copied(folder, name, state["copied"])
+                except (OSError, Refused):
+                    gone = False
+                if not gone:
+                    notes.append(FILE_LEFT)
+                os.fsync(folder)
+        finally:
+            os.close(folder)
+
+    file_each(items, one)
+    file_progress_tick(state, force=True)
+    return {"note": " ".join(dict.fromkeys(notes))}
+
+
+def file_job_progress(job, doing):
+    def update(progress):
+        share = min(100, progress["done"] * 100 // progress["total"]) if progress["total"] else 0
+        job.save(step=f"{doing} ({share} %)", done=progress["done"], total=progress["total"])
+    return update
+
+
+def work_file_transfer(conf, job, spec, move):
+    if not spec:
+        raise Refused(FILE_BAD_REQUEST)
+    _row, fd, to_row, to_fd, items, target = file_transfer_plan(conf, spec, move)
+    doing = "Flytter" if move else "Kopierer"
+    job.step(doing)
+    try:
+        result = file_as_user(lambda report: file_transfer(fd, to_fd, items, target, to_row["spare"] * 1e9,
+                                                           job.data["id"], move, report), file_job_progress(job, doing))
+    except Refused:
+        try:  # the child may have been killed before it could clear its half copy away
+            file_as_user(lambda report: file_discard(file_open(to_fd, target), FILE_COPY_PART + job.data["id"]))
+        except (Refused, OSError):
+            pass
+        raise
+    finally:
+        os.close(fd)
+        os.close(to_fd)
+    if result["note"]:
+        job.say(result["note"])
+        job.save(note=result["note"])
+
+
+def work_file_copy(conf, job, spec):
+    work_file_transfer(conf, job, spec, move=False)
+
+
+def work_file_move(conf, job, spec):
+    work_file_transfer(conf, job, spec, move=True)
+
+
+def work_file_delete(conf, job, spec):
+    if not spec:
+        raise Refused(FILE_BAD_REQUEST)
+    row, fd = file_root(conf, spec.get("root"))
+    trash = spec.get("trash") is True
+    items = None if spec.get("paths") is None and trash else file_items(spec, row)
+    if not trash:
+        file_guard(conf, row, items)
+    job.step("Sletter")
+
+    def work(report):
+        if items is None:
+            if not file_exists(fd, FILE_TRASH):
+                return 0
+            bin_ = file_dir(fd, FILE_TRASH)
+            return file_each([[name] for name in os.listdir(bin_)], lambda parts: file_remove(bin_, parts[0]))
+
+        def gone(parts):
+            folder = file_open(fd, ([FILE_TRASH] if trash else []) + parts[:-1])
+            try:
+                file_remove(folder, parts[-1])
+                os.fsync(folder)
+            finally:
+                os.close(folder)
+
+        return file_each(items, gone)
+
+    try:
+        file_as_user(work)
+    finally:
+        os.close(fd)
+
+
+def recover_file_job(job, text):
+    job["error"] = text
+    save_job(job)
+
+
+def recover_file_transfer(conf, job):
+    """A dead copy or move leaves only its hidden part; no source is ever touched here."""
+    moved = job.get("what") == "file-move"
+    recover_file_job(job, "Flytningen blev afbrudt. Intet er tabt: det, der ikke nåede over, ligger, hvor det var."
+                     if moved else "Kopieringen blev afbrudt. De halve filer er ryddet væk; start den igen.")
+    info = job.get("files") or {}
+    if not info.get("to_root") or not JOB_ID.fullmatch(str(job.get("id"))):
+        return
+    _row, fd = file_root(conf, info["to_root"], make=False)
+    try:
+        target = file_parts(info.get("to"), row=_row)
+        file_as_user(lambda report: file_discard(file_open(fd, target), FILE_COPY_PART + job["id"]))
+    finally:
+        os.close(fd)
+
+
+def recover_file_delete(conf, job):
+    recover_file_job(job, "Sletningen blev afbrudt. Noget kan ligge der endnu; slet det igen.")
+
+
+def file_job_row(job):
+    return {k: job.get(k) for k in ("id", "what", "label", "state", "step", "error", "note", "done", "total", "started",
+                                    "finished")}
+
+
+def file_job_list(conf):
+    settle_app(conf, "files", False)
+    return {"jobs": [file_job_row(j) for j in all_jobs() if j.get("what") in FILE_JOBS][:20]}
+
+
+def file_job_one(conf, jid):
+    settle_app(conf, "files", False)
+    job = read_job(jid)
+    if job.get("what") not in FILE_JOBS:
+        raise Refused(FILE_UNKNOWN_JOB)
+    return {"job": file_job_row(job)}
+
+
+def file_job_cancel(conf, jid):
+    job = read_job(jid)
+    if job.get("what") not in FILE_JOBS:
+        raise Refused(FILE_UNKNOWN_JOB)
+    if job.get("state") not in ("queued", "running"):
+        raise Refused("Jobbet er allerede færdigt.")
+    run(["systemctl", "stop", f"kiosk-warden-job-{jid}.service"], timeout=60)
+    with Lock("files", 10) as lock:
+        if not lock.got:
+            raise Refused("Jobbet kunne ikke stoppes. Prøv igen om lidt.")
+        job = read_job(jid)
+        if job.get("state") in ("queued", "running"):
+            job.update(state="failed", finished=now())
+            try:
+                recover_other(conf, job)
+                job["error"] = "Afbrudt."
+            except Refused as exc:
+                job["error"] = f"Afbrudt. Oprydning: {exc}"
+            save_job(job)
+    return {"cancelled": True}
+
+
+# ---------------------------------------------------------------- streams: download, zip, upload
+
+def file_line(**data):
+    file_write(FILE_STDOUT, (json.dumps(data) + "\n").encode("ascii"))
+
+
+def file_image_type(head):
+    for start, kind in ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"), (b"GIF87a", "image/gif"),
+                        (b"GIF89a", "image/gif")):
+        if head.startswith(start):
+            return kind
+    return "image/webp" if head[:4] == b"RIFF" and head[8:12] == b"WEBP" else "application/octet-stream"
+
+
+def file_download(conf, rid, path, area, thumb):
+    """One regular file. After the first line nothing else may reach standard output, so every failure ends with exit 3."""
+    row, fd = file_root(conf, rid)
+    parts = file_parts(path, allow_empty=False, row=row)
+    file_drop()
+    with file_errors():
+        folder = file_open(fd, ([FILE_TRASH] if area == "trash" else []) + parts[:-1])
+        if stat.S_ISLNK(file_stat(folder, parts[-1]).st_mode):
+            raise Refused(FILE_LINK)
+        source = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+        info = os.fstat(source)
+        if not stat.S_ISREG(info.st_mode):
+            raise Refused(FILE_NOT_FILE)
+        os.set_blocking(source, True)
+        kind = file_image_type(os.pread(source, 16, 0))
+    if thumb == "thumb" and (not kind.startswith("image/") or info.st_size > FILE_THUMB_BYTES):
+        raise Refused(FILE_NO_THUMB)
+    file_line(ok=True, name=file_show(parts[-1]), size=info.st_size, type=kind)
+    try:
+        left = info.st_size
+        while left:
+            chunk = os.read(source, min(FILE_CHUNK, left))
+            if not chunk:
+                break  # the file got shorter: the browser notices that bytes are missing
+            file_write(FILE_STDOUT, chunk)
+            left -= len(chunk)
+    except BaseException:
+        sys.exit(3)
+    finally:
+        os.close(source)
+
+
+def file_zip_add(archive, fd, name, inside, depth=0):
+    info = file_stat(fd, name)
+    if stat.S_ISDIR(info.st_mode):
+        if depth > FILE_MAX_DEPTH:
+            raise Refused(FILE_TOO_DEEP)
+        inner = file_dir(fd, name)
+        try:
+            names = [n for n in os.listdir(inner) if not n.startswith(FILE_HIDDEN)]
+            if not names:
+                archive.writestr(zipfile.ZipInfo(file_show(inside) + "/"), b"")
+            for child in sorted(names):
+                file_zip_add(archive, inner, child, f"{inside}/{child}", depth + 1)
+        finally:
+            os.close(inner)
+    elif stat.S_ISREG(info.st_mode):
+        source = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        try:
+            if not stat.S_ISREG(os.fstat(source).st_mode):
+                return
+            os.set_blocking(source, True)
+            when = time.localtime(min(max(info.st_mtime, 315619200), 4102444800))[:6]
+            entry = zipfile.ZipInfo(file_show(inside), when)
+            entry.compress_type = zipfile.ZIP_DEFLATED
+            with archive.open(entry, "w", force_zip64=True) as out:
+                while True:
+                    chunk = os.read(source, FILE_CHUNK)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+        finally:
+            os.close(source)
+
+
+def file_zip(conf, rid, path, area, names):
+    """Several files or whole folders as one zip, made while it is sent."""
+    row, fd = file_root(conf, rid)
+    parts = file_parts(path, row=row)
+    if not 0 < len(names) <= FILE_MAX_ZIP:
+        raise Refused(FILE_BAD_REQUEST)
+    if any("/" in name or not name for name in names):
+        raise Refused(FILE_BAD_PATH)
+    wanted = [file_parts("/".join([*parts, name]), allow_empty=False, row=row)[-1] for name in names]
+    wanted = list(dict.fromkeys(wanted))
+    file_drop()
+    with file_errors():
+        folder = file_open(fd, ([FILE_TRASH] if area == "trash" else []) + parts)
+        for name in wanted:
+            file_stat(folder, name)
+    title = wanted[0] if len(wanted) == 1 else (parts[-1] if parts else "filer")
+    file_line(ok=True, name=file_show(title) + ".zip", size=None, type="application/zip")
+    archive = None
+    try:
+        with os.fdopen(FILE_STDOUT, "wb", closefd=False) as out:
+            archive = zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1)
+            for name in wanted:
+                file_zip_add(archive, folder, name, name)
+            archive.close()
+    except BaseException:
+        print(traceback.format_exc(), file=sys.stderr)
+        if archive:
+            archive.fp = None  # a broken zip must not get its table of contents later
+        sys.exit(3)
+
+
+def file_link_new(sfd, part, dfd, name):
+    """Gives a finished upload its name without ever replacing anything. Returns the name."""
+    for number_ in range(1, 1000):
+        candidate = name if number_ == 1 else file_numbered(name, number_, False)
+        try:
+            try:
+                os.link(part, candidate, src_dir_fd=sfd, dst_dir_fd=dfd, follow_symlinks=False)
+            except FileExistsError:
+                raise
+            except OSError as exc:
+                if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EMLINK, errno.EACCES):
+                    raise
+                file_rename_new(sfd, part, dfd, candidate)  # exfat and ntfs have no hard links
+            return candidate
+        except FileExistsError:
+            continue
+    raise Refused(FILE_EXISTS)
+
+
+def file_upload(conf, rid, path, name, size, mode):
+    """Exactly size bytes from standard input. The real name appears only when all of them are safely on the disk."""
+    row, fd = file_root(conf, rid)
+    parts = file_parts(path, row=row)
+    name = file_name(name, row, parts)
+    if not (size.isascii() and size.isdigit() and len(size) < 16) or mode not in ("keep", "replace"):
+        raise Refused(FILE_BAD_REQUEST)
+    size, spare = int(size), row["spare"] * 1e9
+    if size > FILE_MAX_UPLOAD:
+        raise Refused(FILE_TOO_BIG)
+    shared = mode == "replace" and any(path_inside(o["path"], os.path.join(row["path"], *parts, name))
+                                       for o in file_roots(conf))
+    file_drop()
+    with file_errors():
+        folder = file_open(fd, parts)
+        file_sweep_root(fd)
+        file_sweep(folder)
+        if mode == "replace" and file_exists(folder, name) and (shared or stat.S_ISDIR(file_stat(folder, name).st_mode)):
+            raise Refused(FILE_EXISTS)
+        if not os.access(".", os.W_OK | os.X_OK, dir_fd=folder):
+            raise Refused(FILE_READONLY)
+        if file_free(folder) - size < spare:
+            raise Refused(FILE_NO_ROOM)
+        staging = folder
+        try:
+            os.mkdir(FILE_STAGING, 0o700, dir_fd=fd)
+        except OSError:
+            pass
+        try:
+            own = file_dir(fd, FILE_STAGING)
+            if os.fstat(own).st_dev == os.fstat(folder).st_dev and os.access(".", os.W_OK | os.X_OK, dir_fd=own):
+                staging = own
+        except (OSError, Refused):
+            pass
+        part = FILE_UPLOAD_PART + secrets.token_hex(8)
+        out = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o660, dir_fd=staging)
+        try:
+            fcntl.flock(out, fcntl.LOCK_EX)
+            left, unchecked = size, 0
+            while left:
+                chunk = os.read(FILE_STDIN, min(FILE_CHUNK, left))
+                if not chunk:
+                    raise Refused(FILE_CUT)
+                file_write(out, chunk)
+                left -= len(chunk)
+                unchecked += len(chunk)
+                if unchecked >= FILE_CHECK_BYTES:
+                    unchecked = 0
+                    if file_free(out) < spare:
+                        raise Refused(FILE_NO_ROOM)
+            try:
+                os.fchown(out, -1, os.fstat(folder).st_gid)
+            except OSError:
+                pass
+            os.fsync(out)
+            if mode == "replace" and file_exists(folder, name):
+                file_to_trash(fd, [*parts, name])  # the old one can be fetched back
+            final = file_link_new(staging, part, folder, name)
+            os.fsync(folder)
+        finally:
+            try:
+                os.unlink(part, dir_fd=staging)
+            except OSError:
+                pass
+            os.close(out)
+    return {"file": {"name": final, "size": size}}
+
+
+# ---------------------------------------------------------------- the commands
+
+FILE_REQUESTS = {"list": file_list, "search": file_search, "mkdir": file_mkdir, "rename": file_rename, "move": file_move,
+                 "copy": file_copy, "delete": file_trash, "restore": file_restore, "purge": file_purge,
+                 "empty": file_empty}
+
+
+def file_command(conf, args):
+    verb = args[1] if len(args) > 1 else ""
+    if verb == "download" and len(args) == 6:
+        return file_download(conf, *args[2:])
+    if verb == "zip" and len(args) >= 6:
+        return file_zip(conf, args[2], args[3], args[4], args[5:])
+    if verb == "upload" and len(args) == 7:
+        return file_upload(conf, *args[2:])
+    if verb == "roots" and len(args) == 2:
+        return file_rows(conf)
+    if verb == "jobs" and len(args) == 2:
+        return file_job_list(conf)
+    if verb in ("job", "cancel") and len(args) == 3 and JOB_ID.fullmatch(args[2]):
+        return (file_job_one if verb == "job" else file_job_cancel)(conf, args[2])
+    if verb in FILE_REQUESTS and len(args) == 2:
+        spec = read_stdin()
+        if not isinstance(spec, dict) or not isinstance(spec.get("root"), str):
+            raise Refused(FILE_BAD_REQUEST)
+        with file_errors():
+            return FILE_REQUESTS[verb](conf, spec)
+    raise Refused("Ukendt handling.")
+
+
+HANDLERS["files"] = file_command
+WORK["file-copy"] = work_file_copy
+WORK["file-move"] = work_file_move
+WORK["file-delete"] = work_file_delete
+RECOVER["file-copy"] = recover_file_transfer
+RECOVER["file-move"] = recover_file_transfer
+RECOVER["file-delete"] = recover_file_delete
+AT_BOOT.append(file_boot)
+
 # <<< rootsrc <<<
 
 
