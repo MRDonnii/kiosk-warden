@@ -27,6 +27,7 @@ SHARE_NO_USER = "Brugeren findes ikke."
 SHARE_REFUSED_CONF = "Samba afviste den nye opsætning, så den gamle bruges stadig."
 SHARE_NO_SMB_CONF = "Sambas opsætning mangler. Installér delte mapper igen."
 SHARE_NO_RELOAD = "Ændringen er gemt, men Samba kunne ikke genindlæse den. Genstart maskinen, hvis den ikke virker."
+SHARE_ONLY_READ = "Drevet lader kun delingsbrugerne læse, så ingen kan skrive i mappen endnu. Tag drevet i brug igen under Diske."
 SHARE_WHY = {
     "ok": "", "full": "Disken er næsten fuld, så mappen kan kun læses lige nu. Ryd op på stedet.",
     "nodrive": "Stedet kan ikke bruges. Er drevet sat i?", "missing": "Mappen findes ikke på disken.",
@@ -499,6 +500,13 @@ def share_open(info, gid):
     return bits == need
 
 
+def share_writable(path, gid):
+    try:
+        return share_open(os.stat(path), gid)
+    except OSError:
+        return False
+
+
 def share_needs_rights(path, gid):
     try:
         if not share_open(os.stat(path), gid):
@@ -523,6 +531,7 @@ def share_view(conf, row, status, gid, ip):
     view = {k: row[k] for k in ("name", "place", "folder", "read", "write", "guest", "time_machine", "tm_gb", "recycle")}
     view.update(path=path, place_name=place["name"] if place else row["place"], state=state_word, why=SHARE_WHY[state_word],
                 needs_rights=state_word in ("ok", "full") and share_needs_rights(path, gid),
+                writable=state_word == "ok" and share_writable(path, gid),
                 **share_addresses(ip, row["name"]))
     return view
 
@@ -693,7 +702,7 @@ def share_make_folder(place, folder, path, gid):
         info = os.fstat(fd)
     finally:
         os.close(fd)
-    if not share_open(info, gid):
+    if (info.st_mode >> 3 if info.st_gid == gid else info.st_mode) & 0o5 != 0o5:  # not even to read
         share_unmake(made)
         raise Refused("Drevet styrer selv rettighederne og lukker delingsbrugerne ude. Tag drevet i brug igen under Diske.")
     return made
@@ -735,6 +744,9 @@ def share_add(conf, raw):
         try:
             share_reachable(place, path, gid)
             share_check_time_machine(access, place, path)
+            writable = share_writable(path, gid)
+            if access["time_machine"] and not writable:
+                raise Refused(SHARE_ONLY_READ)
             state["shares"][key] = {"name": name, "place": place["id"], "folder": folder, **access}
             warning = share_commit(conf, state, before)
         except BaseException:
@@ -742,6 +754,8 @@ def share_add(conf, raw):
             raise
     warning = share_services() or warning
     share_watch_start()
+    if not writable and (access["write"] or access["guest"] == "write"):
+        warning = warning or SHARE_ONLY_READ
     return share_reply(warning, needs_rights=share_needs_rights(path, gid), addresses=share_addresses(share_ip(), name))
 
 

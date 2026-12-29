@@ -90,6 +90,8 @@ EN = {
     "Mappen findes ikke på disken.": "The folder does not exist on the disk.",
     "Mappen er blevet til en genvej, så den deles ikke.": "The folder has turned into a link, so it is not shared.",
     "Ingen har adgang. Vælg en bruger, ellers deles mappen ikke.": "Nobody has access. Pick a user, or the folder is not shared.",
+    "Drevet lader kun delingsbrugerne læse, så ingen kan skrive i mappen endnu. Tag drevet i brug igen under Diske.":
+        "The drive only lets the sharing users read, so nobody can write in the folder yet. Take the drive into use again under Disks.",
     "Gruppen til delte mapper kunne ikke oprettes.": "The group for shared folders could not be created.",
     "Delingens navn må være højst 40 bogstaver, tal, mellemrum, - og _, og skal starte med et bogstav eller tal.":
         "A share name is at most 40 letters, digits, spaces, - and _, and starts with a letter or a digit.",

@@ -527,6 +527,28 @@ class ShareTest(Case):
         self.assertTrue(reply["needs_rights"])
         self.assertEqual(stat.S_IMODE((folder / "a.mkv").stat().st_mode), 0o600)  # nothing changes without being asked
 
+    def test_a_drive_that_decides_the_permissions_itself(self):
+        folder = self.t / "drev" / "usb" / "Film"
+        folder.mkdir()
+        real = os.fchmod
+
+        def fchmod(fd, mode):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise PermissionError(errno.EPERM, "no")
+            real(fd, mode)
+
+        refuse = mock.patch.object(self.m.os, "fchmod", fchmod)
+        for mode, readable in ((0o700, False), (0o755, True)):
+            folder.chmod(mode)
+            (self.t / "groups.json").write_text('["kw-share"]')
+            other_group = lambda name: types.SimpleNamespace(gr_gid=os.getgid() + 12345)  # like ntfs mounted gid=0
+            with refuse, mock.patch.object(self.m.grp, "getgrnam", other_group):
+                if readable:
+                    self.assertIn("kun delingsbrugerne læse", self.add(place="usb", folder="Film")["warning"])
+                    self.assertFalse(self.shown()["writable"])
+                else:
+                    self.refused("add", "lukker delingsbrugerne ude", name="Film", place="usb", folder="Film", write=["anna"])
+
     def test_parents_must_let_the_users_through(self):
         (self.t / "data").chmod(0o700)
         self.add()
