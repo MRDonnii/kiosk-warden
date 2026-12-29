@@ -109,6 +109,7 @@ body[data-page]{overflow:hidden}
 .kw-win{position:fixed;z-index:20;left:0;right:0;margin:0 auto;top:28px;bottom:106px;width:min(1120px,calc(100vw - 48px));display:flex;flex-direction:column;overflow:hidden;
  background:var(--bg);color:var(--ink);border-radius:22px;box-shadow:0 40px 90px rgba(0,8,18,.45),0 0 0 1px rgba(0,8,18,.16);view-transition-name:kw-win}
 .kw-win.smal{width:min(800px,calc(100vw - 48px))}
+.kw-win.smal .two{grid-template-columns:minmax(0,1fr)}
 .kw-winh{position:relative;z-index:5;display:flex;align-items:center;gap:12px;padding:12px 12px 6px 24px;flex:none}
 .kw-winh>img{width:32px;height:32px;flex:none}
 .kw-title{font-size:21px;font-weight:700;letter-spacing:-.02em;margin-right:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

@@ -36,6 +36,7 @@ def render(ctx):
 
 CSS = ui_charts.CSS + r"""
 #mcGauges .g .spark{margin-top:6px}
+.kg-panel .kg-stats b{font-variant-numeric:normal}
 #srv-services,#srv-machine,#grafer{scroll-margin-top:72px}
 .mc-svc{grid-template-columns:minmax(0,1fr) auto auto}
 .mc-svc .state{font-size:13px;min-width:86px}

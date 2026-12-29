@@ -116,5 +116,6 @@ body:not([data-page="home"]) .kw-coast>.beam{will-change:auto}
  .kw-scene{--box:58lvh;background:var(--land3)}
  .kw-coast{inset:auto;top:0;height:var(--box);width:calc(1.6 * var(--box));left:calc(76vw - 1.337 * var(--box));transform:scaleX(-1)}
 }
-@media (max-aspect-ratio:1/1) and (min-width:700px){.kw-scene{--box:66lvh}}
+/* a tablet on its side: the screen and standby cards stand to the right, so the lighthouse stays on the left */
+@media (max-aspect-ratio:1/1) and (min-width:700px){.kw-scene{--box:74lvh}.kw-coast{left:calc(21vw - .262 * var(--box));transform:none}}
 """

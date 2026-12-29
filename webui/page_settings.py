@@ -381,7 +381,7 @@ def render_updates(conf, message=None, error=None):
 # ---------- pages without the menu ----------
 def _bare(content):
     return (f'<link rel="stylesheet" href="/static/page-settings.css?v={sv.ASSET_VERSION}">'
-            f'<div class="bare"><div class="bare-card"><p class="bare-brand"><span>{icon("device-desktop")}</span>Kiosk Warden</p>'
+            f'<div class="bare"><div class="bare-card"><p class="bare-brand"><img src="/static/icon-reserve.svg" alt="" width="40" height="40">Kiosk Warden</p>'
             f'{content}</div></div>')
 
 
@@ -618,15 +618,14 @@ CSS = r"""
 .notes code{font:12.5px var(--mono)}
 .notes.scroll{max-height:420px;overflow:auto;padding-right:6px}
 .bare{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:max(24px,env(safe-area-inset-top)) 20px max(24px,env(safe-area-inset-bottom))}
-.bare-card{width:100%;max-width:380px}
+.bare-card{width:100%;max-width:420px;padding:30px 28px;background:var(--bg);color:var(--ink);border-radius:22px;box-shadow:0 40px 90px rgba(0,8,18,.45),0 0 0 1px rgba(0,8,18,.16)}
 .bare-card h1{font-size:30px;margin-bottom:6px}
 .bare-card h2{margin-bottom:6px}
 .bare-card p{margin-bottom:8px}
 .bare-card .msg{margin:14px 0 0}
 .bare-card hr{border:0;border-top:1px solid var(--line);margin:22px 0}
 .bare-card .field{max-width:none;min-height:46px;font-size:16px}
-.bare-brand{display:flex;align-items:center;gap:10px;font-weight:700;margin-bottom:26px!important}
-.bare-brand span{width:34px;height:34px;display:grid;place-items:center;border:1.5px solid var(--accent);color:var(--accent);border-radius:var(--r)}
+.bare-brand{display:flex;align-items:center;gap:12px;font-weight:700;font-size:17px;margin-bottom:22px!important}
 .btn.wide{width:100%;margin-top:16px}
 @media (max-width:860px){
  .two.even{grid-template-columns:minmax(0,1fr)}

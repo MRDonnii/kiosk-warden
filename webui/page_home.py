@@ -121,10 +121,18 @@ body[data-page="home"] .kw-tools>.iconbtn:hover{background:var(--glass)}
 .hm-bar .free{background:transparent}
 
 @media (max-width:1180px){
- .hm{grid-template-columns:minmax(0,1fr) minmax(0,340px);gap:0 24px;padding:58px 28px 122px}
- .hm-clock{font-size:92px;min-height:83px}
+ .hm{grid-template-columns:minmax(260px,1fr) minmax(0,460px) minmax(220px,290px);gap:0 20px;padding:62px 24px 122px}
+ .hm-clock{font-size:88px;min-height:80px}
+ .hm-status{font-size:14px}
+ .hm-w{gap:10px;padding:12px}
+ .hm-mini,.hm-mast{width:60px;height:40px}
+ .hm-mast::before{left:24px;height:26px}.hm-mast::after{left:30px;top:6px}.hm-mast i{left:25px;top:8px}
+}
+@media (max-width:959px){
+ .hm{grid-template-columns:minmax(0,1fr) minmax(0,330px);padding:58px 24px 122px}
  .hm-apps{grid-column:1/-1;order:3;margin-top:24px;grid-template-columns:repeat(auto-fill,minmax(112px,1fr))}
 }
+@media (min-width:700px) and (max-width:959px) and (max-aspect-ratio:1/1){.hm-apps{margin-top:max(24px,calc(52lvh - 400px))}}
 @media (max-width:760px){
  body[data-page="home"] .kw-tools{position:absolute;top:calc(6px + env(safe-area-inset-top));right:8px}
  .hm{display:block;padding:calc(48px + env(safe-area-inset-top)) max(14px,env(safe-area-inset-right)) calc(112px + env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left))}
