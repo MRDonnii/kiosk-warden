@@ -82,7 +82,8 @@ class Docker(AppsCase):
         self.assertTrue(self.m.stack_secret("QUEUE", "redis://:hemmelig@redis"))
         self.assertFalse(self.m.stack_secret("SITE", "http://192.168.1.4:8080/a"))
         self.assertFalse(self.m.stack_secret("PORT", 80))
-        self.install(services={"web": web(environment={"DATABASE_URL": "postgres://app:hemmelig@db/app", "TZ": "UTC"})})
+        self.install(env=[{"service": "web", "key": "DATABASE_URL", "value": "postgres://app:hemmelig@db/app"},
+                          {"service": "web", "key": "TZ", "value": "UTC"}])
         self.assertNotIn("hemmelig", json.dumps(self.cmd("stack", "get", "demo")))
 
     def test_the_sandbox_hides_the_home_folders(self):
