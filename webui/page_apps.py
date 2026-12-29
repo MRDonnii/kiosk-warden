@@ -28,7 +28,7 @@ CSS = r"""
 #apBar .tabs{margin:0}
 #apFind{max-width:260px}
 .ap-head,.ap-row{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) 100px 100px 340px;gap:4px 14px;align-items:center}
-.ap-head{min-height:30px;border-top:2px solid var(--ink);border-bottom:1px solid var(--line);font-size:12px;color:var(--ink2);padding:0 2px}
+.ap-head{min-height:30px;font-size:12.5px;color:var(--ink2);padding:0 16px}
 .ap-row{min-height:54px;padding:8px 2px;border-bottom:1px solid var(--line)}
 .ap-row .state{align-items:flex-start;min-width:0}
 .ap-row .state .st{margin-top:5px}

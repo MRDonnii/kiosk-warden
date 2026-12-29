@@ -107,7 +107,7 @@ def _form(action, body, button, button_icon="device-floppy", primary=True, attrs
 
 # ---------- /settings ----------
 def render_settings(conf, message=None, error=None):
-    body = verdict("", "Indstillinger", "Udseendet gemmes i denne browser. Alt andet gælder for hele maskinen.")
+    body = '<h1 class="sr-only">Indstillinger</h1><p class="muted set-lead">Udseendet gemmes i denne browser. Alt andet gælder for hele maskinen.</p>'
     body += _nav("/settings#udseende") + _msg(message, error) + '<div data-panels>'
     body += ('<div class="set-panel" data-panel="udseende">'
              + _section("Udseende", ui_theme.picker(), "Temaet ændrer kun farver", "udseende") + '</div>')
@@ -583,6 +583,7 @@ EN = {'Indstillinger': 'Settings',
 
 CSS = r"""
 .narrow{max-width:620px}
+.set-lead{margin-bottom:14px}
 .two.even{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
 .set-panel .field,.form .field{min-height:40px}
 .form .choice{margin-top:10px}
@@ -660,7 +661,7 @@ if(panels.length){
     });
     var target=id&&document.getElementById(id);
     if(target&&target.tagName==='DETAILS')target.open=true;
-    var scroll=function(){if(target&&id!==name)target.scrollIntoView();else if(!first||id)window.scrollTo(0,0)};
+    var scroll=function(){if(target&&id!==name)target.scrollIntoView();else if(!first||id)document.getElementById('main').scrollTop=0};
     scroll();if(first)window.addEventListener('load',scroll);
   };
   window.addEventListener('hashchange',function(){show(false)});

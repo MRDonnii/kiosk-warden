@@ -15,11 +15,16 @@ def render(ctx):
 CSS = r"""
 /* the verdict says it here, with the button that fixes it */
 #kwDanger{display:none}
-#rsVerdict.danger .verdict{background:var(--bad-soft);border-left:4px solid var(--bad);border-radius:0 8px 8px 0;padding:16px}
+#rsVerdict .verdict{flex-direction:column;text-align:center;gap:16px;padding:6px 0 4px}
+#rsVerdict .verdict>div:first-child{flex:0 1 auto}
+#rsVerdict .verdict p{margin-inline:auto;max-width:48ch}
+#rsVerdict .verdict .actions{justify-content:center}
+#rsVerdict .locked{border:0;padding:0;max-width:44ch}
+#rsVerdict.danger .verdict{background:var(--bad-soft);border:1px solid var(--bad);border-radius:18px;padding:20px 16px}
 /* who watches the main server: this machine - main server - the witness, in the overview's boxes and wires */
-.wit{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px 22px;margin-top:14px}
+.wit{margin-top:4px}
 .wit-line{display:grid;grid-template-columns:180px minmax(60px,1fr) 180px minmax(60px,1fr) 180px;align-items:stretch;position:relative}
-.wit-node{--c:var(--line2);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:3px;padding:12px 8px;border:2px solid var(--c);border-radius:10px;min-width:0;overflow-wrap:anywhere}
+.wit-node{--c:var(--line2);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:3px;padding:14px 8px;background:var(--panel);border:2px solid var(--c);border-radius:18px;min-width:0;overflow-wrap:anywhere}
 .wit-node>svg.i{width:26px;height:26px;stroke-width:1.5}
 .wit-node b{font-size:15px}
 .wit-node small{display:block;font-size:12.5px;color:var(--ink2);line-height:1.35}
@@ -36,12 +41,13 @@ CSS = r"""
 .wit-tie{--c:var(--line2);grid-column:1/-1;height:22px;margin:0 90px;border:solid var(--c);border-width:0 3px 3px;border-radius:0 0 3px 3px}
 .wit-tie.unk,.wit-tie.warn{border-style:dashed}
 .wit-agree{display:flex;justify-content:center;margin-top:-13px;position:relative}
-.wit-agree .state{background:var(--panel);padding:0 12px;font-weight:650;font-size:13.5px;text-align:center}
+.wit-agree .state{background:var(--bg);padding:0 12px;font-weight:650;font-size:13.5px;text-align:center}
 .wit-text{margin:12px 0 0;text-align:center;overflow-wrap:anywhere}
 .rs-grid{display:grid;grid-template-columns:30px minmax(150px,1.5fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) 40px;gap:4px 14px;align-items:center}
-.rs-head{font-size:12px;color:var(--ink2);padding:8px 2px 6px;border-bottom:1px solid var(--line)}
+.rs-head{font-size:12.5px;color:var(--ink2);padding:4px 16px 8px}
 .rs-row{padding:9px 2px;border-bottom:1px solid var(--line);min-height:56px}
-.rs-list{list-style:none;margin:0;padding:0}
+.rs-list{list-style:none;margin:0;padding:0 14px;background:var(--panel);border-radius:var(--r-card)}
+.rs-list>li:last-child{border-bottom:0}
 .rs-ord{width:24px;height:24px;border-radius:50%;border:1.5px solid var(--line2);display:grid;place-items:center;font-size:12px;font-weight:650}
 .rs-cell{min-width:0}
 .rs-cell small{display:block;font-size:12.5px;color:var(--ink2);padding-left:18px}

@@ -1219,6 +1219,10 @@ def render_dashboard(conf, message=None, error=None):
     return render_page("/", conf, message, error)
 
 
+def render_overview(conf):
+    return render_page("/overview", conf)
+
+
 def render_control(conf, message=None, error=None):
     return render_page("/control", conf, message, error)
 
@@ -1682,6 +1686,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send_html(render_apps(conf))
         if parsed.path == "/reserve":
             return self._send_html(render_reserve(conf))
+        if parsed.path == "/overview":
+            return self._send_html(render_overview(conf))
+        if parsed.path in ("/store", "/files", "/disks", "/vms") and ui_shell.page_for(parsed.path):
+            return self._send_html(render_page(parsed.path, conf))
         if parsed.path == "/machine":
             return self._send_html(render_machine(conf, chart_range=self._chart_range(parsed)))
         if parsed.path.startswith("/api/server"):

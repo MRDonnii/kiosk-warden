@@ -4,8 +4,8 @@ kiosk-warden is licensed under the PolyForm Noncommercial License 1.0.0 (see [LI
 
 - **Tabler Icons** – MIT – Copyright (c) 2020-2026 Paweł Kuna – <https://github.com/tabler/tabler-icons>
   - Used in: icons in webui/ui_base.py
-- **Inter typeface** – SIL Open Font License 1.1 – Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter) – <https://github.com/rsms/inter>
-  - Used in: Inter Variable (latin subset) embedded in webui/ui_font.py
+- **Schibsted Grotesk typeface** – SIL Open Font License 1.1 – Copyright 2023 The Schibsted-Grotesk Project Authors (https://github.com/schibsted/schibsted-grotesk) – <https://github.com/schibsted/schibsted-grotesk>
+  - Used in: Schibsted Grotesk (variable, latin subset) embedded in webui/ui_font.py
 - **Mantine (CSS variable values)** – MIT – Copyright (c) 2021 Vitaly Rtishchev – <https://github.com/mantinedev/mantine>
   - Used in: design variables in the CSS of webui/ui_legacy.py
 
@@ -37,10 +37,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Inter typeface
+### Schibsted Grotesk typeface
 
 ```text
-Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)
+Copyright 2023 The Schibsted-Grotesk Project Authors (https://github.com/schibsted/schibsted-grotesk)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Overblik (/): the verdict sentence, the watch line, the live screen with its
+"""Overblik (/overview): the verdict sentence, the watch line, the live screen with its
 quick controls, what happened, and how the machine is doing.
 
 The pattern for the other pages: render() gives the empty places, JS fills them
@@ -30,10 +30,10 @@ def render(ctx):
 CSS = r"""
 /* the verdict says it here, so the frame's warning bar is left to the other pages */
 #kwDanger{display:none}
-#ovVerdict.danger .verdict{background:var(--bad-soft);border-left:4px solid var(--bad);border-radius:0 8px 8px 0;padding:16px}
+#ovVerdict.danger .verdict{background:var(--bad-soft);border:1px solid var(--bad);border-radius:16px;padding:16px}
 @media (max-width:400px){#ovShotAt{display:none}}
 /* watch line: main server – this machine – what runs here */
-.watch{display:grid;grid-template-columns:150px minmax(90px,1fr) 150px 34px minmax(0,1.6fr);align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px 22px;margin-bottom:32px}
+.watch{display:grid;grid-template-columns:150px minmax(90px,1fr) 150px 34px minmax(0,1.6fr);align-items:center;background:var(--panel);border-radius:18px;padding:18px 22px;margin-bottom:32px}
 .watch.solo{grid-template-columns:150px 34px minmax(0,1fr)}
 .watch.judged{grid-template-columns:116px minmax(56px,1fr) 116px minmax(56px,1fr) 116px 34px minmax(0,2.3fr)}
 .watch.judged .link .wire{left:-20px;right:-20px}
@@ -77,25 +77,25 @@ CSS = r"""
 
 /* the screen, live */
 .ov-live{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:28px;align-items:start;padding-top:16px}
-.ov-shot{display:grid;place-items:center;aspect-ratio:16/9;background:#05080a;border:10px solid #05080a;outline:1px solid var(--line2);border-radius:12px;overflow:hidden;color:#9fb0ba;text-decoration:none}
+.ov-shot{display:grid;place-items:center;aspect-ratio:16/9;background:#05080a;border:12px solid #05080a;box-shadow:0 18px 40px rgba(0,10,20,.25);border-radius:20px;overflow:hidden;color:#9fb0ba;text-decoration:none}
 .ov-shot img{display:block;width:100%;height:100%;object-fit:contain}
 .ov-shot>span{display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center;padding:12px;font-size:13px}
 .ov-shot>span svg.i{width:28px;height:28px}
 .ov-ctl{min-width:0}
 .ov-ctl .actions{margin-top:12px}
 .ov-ctl .actions>*{flex:1 1 130px}
-.ov-profile{display:flex;align-items:center;gap:12px;min-height:52px;border-top:1px solid var(--line)}
+.ov-profile{display:flex;align-items:center;gap:12px;min-height:54px;margin-top:10px;padding:5px 16px;background:var(--panel);border-radius:var(--r-card)}
 .ov-profile label{flex:0 0 92px;font-weight:600;font-size:13.5px}
 .ov-profile .field{flex:1;max-width:none;min-width:0}
 
 /* app shortcuts */
 .ov-apps{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:8px;padding-top:12px}
-.ov-apps a{display:flex;align-items:center;gap:12px;min-height:52px;padding:0 12px;border:1px solid var(--line);border-radius:var(--r);background:var(--panel);color:var(--ink);text-decoration:none;font-weight:600;min-width:0}
+.ov-apps a{display:flex;align-items:center;gap:12px;min-height:58px;padding:0 12px;border:1px solid transparent;border-radius:var(--r-card);background:var(--panel);color:var(--ink);text-decoration:none;font-weight:600;min-width:0}
 .ov-apps a:hover{border-color:var(--ink)}
 .ov-apps a>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 /* the last 24 hours: 96 quarters */
-.day{display:grid;grid-template-columns:110px minmax(0,1fr) 190px;gap:14px;align-items:center;min-height:38px;border-bottom:1px solid var(--line)}
+.day{display:grid;grid-template-columns:110px minmax(0,1fr) 190px;gap:14px;align-items:center;min-height:42px;border-bottom:1px solid var(--line)}
 .ticks{display:flex;gap:1px;height:18px}
 .ticks i{flex:1;min-width:0;background:var(--ok);opacity:.6}
 .ticks i.o{background:var(--line2);opacity:.7}.ticks i.b{background:var(--bad);opacity:1}
@@ -145,64 +145,7 @@ CSS = r"""
 JS = r"""
 var $=function(id){return document.getElementById(id)};
 if(!$('ovVerdict'))return;
-var VERB={takeover:'Reserven overtager',giveback:'Reserven giver tilbage',test:'Reserven afprøves'};
-var seen={};try{seen=JSON.parse(localStorage.getItem('kw-srv-seen')||'{}')||{}}catch(e){}
-var list=function(v){return Array.isArray(v)?v:[]};
-
-/* ---------- what the data says ---------- */
-function facts(d){
-  var sv=d.server,ov=d.overview||{},k=d.kiosk,ok=!!(sv&&sv.ok);
-  var res=ok&&sv.reserve&&sv.reserve.configured?sv.reserve:null,main=res&&res.main&&res.main.state!=='unset'?res.main:null;
-  var f={sv:sv,ov:ov,k:k,ok:ok,res:res,main:main};
-  f.screen=(k&&k.screen)||ov.screen||'unknown';
-  f.profile=(ov.profile&&ov.profile.name)||(k&&k.profile)||'';
-  f.screenFault=f.screen!=='off'&&(ov.health==='OFF'||ov.chrome===false);
-  f.running=res?list(res.items).filter(function(i){return i.running}):[];
-  f.run=res&&res.run;
-  f.dockerSetUp=ok&&!(sv.docker&&sv.docker.installed===false);
-  f.apps=f.dockerSetUp?list(sv.apps):[];
-  f.failed=[];f.failedServices=0;
-  if(ok){
-    var name=function(id){var a=f.apps.filter(function(x){return x.id===id})[0];return a?a.name||a.id:id};
-    f.apps.forEach(function(a){
-      var code=/\((\d+)\)/.exec(String(a.status||''));
-      if(a.state==='dead'||a.state==='restarting'||(a.state==='exited'&&code&&['0','137','143'].indexOf(code[1])<0)||(a.mode==='always'&&a.state&&a.state!=='running'))f.failed.push(a.name||a.id);
-    });
-    list(sv.services).concat(list(sv.user_services)).forEach(function(s){if(s.active==='failed'){f.failed.push(s.name||s.unit);f.failedServices++}});
-    list(sv.jobs).forEach(function(j){if(j.state==='failed'&&!seen[j.id]&&f.failed.indexOf(name(j.app))<0)f.failed.push(name(j.app))});
-  }
-  return f;
-}
-
-function link(href,text,cls){return el('a',{class:'btn big '+(cls||''),href:href},text)}
-
-function sentence(f){
-  var res=f.res,main=f.main,ov=f.ov,sv=f.sv;
-  if(res&&res.danger)return ['bad',t('Stop reserven nu'),t('Hovedserveren svarer, mens reserven kører. De to må ikke arbejde oven i hinanden.'),[link('/reserve',t('Gå til Reserve'),'primary danger')]];
-  if(f.run&&f.run.state==='running'){
-    var now=list(f.run.steps).filter(function(s){return s.state==='running'})[0];
-    return ['act',t(VERB[f.run.what]||'Reserven arbejder'),now?t('Lige nu: {0}',t(now.name)):'',[link('/reserve',t('Følg med'),'primary')]];
-  }
-  if(f.run&&(f.run.state==='failed'||f.run.state==='interrupted'))return ['warn',t('Reservens seneste handling gik ikke igennem'),t(f.run.error||'Se, hvor den stoppede.'),[link('/reserve',t('Se reserven'),'primary')]];
-  if(f.screenFault)return ['bad',t('Skærmen har en fejl'),ov.chrome===false?t('Browseren kører ikke.'):t('Siden på skærmen svarer ikke, som den skal.'),[link('/control',t('Find fejlen'),'primary')]];
-  if(main&&main.state==='down'&&f.running.length)return ['act',t('Reserven har taget over'),t('Hovedserveren er væk, og denne maskine kører i stedet. Giv tilbage, før hovedserveren starter igen.'),[link('/reserve',t('Se reserven'),'primary')]];
-  if(main&&main.state==='down')return ['bad',t('Hovedserveren svarer ikke'),main.since?t('Den holdt op med at svare {0}. Reserven tager først over, når du trykker.',KW.ago(main.since)):t('Reserven tager først over, når du trykker.'),[link('/reserve',t('Se reserven'),'primary')]];
-  if(main&&main.state==='unknown')return ['unk',t('Vi ved ikke, om hovedserveren kører'),t('Vagtposten, der holder øje med den, har ikke meldt noget for nylig. Skærmen her kører som normalt.'),[link('/reserve',t('Se reserven'))]];
-  var w=res&&res.witness;
-  if(w&&w.state!=='ok'&&list(res.items).every(function(i){return i.ready}))return ['warn',t('Reserven kræver opmærksomhed'),KW.say(w.text),[link('/reserve',t('Se reserven'),'primary')]];
-  if(res&&res.ready===false)return ['warn',t('Reserven er ikke klar'),t('Alt kører lige nu, men reserven kan ikke tage helt over, hvis hovedserveren går ned.'),[link('/reserve',t('Se hvad der mangler'),'primary')]];
-  if(f.failed.length)return ['warn',f.failed.length===1?t('1 ting kræver noget af dig'):t('{0} ting kræver noget af dig',f.failed.length),f.failed.join(', '),[f.failedServices===f.failed.length?link('/machine#srv-services',t('Se tjenester'),'primary'):link('/apps',t('Se apps'),'primary')]];
-  if(!f.ov.health||(f.ov.health!=='ON'&&f.screen!=='off'))return ['unk',t('Vi ved ikke, om alt kører'),t('Der er ikke kommet en frisk melding fra skærmen endnu.'),[]];
-  if(sv&&!sv.ok&&!sv.setup&&!sv.updating)return ['unk',t('Vi ved ikke, om alt kører'),t('Apps og tjenester svarer ikke lige nu: {0}',t(sv.error||'')),[link('/machine',t('Se maskinen'))]];
-  var parts=[f.screen==='off'?t('Skærmen er slukket'):f.screen==='on'?t('Skærmen er tændt'):t('Skærmsiden virker')];
-  if(main&&main.state==='up')parts.push(t('hovedserveren svarer'));
-  if(res&&res.ready===true)parts.push(t('reserven kan tage over'));
-  var text=parts.length>1?parts.slice(0,-1).join(', ')+' '+t('og')+' '+parts[parts.length-1]:parts[0];
-  var title=res||f.apps.length?t('Alt kører, som det skal'):f.screen==='off'?t('Skærmen er slukket, og alt er i orden'):t('Skærmen kører, som den skal');
-  if(parts.length===1&&f.screen==='off')text=t('Tryk på kontakten herunder for at tænde den');
-  else if(parts.length===1&&f.screen==='on'&&f.profile)text=t('Den viser {0}',f.profile);
-  return ['ok',title,text+'.',[]];
-}
+var VERB=KW.status.VERB,list=KW.status.list,facts=KW.status.facts,sentence=KW.status.sentence;
 
 /* ---------- the watch line ---------- */
 function station(kind,ico,name,text){return el('div',{class:'stn '+kind},el('span',{class:'ring'},KW.icon(ico)),el('div',null,el('b',null,name),el('span',null,text)))}
@@ -428,9 +371,7 @@ function days(f){
 
 KW.store.on(function(d){
   if(!d.at)return;
-  var f=facts(d),ov=f.ov;
-  var s=d.overview?sentence(f):['unk',t('Vi ved ikke, om alt kører'),d.error||t('Kiosk Warden svarer ikke lige nu.'),[]];
-  if(d.overview&&d.error&&s[0]==='ok')s=['unk',t('Vi ved ikke, om alt kører'),d.error,[]];
+  var state=KW.status.lamp(d),f=state.facts,s=state.sentence,ov=f.ov;
   KW.verdict($('ovVerdict'),{kind:s[0],title:s[1],text:s[2],actions:s[3],key:[s[0],s[1],s[2],s[3].map(function(a){return a.textContent})]});
   $('ovVerdict').classList.toggle('danger',!!(f.res&&f.res.danger));
   if(!d.overview)return;
@@ -448,30 +389,30 @@ EN = {
     "Skærmen kan ikke styres herfra på denne maskine.": "The screen cannot be controlled from here on this machine.",
     "Genindlæs siden": "Reload page", "Reserven overtager": "The standby is taking over", "Reserven giver tilbage": "The standby is handing back",
     "Reserven afprøves": "The standby is being tested", "Reserven arbejder": "The standby is working",
-    "Stop reserven nu": "Stop the standby now",
-    "Hovedserveren svarer, mens reserven kører. De to må ikke arbejde oven i hinanden.": "The main server is answering while the standby runs. The two must not work on top of each other.",
-    "Tryk på kontakten herunder for at tænde den": "Use the switch below to turn it on", "Den viser {0}": "It shows {0}",
     
-    "Lige nu: {0}": "Right now: {0}", "Følg med": "Follow along", "Reservens seneste handling gik ikke igennem": "The standby's last action did not complete",
-    "Se, hvor den stoppede.": "See where it stopped.", "Se reserven": "See the standby", "Skærmen har en fejl": "The screen has a fault",
-    "Browseren kører ikke.": "The browser is not running.", "Siden på skærmen svarer ikke, som den skal.": "The page on the screen is not responding properly.",
-    "Find fejlen": "Find the fault", "Reserven har taget over": "The standby has taken over",
-    "Hovedserveren er væk, og denne maskine kører i stedet. Giv tilbage, før hovedserveren starter igen.": "The main server is gone and this machine is running instead. Hand back before the main server starts again.",
-    "Hovedserveren svarer ikke": "The main server is not answering",
-    "Den holdt op med at svare {0}. Reserven tager først over, når du trykker.": "It stopped answering {0}. The standby only takes over when you press.",
-    "Reserven tager først over, når du trykker.": "The standby only takes over when you press.",
-    "Vi ved ikke, om hovedserveren kører": "We do not know whether the main server is running",
-    "Vagtposten, der holder øje med den, har ikke meldt noget for nylig. Skærmen her kører som normalt.": "The watcher that keeps an eye on it has not reported recently. The screen here runs as normal.",
-    "Reserven er ikke klar": "The standby is not ready",
-    "Alt kører lige nu, men reserven kan ikke tage helt over, hvis hovedserveren går ned.": "Everything runs now, but the standby cannot fully take over if the main server goes down.",
-    "Se hvad der mangler": "See what is missing", "1 ting kræver noget af dig": "1 thing needs you", "{0} ting kræver noget af dig": "{0} things need you",
-    "Se apps": "See apps", "Se tjenester": "See services", "Vi ved ikke, om alt kører": "We do not know whether everything runs",
-    "Der er ikke kommet en frisk melding fra skærmen endnu.": "No fresh report has come from the screen yet.",
-    "Apps og tjenester svarer ikke lige nu: {0}": "Apps and services are not answering right now: {0}", "Se maskinen": "See the machine",
-    "Skærmen er slukket": "The screen is off", "Skærmen er tændt": "The screen is on", "Skærmsiden virker": "The screen page works",
-    "hovedserveren svarer": "the main server is answering", "reserven kan tage over": "the standby can take over", "og": "and",
-    "Alt kører, som det skal": "Everything runs as it should", "Skærmen er slukket, og alt er i orden": "The screen is off and all is well",
-    "Skærmen kører, som den skal": "The screen runs as it should",
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    "Vi ved ikke, om alt kører": "We do not know whether everything runs",
+    
+    
+    "Skærmen er slukket": "The screen is off", 
+    
+    
+    
     "Tændt": "On", "Tændt i {0} dage": "Up for {0} days", "Tændt i {0} timer": "Up for {0} hours", "Tændt i {0} min.": "Up for {0} min",
     "Skærm": "Screen", "Browseren kører ikke": "The browser is not running", "Siden har en fejl": "The page has a fault", "Slukket": "Off",
     "Tændt og viser {0}": "On, showing {0}", "Ukendt tilstand": "Unknown state", "Apps": "Apps", "Henter…": "Loading…", "Ikke sat op": "Not set up",
