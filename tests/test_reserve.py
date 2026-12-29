@@ -133,6 +133,12 @@ class ReadyTest(Reserve):
             with self.subTest(want=want, **args):
                 self.main(**args)
                 self.assertEqual(self.status()["main"]["state"], want)
+        for want, args in (("unknown", dict(down=False, alive=False)), ("up", dict(down=False, alive=True)), ("up", dict(down=True, alive=True))):
+            with self.subTest(want=want, **args):
+                self.main(**args)
+                self.assertEqual(self.status()["main"]["state"], want)
+        self.main(False, alive=False)  # it does not answer, but the router may be the reason
+        self.refused("reserve", "takeover", contains="kan være netværket")
         (self.t / "down.json").write_text('{"down": true, "checked": "now"}')
         self.assertEqual(self.status()["main"]["state"], "unknown")
         (self.t / "down.json").write_text('{"down": true}')  # no "checked": the time of the file decides
@@ -423,21 +429,24 @@ class TakeoverTest(Reserve):
         self.assertEqual(self.ok("apps", "standby", "start")["failed"], [])
 
     def test_main_server_coming_back_stops_the_row(self):
-        for down, text in ((False, "svarer igen"), (None, "ikke længere sikkert")):
-            with self.subTest(down=down):
+        # No clear word, or a router that blinks, is not an answer from the main server: the row goes on.
+        for down, extra in ((False, {}), (None, {}), (False, {"alive": False})):
+            back = down is False and not extra
+            with self.subTest(down=down, **extra):
                 self.main(True)
                 self.units(Takes=1.2)
                 self.background()
                 self.ok("reserve", "takeover")
                 self.until(lambda: self.steps()["vm.service"] == "running")
-                self.main(down)
+                self.main(down, **extra)
                 self.until(lambda: self.status()["run"]["state"] != "running")
                 got = self.status()
-                self.assertEqual(self.steps(), {"main": "ok", "a-app": "ok", "vm.service": "ok", "b-app": "waiting"})
-                self.assertIn(text, got["run"]["error"])
-                self.assertIn("2 af 3", got["run"]["error"])
-                self.assertEqual(got["danger"], down is False)
-                self.assertFalse(self.container("b-app")["State"]["Running"])
+                self.assertEqual(self.steps(), {"main": "ok", "a-app": "ok", "vm.service": "ok", "b-app": "waiting" if back else "ok"})
+                if back:
+                    self.assertIn("svarer igen", got["run"]["error"])
+                    self.assertIn("2 af 3", got["run"]["error"])
+                self.assertEqual(got["danger"], back)
+                self.assertEqual(self.container("b-app")["State"]["Running"], not back)
                 self.ok("apps", "standby", "stop")
 
     def test_refused_unless_the_main_server_is_down(self):
@@ -621,6 +630,8 @@ class GivebackTest(Reserve):
         systemctl = self.t / "bin" / "systemctl"
         systemctl.write_text("#!/bin/sh\nexit 1\n")
         self.assertEqual([f["id"] for f in self.ok("apps", "standby", "stop")["failed"]], ["vm.service"])
+        item = self.item("vm.service")
+        self.assertEqual((item["running"], item["state"]), (None, "unknown"))
         self.assertFalse(self.status()["ready"])
 
     def test_an_app_in_the_middle_of_an_update_is_not_stopped(self):
@@ -657,7 +668,162 @@ class GivebackTest(Reserve):
         docker.write_text("#!/bin/sh\nexit 1\n")
         reply = self.ok("apps", "standby", "stop")
         self.assertEqual({f["id"] for f in reply["failed"]}, {"a-app", "b-app"})
+        got = self.status()
+        self.assertEqual([(i["running"], i["state"]) for i in got["items"]], [(None, "unknown"), (False, "inactive"), (None, "unknown")])
+        self.assertFalse(got["ready"])
+        self.assertEqual(self.codes("a-app")["unreadable"], "block")
+        listed = self.ok("list")  # the page still gets the rest
+        self.assertEqual((listed["docker"]["ok"], {a["state"] for a in listed["apps"]}), (False, {"unknown"}))
+        self.assertEqual(listed["reserve"]["items"], got["items"])
         self.assertEqual(self.unit("vm.service"), "inactive")
+
+
+    def test_a_failed_inspect_is_not_a_stopped_app(self):
+        self.docker_state(inspect_fail=1)  # once: a container was removed in between
+        self.assertIs(self.item("a-app")["running"], True)
+        self.docker_state(inspect_fail=1000)
+        reply = self.ok("apps", "standby", "stop")
+        self.assertEqual({f["id"] for f in reply["failed"]}, {"a-app", "b-app"})
+        self.docker_state(inspect_fail=0)
+        self.assertEqual(self.running(), ["a-app", "b-app"])
+
+
+class HoldTest(Reserve):
+    def test_only_while_something_runs(self):
+        self.refused("reserve", "hold", contains="kører intet")
+        self.assertIsNone(self.status()["hold"])
+        self.ok("reserve", "unhold")
+        self.refused("reserve", "hold", "x", contains="Ukendt")
+
+    def test_the_main_server_cannot_stop_a_held_reserve(self):
+        self.ok("apps", "standby", "start")
+        self.main(False)
+        self.assertTrue(self.status()["danger"])
+        self.ok("reserve", "hold", env=WEB)
+        got = self.status()
+        self.assertEqual((got["danger"], got["hold"]["by"]), (False, "web"))
+        before = (pathlib.Path(self.patch["STATE"]) / "reserve.json").read_text()
+        reply = self.run_helper("apps", "standby", "stop", env=WEB)
+        self.assertEqual({k: v for k, v in reply.items() if k != "error"}, {"ok": False, "hold": True, "done": [], "failed": []})
+        self.assertIn("holdes i gang", reply["error"])
+        self.assertEqual(self.running(), ["a-app", "b-app", "vm.service"])
+        self.assertEqual((pathlib.Path(self.patch["STATE"]) / "reserve.json").read_text(), before)
+        self.ok("recover", "--boot")
+        self.assertIsNotNone(self.status()["hold"])
+        self.ok("reserve", "unhold", env=WEB)
+        self.assertEqual(self.ok("apps", "standby", "stop")["failed"], [])
+        self.assertEqual(self.running(), [])
+
+    def test_a_held_reserve_does_not_stop_a_takeover_that_is_going_on(self):
+        self.units(Takes=1.2)
+        self.background()
+        self.ok("reserve", "takeover")
+        self.until(lambda: self.steps()["vm.service"] == "running")
+        self.ok("reserve", "hold")
+        self.assertTrue(self.run_helper("apps", "standby", "stop")["hold"])
+        self.until(lambda: self.status()["run"]["state"] != "running")
+        self.assertEqual(self.status()["run"]["state"], "ok")
+
+    def test_the_pages_handback_works_and_lets_go(self):
+        self.ok("apps", "standby", "start")
+        self.ok("reserve", "hold")
+        self.set_unit("vm.service", Slow=100000)
+        self.ok("reserve", "giveback")
+        self.assertIsNotNone(self.status()["hold"])  # something still runs
+        self.set_unit("vm.service", Slow=1)
+        self.ok("reserve", "giveback")
+        got = self.status()
+        self.assertEqual((got["run"]["state"], got["hold"], got["active"]), ("ok", None, None))
+
+
+class RestartTest(Reserve):
+    def test_a_restart_of_the_active_reserve_is_remembered_but_nothing_starts(self):
+        (self.t / "boot_id").write_text("one\n")
+        self.assertIsNone(self.status()["active"])
+        self.ok("apps", "standby", "start")
+        self.assertIs(self.status()["active"]["restarted"], False)
+        (self.t / "boot_id").write_text("two\n")
+        (self.t / "down.json").unlink()
+        for app in ("a-app", "b-app"):
+            self.ok("app", "stop", app)
+        self.ok("recover", "--boot")
+        self.assertEqual(self.running(), [])
+        self.assertIs(self.status()["active"]["restarted"], True)
+        self.main(True)
+        self.assertEqual(self.running(), [])
+        self.ok("apps", "standby", "start")
+        self.assertIs(self.status()["active"]["restarted"], False)
+        self.ok("apps", "standby", "stop")
+        self.assertIsNone(self.status()["active"])
+
+
+class DeadServicesTest(Reserve):
+    """The main server answers, but nothing on it does."""
+
+    def test_dead_services_are_told_after_a_while_and_unlock_nothing(self):
+        self.rule("a-app", main_address=self.closed())
+        self.main(False)
+        path = pathlib.Path(self.patch["STATE"]) / "main-services.json"
+        self.assertIsNone(self.status()["main"]["dead_since"])
+        kept = json.loads(path.read_text())
+        began = int(time.time()) - 400
+        path.write_text(json.dumps({**kept, "at": time.time() - 100, "since": began}))
+        self.assertEqual(self.status()["main"]["dead_since"], began)
+        self.assertEqual(self.ok("list")["reserve"]["main"]["state"], "up")
+        self.refused("reserve", "takeover", contains="kører")
+        path.write_text(json.dumps({**kept, "at": time.time() - 1000, "since": began}))  # nobody looked for too long
+        self.assertIsNone(self.status()["main"]["dead_since"])
+        path.write_text(json.dumps({**kept, "at": time.time() - 100, "since": began}))
+        self.main(True)  # really down: the next time starts from the beginning
+        self.assertIsNone(self.status()["main"]["dead_since"])
+        self.assertFalse(path.exists())
+
+    def test_one_answer_is_enough(self):
+        _, open_ = self.listen()
+        self.rule("a-app", main_address=self.closed())
+        self.rule("b-app", main_address=open_)
+        self.main(False)
+        self.status()
+        self.assertIsNone(json.loads((pathlib.Path(self.patch["STATE"]) / "main-services.json").read_text())["since"])
+
+
+class ServiceStatusTest(Reserve):
+    def tell(self, body):
+        path = self.t / "run" / "vm" / "status.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.is_symlink():
+            path.unlink()
+        path.write_text(body if isinstance(body, str) else json.dumps({"v": 1, "mqtt": "ok", "db": "ok", "text": "", **body}))
+        return path
+
+    def test_a_step_that_only_half_works_is_yellow(self):
+        self.tell({"mqtt": "failed", "text": "Ingen\x07 Zigbee."})
+        self.assertNotIn("service", self.codes("vm.service"))  # it does not run, so this is old
+        self.assertEqual(self.ok("apps", "standby", "start")["failed"], [])
+        got = self.status()
+        self.assertEqual(self.steps(), {"main": "ok", "a-app": "ok", "vm.service": "warn", "b-app": "ok"})
+        self.assertEqual(got["run"]["state"], "ok")
+        item = self.item("vm.service")
+        self.assertEqual((item["ready"], item["test"]["ok"]), (False, False))
+        self.assertEqual(item["problems"], [{"level": "warn", "code": "service", "text": "VM kører, men ikke alt virker: Ingen  Zigbee."}])
+
+    def test_what_it_says_is_not_trusted(self):
+        self.ok("apps", "standby", "start")
+        self.assertEqual(self.codes("vm.service"), {})
+        for fine in ({}, {"db": "skipped"}):
+            self.tell(fine)
+            self.assertEqual(self.codes("vm.service"), {}, fine)
+        self.tell({"db": "failed"})
+        self.assertIn("Databasen", self.item("vm.service")["problems"][0]["text"])
+        path = None
+        for bad in ("", "[]", "SECRET", {"v": 2}, {"v": True}, {"mqtt": "SECRET"}, {"mqtt": ["ok"]}, {"db": None}, {"text": "x" * 5000}):
+            path = self.tell(bad)
+            text = self.item("vm.service")["problems"][0]["text"]
+            self.assertIn("kan ikke læses", text, bad)
+            self.assertNotIn("SECRET", text)
+        path.unlink()
+        path.symlink_to(self.t / "down.json")
+        self.assertIn("kan ikke læses", self.item("vm.service")["problems"][0]["text"])
 
 
 class TestTest(Reserve):
@@ -676,6 +842,24 @@ class TestTest(Reserve):
         self.assertEqual(self.codes("vm.service"), {"test_failed": "warn"})
         self.assertIsNone(self.status()["testing"])
         self.ok("log", "service", "vm-test.service")
+
+    def test_a_test_only_counts_for_the_same_program(self):
+        program, tester = self.t / "outside" / "vm", self.t / "outside" / "vm-test"
+        for path, unit in ((program, "vm.service"), (tester, "vm-test.service")):
+            path.write_text("one")
+            self.set_unit(unit, ExecStart=f"{{ path={path} ; argv[]={path} run ; ignore_errors=no }}")
+        expired = lambda: self.item("vm.service")["test"]["expired"]
+        for path in (program, tester):
+            self.ok("reserve", "test", "vm.service")
+            self.assertFalse(expired())
+            path.write_text("two")
+            self.assertTrue(expired())
+            self.assertEqual([p["text"] for p in self.item("vm.service")["problems"]], ["Programmet er ændret siden sidste prøve."])
+        record = pathlib.Path(self.patch["STATE"]) / "reserve.json"
+        data = json.loads(record.read_text())
+        data["tests"]["vm.service"].pop("programs")  # from before the checksum was kept
+        record.write_text(json.dumps(data))
+        self.assertTrue(expired())
 
     def test_refused(self):
         self.refused("reserve", "test", "a-app", contains="kan ikke prøves herfra")
@@ -755,9 +939,11 @@ class PageTest(unittest.TestCase):
     def test_only_fixed_words_reach_the_helper(self):
         with mock.patch.object(machine, "helper", return_value={"ok": True}) as called:
             ask = lambda **req: machine.api_action(json.dumps({"do": "reserve", **req}))[1]
-            self.assertEqual([ask(verb="takeover"), ask(verb="giveback"), ask(verb="test", name="vm.service"), ask(verb="test", name="app-1")], [200] * 4)
+            self.assertEqual([ask(verb="takeover"), ask(verb="giveback"), ask(verb="test", name="vm.service"), ask(verb="test", name="app-1"),
+                              ask(verb="hold"), ask(verb="unhold")], [200] * 6)
             self.assertEqual([c.args[0] for c in called.call_args_list],
-                             [["reserve", "takeover"], ["reserve", "giveback"], ["reserve", "test", "vm.service"], ["reserve", "test", "app-1"]])
+                             [["reserve", "takeover"], ["reserve", "giveback"], ["reserve", "test", "vm.service"], ["reserve", "test", "app-1"],
+                              ["reserve", "hold"], ["reserve", "unhold"]])
             called.reset_mock()
             for bad in (dict(verb="run"), dict(verb="takeover --uanset"), dict(verb="test"), dict(verb="test", name="--x"), dict(verb="test", name="a b"), {}):
                 self.assertEqual(ask(**bad), 400, bad)

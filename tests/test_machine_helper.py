@@ -53,7 +53,13 @@ def find(ref):
             return c
     return None
 
+if os.path.exists(os.path.join(FAKE, "docker-dead")):
+    print("Cannot connect to the Docker daemon", file=sys.stderr); sys.exit(1)
+
 def kill(verb, name):
+    if st.get("dead_on") == f"{verb}:{name}":  # Docker stops answering from here on
+        st.pop("dead_on"); open(os.path.join(FAKE, "docker-dead"), "w").close()
+        fail("Cannot connect to the Docker daemon")
     if st.get("kill_on") == f"{verb}:{name}":
         st.pop("kill_on"); save()
         os.kill(os.getppid(), 9); sys.exit(137)
@@ -76,6 +82,9 @@ if cmd == "ps":
     print("\n".join(c["Id"] for c in st["containers"]))
 elif cmd == "inspect":
     ids = [a for a in args[1:] if not a.startswith("--") and a != "container"]
+    if st.get("inspect_fail"):
+        st["inspect_fail"] -= 1
+        print("[]"); fail("Error: No such object")
     found = [find(i) for i in ids]
     print(json.dumps([f for f in found if f]))
     if not all(found):
@@ -301,7 +310,7 @@ class Machine(unittest.TestCase):
         self.data = self.t / "srv" / "kiosk-apps"
         self.patch = {"CONFIG": str(self.t / "etc" / "machine.json"), "APPS": str(self.t / "etc" / "apps"),
                       "CATALOG": str(self.t / "share" / "apps.json"), "DATA": str(self.data), "STATE": str(self.t / "state" / "kw"),
-                      "STANDBY": str(self.t / "etc" / "none.json"), "DEV_ROOT": str(self.t), "ROOT_UID": os.getuid(),
+                      "STANDBY": str(self.t / "etc" / "none.json"), "DEV_ROOT": str(self.t), "RUNTIME": str(self.t / "run"), "BOOT_ID": str(self.t / "boot_id"), "ROOT_UID": os.getuid(),
                       "VERIFY_SECONDS": 0.2, "POLL": 0.02, "ANSWER_SECONDS": 0.5, "STOP_SECONDS": 3, "QUEUE_TIMEOUT": 60, "HELPER": str(self.wrapper),
                       "ENV": {"PATH": str(self.t / "bin"), "FAKE": str(self.fake), "LC_ALL": "C.UTF-8"}}
         self.write_paths()
@@ -419,7 +428,7 @@ class InstallTest(Machine):
         self.assertEqual(app["env"], {"GREETING": "hej", "API_TOKEN": None})
         self.assertNotIn("s3cret-value", json.dumps(listed))
         self.assertNotIn("s3cret-value", json.dumps(self.ok("app", "get", "web")))
-        self.assertEqual(listed["version"], 9)
+        self.assertEqual(listed["version"], 10)
 
     def test_names_and_images_that_look_like_flags_are_refused(self):
         for app_id in ("-rf", "--privileged", "a", "Web", "../x", "x/y", "web_old", "x" * 40, "web;id"):
@@ -648,6 +657,10 @@ class SymlinkTest(Machine):
         self.assertFalse((self.t / "escape.txt").exists() or (self.data / "escape.txt").exists())
         self.assertFalse((self.t / "outside" / "abs.txt").exists())
         self.assertFalse((self.data / "other").exists())
+        log = self.ok("log", "job", job["id"])["log"]
+        self.assertEqual(log.count("Ikke gendannet:"), 6)
+        self.assertIn("web/html/out", log)
+        self.assertIn("Det mangler: 6", next(j for j in self.ok("list")["jobs"] if j["id"] == job["id"])["warning"])
         self.assertEqual(len(self.ok("list")["removed"]), 1)  # the data before the restore is kept aside
         self.assertTrue(self.container("web")["State"]["Running"])
 
@@ -795,6 +808,48 @@ class UpdateTest(Machine):
         self.assertEqual(job["state"], "failed")
         self.assertIn("gamle version", job["error"])
         self.assert_old_is_back()
+
+    def fail_halfway(self):
+        """Docker goes away in the middle of an update, so not even the way back works."""
+        self.docker_state(dead_on="create:web")
+        job = self.job(self.ok("app", "update", "web"))
+        self.assertEqual((job["state"], job["phase"]), ("failed", "swap"))
+        self.assertIsNone(self.container("web"))
+
+    def test_a_failed_way_back_is_finished_when_docker_answers(self):
+        self.fail_halfway()
+        self.assertFalse(self.ok("list")["docker"]["ok"])
+        self.assertIsNotNone(self.container("web_old"))
+        (self.fake / "docker-dead").unlink()
+        self.ok("list")
+        self.assert_old_is_back()
+        self.assertEqual(self.job(self.ok("app", "update", "web"))["state"], "ok")
+
+    def test_the_next_job_finishes_the_way_back_first(self):
+        self.fail_halfway()
+        (self.fake / "docker-dead").unlink()
+        self.assertEqual(self.job(self.ok("app", "update", "web"))["state"], "ok")
+        self.assertEqual(self.container("web")["Image"], "sha256:new")
+        self.assertIsNone(self.container("web_old"))
+
+    def test_an_old_failure_does_not_touch_an_app_that_works(self):
+        self.docker_state(crash=["sha256:new"])
+        self.job(self.ok("app", "update", "web"))
+        jobs = pathlib.Path(self.patch["STATE"]) / "jobs"
+        (jobs / "20200101-000000-abcdef.json").write_text(json.dumps(
+            {"id": "20200101-000000-abcdef", "app": "web", "what": "update", "state": "failed", "phase": "swap", "was_running": True, "t": 1}))
+        self.foreign("web_old", running=False)
+        before = self.container("web")["Id"]
+        self.ok("list")
+        self.assertEqual(self.container("web")["Id"], before)
+        self.assertIsNotNone(self.container("web_old"))
+
+    def test_a_rename_that_fails_leaves_the_app_running(self):
+        self.foreign("web_old", running=False)
+        before = self.container("web")["Id"]
+        job = self.job(self.ok("app", "update", "web"))
+        self.assertEqual(job["state"], "failed", job)
+        self.assertEqual((self.container("web")["Id"], self.container("web")["State"]["Running"]), (before, True))
 
     def test_stopped_app_stays_stopped(self):
         self.ok("app", "stop", "web")
@@ -1279,17 +1334,41 @@ class ReviewTest(Machine):
         self.assertEqual([c.args[1:] for c in chown.call_args_list], [(1883, 1883)])
         self.assertEqual(stat.S_IMODE(os.stat(self.data / "mosquitto" / "config" / "passwd").st_mode), 0o600)
 
+    def test_backup_says_what_it_does_not_hold(self):
+        share = self.t / "outside" / "share"
+        share.mkdir()
+        self.write_paths({str(share): os.ST_NOSUID | os.ST_NODEV})
+        self.config({"host_paths": [{"path": str(share), "rw": True}]})
+        host = {"name": "data", "path": "/data", "host": str(share)}
+        self.install(self.web(id="nas", ports=[], folders=[host]))
+        before = len([c for c in self.calls() if c[:2] == ["docker", "stop"]])
+        job = self.job(self.ok("app", "backup", "nas"))
+        self.assertEqual(job["state"], "failed")
+        self.assertIn(str(share), job["error"])
+        self.assertEqual(len([c for c in self.calls() if c[:2] == ["docker", "stop"]]), before)  # not stopped for nothing
+        self.assertEqual(self.ok("app", "backups", "nas")["backups"], [])
+        self.install(self.web(id="mix", ports=[], folders=[host, {"name": "own", "path": "/own"}]))
+        job = self.job(self.ok("app", "backup", "mix"))
+        self.assertEqual(job["state"], "ok", job)
+        self.assertIn(f"Ikke med i backuppen: {share}", self.ok("log", "job", job["id"])["log"])
+
     def test_restore_keeps_folder_modes(self):
         self.install(self.web())
         html = self.data / "web" / "html"
         (html / "css").mkdir(mode=0o755)
         (html / "css").chmod(0o755)
         (html / "index.html").write_text("old")
+        (html / "index.html").chmod(0o666)
+        (html / "shared").mkdir()
+        (html / "shared").chmod(0o777)
         self.assertEqual(self.job(self.ok("app", "backup", "web"))["state"], "ok")
         (html / "index.html").write_text("new")
         name = self.ok("app", "backups", "web")["backups"][0]["file"]
         self.assertEqual(self.job(self.ok("app", "restore", "web", name))["state"], "ok")
         self.assertEqual((html / "index.html").read_text(), "old")
+        self.assertEqual(stat.S_IMODE((html / "index.html").stat().st_mode), 0o664)  # the group may write, others not
+        self.assertEqual(stat.S_IMODE((html / "shared").stat().st_mode), 0o775)
+        self.assertIsNone(self.ok("list")["jobs"][0]["warning"])
         for folder in (html, html / "css"):
             self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o755, folder)
 
