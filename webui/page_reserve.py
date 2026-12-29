@@ -24,6 +24,7 @@ CSS = r"""
 .wit-node b{font-size:15px}
 .wit-node small{display:block;font-size:12.5px;color:var(--ink2);line-height:1.35}
 .wit .ok{--c:var(--ok)}.wit .warn,.wit .unk{--c:var(--warn)}.wit .bad{--c:var(--bad)}.wit .act{--c:var(--accent)}
+.steps .warn .dot{background:var(--warn);border-color:var(--warn);color:var(--panel)}
 .wit-node.unk,.wit-node.off{border-style:dashed}
 .wit-link{--c:var(--line2);position:relative;min-height:56px}
 .wit-wire{position:absolute;left:0;right:0;top:50%;height:3px;margin-top:-1.5px;background:var(--c)}
@@ -110,6 +111,11 @@ function facts(d){
   return {sv:use,d:d,lost:lost,res:res,items:items,main:main,run:run,
     busy:!!(run&&run.state==='running'),
     running:items.filter(function(i){return i.running}),
+    /* running===null: it could not be read, which is not the same as stopped */
+    unread:items.filter(function(i){return i.state==='unknown'}),
+    hold:res&&res.hold||null,
+    /* the reserve was in use when this machine restarted, and nothing of it runs now */
+    dropped:!!(res&&res.active&&res.active.restarted)&&items.length>0&&items.every(function(i){return i.running===false}),
     testing:res&&res.testing||null,
     ai:use&&use.ok&&use.standby||null,
     witness:res&&res.witness||null};
@@ -122,6 +128,7 @@ function itemName(f,id){var i=f.items.filter(function(x){return x.id===id})[0];r
 function lockTake(f){
   if(f.lost)return t('Der er ikke forbindelse til maskinen lige nu.');
   if(f.busy)return t('Vent, til det, der er i gang, er færdigt.');
+  if(f.main.dead_since)return t('Overtag er låst, til hovedserveren er slukket.');
   if(f.main.state==='up')return t('Overtag er låst, så længe hovedserveren svarer.');
   if(f.main.state==='unknown')return t('Overtag er låst, til vi ved, at hovedserveren er nede.');
   var idle=f.items.filter(function(i){return !i.running});
@@ -131,7 +138,7 @@ function lockTake(f){
 /* The step list of a finished handback only counts while nothing has been started here since. */
 function handedBack(f){
   var run=f.run;
-  if(!run||run.what!=='giveback'||run.state!=='ok'||f.running.length||f.main.state==='up')return false;
+  if(!run||run.what!=='giveback'||run.state!=='ok'||f.running.length||f.unread.length||f.main.state==='up')return false;
   var clear=step(run,'clear');
   if(!clear||clear.state!=='ok')return false;
   if(f.main.since&&f.main.since>run.finished)return false;
@@ -144,6 +151,7 @@ function itemsReady(f){return f.items.length>0&&f.items.every(function(i){return
 
 function judge(f){
   var sv=f.sv,res=f.res,run=f.run,n=f.running.length,all=f.items.length,main=f.main.state;
+  var unread=f.unread.map(function(i){return i.name}).join(', ');
   if(!sv)return f.d.error?{code:'error',kind:'unk',title:t('Vi ved ikke, hvordan reserven har det'),text:f.d.error}:{code:'loading',kind:'',title:t('Henter reservens tilstand…')};
   if(sv.updating)return {code:'updating',kind:'unk',title:t('Serverdelen opdaterer sig selv'),text:t('Det tager under et minut. Siden kommer frem af sig selv.')};
   if(!sv.ok&&sv.setup)return sv.reason==='old'?{code:'setup',kind:'warn',title:t('Serverdelen skal opdateres'),text:t('Reserven kan først bruges, når den er opdateret.')}
@@ -156,22 +164,37 @@ function judge(f){
     text:doing+t('Start ikke noget på hovedserveren, før trinnet "Reserven er helt stoppet" er grønt.')};
   if(res.danger)return {code:'danger',kind:'bad',title:t('Fare: stop reserven nu'),text:t('Hovedserveren svarer, mens reserven kører. Samme ting må aldrig køre to steder.')};
   if(f.busy)return {code:'takeover',kind:'act',title:t('Reserven overtager'),text:doing+t('Tænd ikke hovedserverens tjenester, mens reserven kører.')};
+  if(!n&&unread)return {code:'unread',kind:'unk',title:t('Vi ved ikke, om reserven kører'),
+    text:t('Det kan ikke læses lige nu for: {0}.',unread)+(main==='up'?'':' '+t('Start ikke noget på hovedserveren endnu.'))};
+  if(f.dropped&&main!=='up'&&!(run&&run.what==='giveback'))return {code:'dropped',kind:'bad',title:t('Reserven stoppede, da maskinen genstartede'),
+    text:t('Den kørte for hovedserveren, men starter aldrig igen af sig selv.')+' '+(lockTake(f)?t('Du kan overtage igen, når det er sikkert, at hovedserveren er nede.'):t('Tryk på Overtag for at starte den igen.'))};
   /* With nothing running here and the main server answering, a run that went wrong is only history. */
   var moot=!n&&main==='up'&&!/machine\.json/.test(run&&run.error||'');
   if(!moot&&run&&run.state==='interrupted'&&run.what==='takeover')return {code:'interrupted',kind:'warn',title:t('Overtagelsen blev afbrudt'),text:t('Se, hvad der kører, og prøv igen, eller stop reserven.')};
   if(!moot&&run&&run.state==='interrupted'&&run.what==='giveback')return {code:'stuck',kind:'bad',title:t('Tilbageleveringen blev afbrudt'),text:t('Start ikke noget på hovedserveren endnu. Giv tilbage igen.')};
   if(!moot&&run&&run.state==='failed'&&run.what==='giveback'&&!handedBack(f))return {code:'stuck',kind:'bad',title:n?t('Reserven er ikke helt stoppet'):t('Tilbageleveringen gik ikke igennem'),
     text:say(run.error)+' '+t('Start ikke noget på hovedserveren endnu.')};
+  if(f.hold&&!n)return {code:'heldempty',kind:'bad',title:t('Reserven er holdt, men intet kører her'),
+    text:t('Hovedserveren starter ikke sine egne, før du slipper. Lige nu kører tingene måske ingen steder.')};
   if(run&&run.state==='failed'&&run.what==='takeover'&&n&&n<all)return {code:'partial',kind:'warn',title:t('Reserven kører kun delvist'),text:say(run.error)};
   if(run&&run.state==='failed'&&run.what==='takeover'&&!n&&main==='down')return {code:'failed',kind:'bad',title:t('Overtagelsen mislykkedes'),text:say(run.error)};
   if(n){
     var text=t('{0} af {1} kører her og må ikke køre to steder på én gang.',n,all);
+    if(unread)text+=' '+t('Det kan ikke læses lige nu for: {0}.',unread);
+    if(f.hold)return {code:'held',kind:'warn',title:t('Reserven bliver ved med at køre'),
+      text:t('Du har valgt at beholde den, også når hovedserveren kommer igen. Hovedserveren starter ikke sine egne imens.')+' '+text};
+    var trouble=f.running.map(function(i){return warnings(i).map(function(p){return say(p.text)}).join(' ')}).filter(Boolean).join(' ');
+    if(trouble)return {code:'running',kind:'warn',title:t('Reserven kører, men ikke alt virker'),text:trouble+' '+text};
     if(main==='unknown')text+=' '+t('Vi ved ikke, om hovedserveren kører.');
     return {code:'running',kind:n<all||main==='unknown'?'warn':'act',title:n<all?t('Reserven kører delvist'):t('Reserven kører'),text:text+doubt(f)};
   }
   if(handedBack(f))return {code:'handedback',kind:'warn',title:t('Reserven er stoppet. Start hovedserveren nu'),text:t('Intet fra reserven kører her mere. Hovedserveren har ikke meldt sig endnu.')};
   if(main==='down')return {code:'down',kind:'bad',title:t('Hovedserveren er nede'),
     text:(f.main.since?t('Den har ikke svaret siden {0}.',KW.clock(f.main.since))+' ':'')+(itemsReady(f)?t('Reserven er klar, men gør intet, før du trykker.'):t('Der mangler noget, se herunder. Reserven gør intet, før du trykker.'))+doubt(f)};
+  if(f.main.dead_since)return {code:'sick',kind:'bad',title:t('Hovedserveren svarer, men dens tjenester er døde'),
+    text:t('Ingen af dem har svaret siden {0}. Sluk {1} på knappen, så låses Overtag op.',KW.clock(f.main.dead_since),f.main.name||t('hovedserveren'))};
+  if(main==='unknown'&&f.main.alive===false)return {code:'unknown',kind:'unk',title:t('Hovedserveren svarer ikke lige nu'),
+    text:t('Det kan være netværket eller en genstart. Overtag låses op, når det er sikkert, at den er nede.')+(itemsReady(f)?'':' '+t('Reserven har også mangler.'))};
   if(main==='unknown')return {code:'unknown',kind:'unk',title:t('Vi ved ikke, om hovedserveren kører'),
     text:(f.main.checked?t('Sidste melding om den kom {0}.',KW.clock(f.main.checked)):t('Der er ingen melding om den.'))+' '+t('Den kan godt køre, så overtagelse er spærret.')+(itemsReady(f)?'':' '+t('Reserven har også mangler.'))};
   if(itemsReady(f)&&res.ready===false&&f.witness)return {code:'witness',kind:'warn',title:t('Reserven kræver opmærksomhed'),
@@ -193,20 +216,24 @@ function actions(f,v){
   if(f.lost)return f.res?[lockNote(t('Knapperne er låst, til forbindelsen er tilbage.'))]:[button(t('Prøv igen'),'big','refresh',function(){KW.store.refresh()})];
   var take=function(label){var why=lockTake(f);return why?lockNote(why):button(label,'primary big','shield-check',function(){ask('takeover')})};
   var back=function(label,cls){return button(label,cls||'big','arrow-back-up',function(){ask('giveback')})};
+  var keep=function(){return f.hold?letGo():button(t('Behold reserven…'),'big','lock',function(){holdOn(f)})};
+  var letGo=function(){return button(t('Slip reserven…'),'big',null,holdOff)};
   var follow=function(label,cls){return button(label,cls||'big',null,function(){openRun(f.run.what)})};
   switch(v.code){
     case 'error':return [button(t('Prøv igen'),'big','refresh',function(){KW.store.refresh()})];
     case 'setup':return [button(t('Tjek igen'),'big','refresh',function(){KW.store.refresh()})];
-    case 'danger':return [back(t('Stop reserven…'),'primary danger big'),f.busy?follow(t('Se trinene')):null];
+    case 'danger':return [back(t('Stop reserven…'),'primary danger big'),f.busy?follow(t('Se trinene')):null,keep()];
     case 'takeover':return [follow(t('Følg med'),'primary big'),back(t('Stop reserven…'))];
     case 'giveback':return [follow(t('Følg med'),'primary big')];
-    case 'interrupted':case 'partial':return [take(t('Prøv igen…')),back(t('Stop reserven…')),follow(t('Se trinene'))];
+    case 'interrupted':case 'partial':return [take(t('Prøv igen…')),back(t('Stop reserven…')),follow(t('Se trinene')),f.running.length?keep():null];
     case 'failed':return [take(t('Prøv igen…')),follow(t('Se trinene')),back(t('Stop reserven…'))];
     case 'stuck':return [back(t('Giv tilbage igen…'),'primary big'),follow(t('Se trinene'))];
-    case 'running':return [back(t('Giv tilbage…'),'primary big'),f.running.length<f.items.length&&!lockTake(f)?take(t('Overtag resten…')):null];
+    case 'running':case 'held':return [back(t('Giv tilbage…'),'primary big'),f.running.length<f.items.length&&!lockTake(f)?take(t('Overtag resten…')):null,keep()];
+    case 'unread':return [button(t('Prøv igen'),'big','refresh',function(){KW.store.refresh()}),back(t('Stop reserven…'))];
+    case 'heldempty':return [take(t('Overtag…')),letGo()];
     case 'handedback':return [follow(t('Se trinene'))];
-    case 'down':return [take(t('Overtag…'))];
-    case 'unknown':case 'ready':case 'notready':case 'witness':return [take(t('Overtag…'))];
+    case 'down':case 'dropped':return [take(t('Overtag…')),f.hold?letGo():null];
+    case 'unknown':case 'sick':case 'ready':case 'notready':case 'witness':return [take(t('Overtag…'))];
     default:return [];
   }
 }
@@ -228,7 +255,7 @@ function command(cmd){
 }
 function notes(f){
   var sv=f.sv,v=judge(f),run=f.run;
-  var key=[v.code,f.lost,!!f.ai,sv&&sv.setup,sv&&sv.reason,run&&[run.what,run.state,run.started,run.error]];
+  var key=[v.code,f.lost,!!f.hold,!!f.ai,sv&&sv.setup,sv&&sv.reason,run&&[run.what,run.state,run.started,run.error]];
   KW.region($('rsNotes'),key,function(){
     var out=[];
     if(v.code==='setup')out.push(el('div',{class:'empty'},el('h2',null,t('Sådan slår du det til')),
@@ -236,6 +263,8 @@ function notes(f){
     if(v.code==='none'&&!f.ai)out.push(el('div',{class:'empty'},el('h2',null,t('Sådan sætter du den op')),
       el('p',null,t('Læg de apps ind, der skal kunne tage over, under Apps, og vælg "Kun som reserve". Tjenester og kontrol af kopierne skrives i /etc/kiosk-warden/machine.json.')),
       el('a',{class:'btn primary',href:'/apps'},t('Gå til Apps'))));
+    if(f.hold&&['held','heldempty'].indexOf(v.code)<0&&!f.lost)out.push(banner('warn',t('Reserven er holdt'),t('Hovedserveren starter ikke sine egne, før du slipper eller giver tilbage.'),
+      button(t('Slip reserven…'),'',null,holdOff)));
     if(v.code==='running')out.push(banner('bad',t('Start ikke noget på hovedserveren endnu'),
       t('Kommer den tilbage, skal reserven stoppes her først. "Giv tilbage" gør det i den rigtige rækkefølge. Ændringer lavet på reserven følger ikke med tilbage.')));
     if(run&&(run.state==='failed'||run.state==='interrupted')&&(v.code==='ready'||v.code==='notready'||v.code==='unknown'||v.code==='witness'))out.push(banner('warn',
@@ -263,7 +292,7 @@ function watchBox(f){
     if(!w)return null;
     var checked=function(at){return at?t('Tjekkede {0}',KW.ago(at)):''};
     var reach=function(state){var r=!lost&&REACH[state]||['unk','Ved ikke'];return wire(r[0],t(r[1]))};
-    var me=f.running.length?['act',t('Reserven kører')]:!f.items.length?['off',t('Ingen reserve')]:itemsReady(f)?['ok',t('Står klar')]:['warn',t('Mangler noget')];
+    var me=f.unread.length&&!f.running.length?['unk',t('Ukendt')]:f.running.length?['act',t('Reserven kører')]:!f.items.length?['off',t('Ingen reserve')]:itemsReady(f)?['ok',t('Står klar')]:['warn',t('Mangler noget')];
     var main=w.state==='disagree'?['warn',t('De er uenige')]:m.state==='up'?['ok',t('Svarer')]:m.state==='down'?['bad',t('Nede')]:m.state==='unset'?['off',t('Overvåges ikke')]:['unk',t('Ukendt')];
     var seen={ok:['ok',t('Enig')],disagree:['warn',t('Uenig')],unsure:['unk',t('I tvivl')],silent:['bad',t('Svarer ikke')],config:['warn',t('Sat forkert op')]}[w.state]||['unk',t('Ukendt')];
     var tie={ok:['ok',t('De to er enige')],disagree:['warn',t('De to er uenige')],unsure:['unk',t('Kan ikke sammenlignes')],
@@ -306,6 +335,7 @@ function testCell(f,item){
   var label=t('Sidst prøvet'),test=item.test;
   if(f.testing===item.id)return cell('rs-test',label,'act',t('Prøves nu…'));
   if(!test)return cell('rs-test',label,'off',t('Aldrig'));
+  if(test.expired)return cell('rs-test',label,'warn',t('Skal prøves igen'),t('Programmet er ændret siden {0}',KW.clock(test.at)));
   if(!test.ok)return cell('rs-test',label,'bad',t('Fejlede'),cap(KW.ago(test.at)));
   var old=Date.now()/1000-test.at>180*86400;
   return cell('rs-test',label,old?'warn':'ok',cap(KW.ago(test.at)),test.source==='takeover'?t('ved en start her'):'');
@@ -316,6 +346,7 @@ function hereCell(f,item){
   if(starting[item.id])return cell('rs-here',label,'act',t('Starter…'));
   if(item.state==='deactivating')return cell('rs-here',label,'act',t('Stopper…'));
   if(item.running)return cell('rs-here',label,f.res.danger?'bad':'act',t('Kører her'));
+  if(item.state==='unknown')return cell('rs-here',label,'unk',t('Ukendt'));
   if(item.state==='missing')return cell('rs-here',label,'bad',t('Findes ikke her'));
   if(item.state==='failed'||item.state==='dead')return cell('rs-here',label,'bad',t('Stoppet med fejl'));
   return cell('rs-here',label,'off',t('Venter'));
@@ -377,8 +408,9 @@ function factsBox(f){
   if(!f.items.length){KW.region(box,'none',function(){return null});return}
   var m=f.main,free=f.items.map(function(i){return i.free_gb}).filter(function(x){return typeof x==='number'});
   var low=f.items.some(function(i){return list(i.problems).some(function(p){return p.code==='space'})});
-  var kind=f.lost?'unk':m.state==='up'?'ok':m.state==='down'?'bad':'unk';
-  var text=m.state==='up'?(m.checked?t('Svarer. Sidst hørt {0}.',KW.clock(m.checked)):t('Svarer.'))
+  var kind=f.lost?'unk':m.dead_since?'bad':m.state==='up'?'ok':m.state==='down'?'bad':'unk';
+  var text=m.dead_since?t('Svarer, men ingen af dens tjenester gør.'):m.state==='unknown'&&m.alive===false?t('Svarer ikke lige nu, men det er ikke sikkert, at den er nede.')
+    :m.state==='up'?(m.checked?t('Svarer. Sidst hørt {0}.',KW.clock(m.checked)):t('Svarer.'))
     :m.state==='down'?(m.since?t('Svarer ikke. Sidste svar før {0}.',KW.clock(m.since)):t('Svarer ikke.'))
     :m.state==='unset'?t('Intet holder øje med den. Se selv efter, før du overtager.')
     :(m.checked?t('Ukendt. Sidste melding {0} er for gammel.',KW.clock(m.checked)):t('Ukendt. Der er ingen melding.'));
@@ -454,8 +486,20 @@ function testDone(f){
 /* ---------- take over and hand back ---------- */
 var TITLE={takeover:'Overtag fra hovedserveren',giveback:'Giv tilbage til hovedserveren'};
 var SUB={takeover:'Denne maskine starter tingene i fast rækkefølge',giveback:'Reserven stoppes her, før hovedserveren starter noget'};
-var STATE={ok:'done',running:'busy',failed:'fail',waiting:''};
+var STATE={ok:'done',running:'busy',failed:'fail',warn:'warn',waiting:''};
 
+/* Keeping the reserve while the main server is back but sick. The main server asks here before it starts its own. */
+function holdOn(f){
+  KW.confirm({title:t('Behold reserven?'),text:t('Reserven bliver ved med at køre her, også når hovedserveren kommer igen, og hovedserveren starter ikke sine egne. Brug det, når hovedserveren er syg.'),
+    button:t('Behold reserven'),check:f.main.state==='down'?null:t('Hovedserverens egne tjenester er stoppet')}).then(function(ok){
+    if(ok)send({do:'reserve',verb:'hold'},t('Reserven bliver ved med at køre.'));
+  });
+}
+function holdOff(){
+  KW.confirm({title:t('Slip reserven?'),text:t('Når hovedserveren er i gang igen, stopper den reserven her og starter sine egne.'),button:t('Slip reserven')}).then(function(ok){
+    if(ok)send({do:'reserve',verb:'unhold'},t('Reserven er sluppet.'));
+  });
+}
 function openDialog(what){
   if(dlg)dlg.d.close();
   var me={what:what};
@@ -473,8 +517,10 @@ function preview(what,items){
 function ask(what){
   var f=latest,me=openDialog(what),unset=f.main.state==='unset',boxes=[];
   var missing=what==='takeover'?f.items.filter(function(i){return !i.running&&!blocked(i)&&warnings(i).length}):[];
-  var body=[what==='takeover'?banner('warn',t('Tænd ikke hovedserverens tjenester, mens reserven kører'),t('Samme ting må ikke køre to steder. Ændringer lavet på reserven følger ikke med tilbage.'))
-    :banner('warn',t('Start ikke noget på hovedserveren endnu'),t('Vent, til trinnet "Reserven er helt stoppet" er grønt. Ændringer lavet på reserven følger ikke med tilbage.')),
+  var body=[what==='takeover'?banner('warn',t('Tænd ikke hovedserverens tjenester, mens reserven kører'),t('Samme ting må ikke køre to steder.'))
+    :banner('warn',t('Start ikke noget på hovedserveren endnu'),t('Vent, til trinnet "Reserven er helt stoppet" er grønt.')),
+    banner('warn',t('Ændringer lavet på reserven følger ikke med tilbage'),what==='takeover'?t('Nye enheder, ændrede automatikker og andet, du laver, mens reserven kører, går tabt, når du giver tilbage.')
+      :t('Nye enheder, ændrede automatikker og andet, du har lavet på reserven, skal laves igen på hovedserveren.')),
     preview(what,f.items)];
   if(what==='takeover'&&f.witness&&f.witness.state==='disagree')body.unshift(banner('warn',t('Dommeren er uenig'),say(f.witness.text)));
   var check=function(label){
@@ -559,6 +605,8 @@ function paintRun(f){
   else if(f.res.danger&&!(live&&!take))head=['bad',t('Stop reserven nu'),t('Hovedserveren svarer, mens reserven kører.')];
   else if(live)head=take?['info',t('Det kører på maskinen'),t('Du kan lukke vinduet og åbne det igen. Tænd ikke hovedserverens tjenester, mens reserven kører.')]
     :['warn',t('Start ikke noget på hovedserveren endnu'),t('Vent, til trinnet "Reserven er helt stoppet" er grønt. Du kan lukke vinduet og åbne det igen.')];
+  else if(take&&run.state==='ok'&&f.unread.length)head=['warn',t('Vi ved ikke, om reserven kører'),t('Tænd ikke hovedserverens tjenester, før du har givet tilbage.')];
+  else if(take&&run.state==='ok'&&f.running.length&&list(run.steps).some(function(s){return s.state==='warn'}))head=['warn',t('Reserven har taget over, men ikke alt virker'),t('Se det gule trin. Tænd ikke hovedserverens tjenester, før du har givet tilbage.')];
   else if(take&&run.state==='ok')head=f.running.length?['ok',t('Reserven har taget over'),t('Tænd ikke hovedserverens tjenester, før du har givet tilbage.')]
     :['info',t('Overtagelsen lykkedes {0}',KW.clock(run.finished)),t('Intet fra den kører her længere.')];
   else if(take)head=['bad',stopped?t('Overtagelsen blev afbrudt'):say(run.error),/Hovedserveren svarer igen|Det er ikke længere sikkert/.test(run.error||'')
@@ -570,7 +618,7 @@ function paintRun(f){
     var item=f.items.filter(function(i){return i.id===s.id})[0];
     var title=item?(take?t('Start {0}',s.name):t('Stop {0}',s.name)):s.id==='main'&&take?t('Se efter, at hovedserveren er nede'):t(s.name);
     var broke=stopped&&s.state==='running';
-    return {title:title,text:say(s.text),state:broke?'fail':STATE[s.state]||'',note:broke?t('Afbrudt'):s.state==='waiting'&&!live?(s.id==='main'&&!take?t('Venter'):t('Ikke gjort')):''};
+    return {title:title,text:say(s.text),state:broke?'fail':STATE[s.state]||'',note:broke?t('Afbrudt'):s.state==='warn'?t('Virker ikke helt'):s.state==='waiting'&&!live?(s.id==='main'&&!take?t('Venter'):t('Ikke gjort')):''};
   });
   var failed=list(run.steps).filter(function(s){return (s.state==='failed'||(stopped&&s.state==='running'))&&f.items.some(function(i){return i.id===s.id})});
   KW.region(me.d.body,['run',head,steps,f.lost],function(){
@@ -758,8 +806,11 @@ EN = {
     "Se efter, at hovedserveren er nede": "Check that the main server is down", "Reserven er helt stoppet": "The standby is completely stopped",
     "Først derefter må hovedserveren starte sine": "Only then may the main server start its own", "Hovedserveren svarer": "The main server answers",
     "Tænd ikke hovedserverens tjenester, mens reserven kører": "Do not start the main server's services while the standby runs",
-    "Samme ting må ikke køre to steder. Ændringer lavet på reserven følger ikke med tilbage.": "The same thing must not run in two places. Changes made on the standby do not go back with it.",
-    "Vent, til trinnet \"Reserven er helt stoppet\" er grønt. Ændringer lavet på reserven følger ikke med tilbage.": "Wait until the step \"The standby is completely stopped\" is green. Changes made on the standby do not go back with it.",
+    "Samme ting må ikke køre to steder.": "The same thing must not run in two places.",
+    "Ændringer lavet på reserven følger ikke med tilbage": "Changes made on the standby do not go back with it",
+    "Nye enheder, ændrede automatikker og andet, du laver, mens reserven kører, går tabt, når du giver tilbage.": "New devices, changed automations and anything else you do while the standby runs are lost when you hand back.",
+    "Nye enheder, ændrede automatikker og andet, du har lavet på reserven, skal laves igen på hovedserveren.": "New devices, changed automations and anything else you did on the standby must be done again on the main server.",
+    "Vent, til trinnet \"Reserven er helt stoppet\" er grønt.": "Wait until the step \"The standby is completely stopped\" is green.",
     "Det mangler": "What is missing", "Start alligevel. En gammel kopi er bedre end ingen.": "Start anyway. An old copy is better than none.",
     "Det blev ikke sat i gang": "It was not started",
     "Maskinen har ikke noget i gang. Luk vinduet, og prøv igen.": "The machine has nothing under way. Close the window and try again.",
@@ -786,9 +837,46 @@ EN = {
     "Tilbageleveringen mislykkedes": "The handback failed", "Fra siden": "From the page", "Fra kommandolinjen": "From the command line",
     "tog {0} sek.": "took {0} s", "tog {0} min.": "took {0} min", "Seneste trin": "Latest steps",
     "Historik": "History", "Reserven har ikke været i brug endnu.": "The standby has not been used yet.", "Vis ældre ({0})": "Show older ({0})",
+    "Overtag er låst, til hovedserveren er slukket.": "Take over is locked until the main server is switched off.",
+    "Vi ved ikke, om reserven kører": "We do not know whether the standby is running", "Ukendt": "Unknown",
+    "Det kan ikke læses lige nu for: {0}.": "It cannot be read right now for: {0}.",
+    "Reserven stoppede, da maskinen genstartede": "The standby stopped when this machine restarted",
+    "Den kørte for hovedserveren, men starter aldrig igen af sig selv.": "It was running for the main server but never starts again by itself.",
+    "Du kan overtage igen, når det er sikkert, at hovedserveren er nede.": "You can take over again once it is certain that the main server is down.",
+    "Tryk på Overtag for at starte den igen.": "Press Take over to start it again.",
+    "Reserven er holdt, men intet kører her": "The standby is held, but nothing is running here",
+    "Hovedserveren starter ikke sine egne, før du slipper. Lige nu kører tingene måske ingen steder.": "The main server does not start its own until you let go. Right now the things may not be running anywhere.",
+    "Reserven bliver ved med at køre": "The standby keeps running",
+    "Du har valgt at beholde den, også når hovedserveren kommer igen. Hovedserveren starter ikke sine egne imens.": "You chose to keep it, also when the main server comes back. The main server does not start its own meanwhile.",
+    "Reserven kører, men ikke alt virker": "The standby is running, but not everything works",
+    "Hovedserveren svarer, men dens tjenester er døde": "The main server answers, but its services are dead",
+    "Ingen af dem har svaret siden {0}. Sluk {1} på knappen, så låses Overtag op.": "None of them has answered since {0}. Switch off {1} with its button to unlock Take over.",
+    "hovedserveren": "the main server", "Hovedserveren svarer ikke lige nu": "The main server is not answering right now",
+    "Det kan være netværket eller en genstart. Overtag låses op, når det er sikkert, at den er nede.": "It may be the network or a restart. Take over is unlocked once it is certain that it is down.",
+    "Svarer, men ingen af dens tjenester gør.": "Answering, but none of its services are.",
+    "Svarer ikke lige nu, men det er ikke sikkert, at den er nede.": "Not answering right now, but it is not certain that it is down.",
+    "Behold reserven…": "Keep the standby…", "Slip reserven…": "Let go of the standby…", "Reserven er holdt": "The standby is held",
+    "Hovedserveren starter ikke sine egne, før du slipper eller giver tilbage.": "The main server does not start its own until you let go or hand back.",
+    "Behold reserven?": "Keep the standby?", "Behold reserven": "Keep the standby",
+    "Reserven bliver ved med at køre her, også når hovedserveren kommer igen, og hovedserveren starter ikke sine egne. Brug det, når hovedserveren er syg.": "The standby keeps running here, also when the main server comes back, and the main server does not start its own. Use it when the main server is sick.",
+    "Hovedserverens egne tjenester er stoppet": "The main server's own services are stopped", "Reserven bliver ved med at køre.": "The standby keeps running.",
+    "Slip reserven?": "Let go of the standby?", "Slip reserven": "Let go of the standby", "Reserven er sluppet.": "The standby has been let go.",
+    "Når hovedserveren er i gang igen, stopper den reserven her og starter sine egne.": "Once the main server is running again, it stops the standby here and starts its own.",
+    "Skal prøves igen": "Needs a new trial", "Programmet er ændret siden {0}": "The program changed since {0}",
+    "Reserven har taget over, men ikke alt virker": "The standby has taken over, but not everything works",
+    "Se det gule trin. Tænd ikke hovedserverens tjenester, før du har givet tilbage.": "See the yellow step. Do not start the main server's services before you have handed back.",
+    "Virker ikke helt": "Not fully working",
     # what the root helper answers (scripts/machine-root.py); {0} marks a name or a number
     "Hovedserveren kører, så reserven må ikke startes": "The main server is running, so the standby must not be started",
     "Det er ikke sikkert, at hovedserveren er nede (ingen ny besked), så reserven må ikke startes": "It is not certain that the main server is down (no new word), so the standby must not be started",
+    "Hovedserveren svarer ikke, men det kan være netværket. Reserven må først startes, når det er sikkert, at den er nede": "The main server is not answering, but it may be the network. The standby must not be started until it is certain that it is down",
+    "Reserven holdes i gang på denne maskine. Den skal slippes eller gives tilbage på siden Reserve, før hovedserveren må starte sine egne.": "The standby is kept running on this machine. Let go of it or hand it back on the Standby page before the main server may start its own.",
+    "Der kører intet fra reserven, så der er ikke noget at beholde.": "Nothing from the standby is running, so there is nothing to keep.",
+    "Det kan ikke læses, om {0} kører.": "It cannot be read whether {0} is running.",
+    "{0} kører, men dens egen status kan ikke læses.": "{0} is running, but its own status cannot be read.",
+    "{0} kører, men ikke alt virker: {1}": "{0} is running, but not everything works: {1}",
+    "MQTT-adressen blev ikke rettet.": "The MQTT address was not changed.", "Databasen kunne ikke rettes.": "The database could not be changed.",
+    "Programmet er ændret siden sidste prøve.": "The program has changed since the last trial.",
     "Reserven er allerede i gang med noget. Vent til det er færdigt.": "The standby is already busy. Wait until it has finished.",
     "Hovedserveren svarer igen. Resten er ikke startet. Stop reserven.": "The main server answers again. The rest was not started. Stop the standby.",
     "Det er ikke længere sikkert, at hovedserveren er nede. Resten er ikke startet.": "It is no longer certain that the main server is down. The rest was not started.",
