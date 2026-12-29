@@ -59,10 +59,11 @@ def _merge(name, module):
             if table == "EN":
                 fine = isinstance(key, str) and isinstance(value, str)
             elif table == "ACTIONS":
-                fine = isinstance(key, tuple) and len(key) == 2 and callable(value) and key not in ACTIONS
-            else:
-                others = (GET, DOWNLOADS, UPLOADS, SOCKETS)
-                fine = _good_path(key) and callable(value) and not any(key in other for other in others)
+                fine = isinstance(key, tuple) and len(key) == 2 and callable(value) and ACTIONS.get(key, value) is value
+            else:  # loading the same module again is fine; two different things on one address are not
+                taken = [other[key] is not value or other is not globals()[table]
+                         for other in (GET, DOWNLOADS, UPLOADS, SOCKETS) if key in other]
+                fine = _good_path(key) and callable(value) and not any(taken)
             if not fine:
                 raise ValueError(f"{name}.{table}: {key!r} cannot be used")
         tables[table] = rows

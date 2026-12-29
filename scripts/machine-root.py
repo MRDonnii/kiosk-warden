@@ -1029,16 +1029,17 @@ def settle_app(conf, app, held):
                 save_job(job)
 
 
-def settle_all(conf, only=None):
-    """only: settle just the jobs with these "what" (the modules' own jobs, which need no docker)."""
-    for app in {j.get("app") for j in all_jobs() if j.get("state") in ("queued", "running") and (only is None or j.get("what") in only)}:
+def settle_all(conf, modules_only=False):
+    """modules_only: leave the app jobs for later, for when docker cannot be asked. The modules' jobs do not need it."""
+    for app in {j.get("app") for j in all_jobs() if j.get("state") in ("queued", "running")
+                and not (modules_only and j.get("what") in APP_JOBS)}:
         if isinstance(app, str) and JOB_APP.fullmatch(app):
             settle_app(conf, app, False)
 
 
 def recover_app(conf, job):
     """Undoes what a job that died halfway left behind (power cut, kill). Never touches containers that are not the app's."""
-    if job.get("what") in RECOVER:
+    if job.get("what") not in APP_JOBS:
         return recover_other(conf, job)
     app, phase = job["app"], job.get("phase")
     items = containers() or []
@@ -2356,7 +2357,7 @@ def listing(conf):
                                         "ports": sorted({p for p, _ in c["ports"]}), "app": c["app"],
                                         "locked": is_locked(conf, c["name"])} for c in items), key=lambda i: i["name"].lower())
     else:
-        settle_all(conf, RECOVER)
+        settle_all(conf, modules_only=True)
     jobs = all_jobs() if os.path.isdir(os.path.join(STATE, "jobs")) else []
     apps = []
     for spec in sorted(all_specs(), key=lambda s: (s.get("order", 100), s["id"])):
@@ -2388,7 +2389,7 @@ def recover_all(conf, boot=False):
             run(["systemctl", "stop", "--no-block", row["unit"]])
     clean_backup_tmp()
     if containers() is None:
-        settle_all(conf, RECOVER)
+        settle_all(conf, modules_only=True)
         return {"recovered": 0}
     settle_all(conf)
     # Docker itself starts "always" apps at boot; one whose host folder is no longer safe is stopped again.
@@ -2596,13 +2597,14 @@ import zlib
 #
 # HANDLERS: first word of the command -> func(conf, args) -> dict. args is the whole command, the first word included.
 #   A stream (see webui/stream.py) writes one JSON line and then its bytes to standard output itself and returns None.
-# RECOVER: job "what" -> func(conf, job), run instead of the app clean-up for a job that died. The job's lock is held, and
-#   "phase" may be None (the job never started). Job names and "what" must not be the app ones (install, edit, update ...).
+# RECOVER: job "what" -> func(conf, job) for a job that died. The job's lock is held, and "phase" may be None (the job never
+#   started). A module's "what" must not be one of APP_JOBS; its jobs never get the app clean-up, also without a hook.
 # BEFORE_TAKEOVER: func(conf, run), run is the reserve's Run. AT_BOOT: func(conf), only from "recover --boot".
 HANDLERS = {}
 RECOVER = {}
 BEFORE_TAKEOVER = []
 AT_BOOT = []
+APP_JOBS = ("install", "edit", "update", "backup", "restore")
 HOOK_SECONDS = 90  # a takeover never waits longer than this for one hook
 # The "app" of a job is its lock name: <id> (also "share", "store", "feature"), vm-<id> or disk-<something>.
 JOB_APP = re.compile(r"[a-z0-9][a-z0-9-]{1,30}|vm-[a-z0-9][a-z0-9-]{1,30}|disk-[A-Za-z0-9][A-Za-z0-9_.:+-]{0,99}")
@@ -2627,8 +2629,11 @@ def run_hooks(hooks, *args):
 
 def recover_other(conf, job):
     """A module's clean-up of its own job. A broken one must not stop the listing or the other jobs."""
+    hook = RECOVER.get(job.get("what"))
+    if not hook:
+        return
     try:
-        RECOVER[job["what"]](conf, job)
+        hook(conf, job)
     except Refused:
         raise
     except Exception as exc:

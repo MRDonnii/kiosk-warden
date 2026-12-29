@@ -288,6 +288,7 @@ class WebsocketTest(Streams):
 
     def test_only_the_own_page_logged_in_may_open(self):
         for change, want in (({"Origin": "http://evil.example"}, 403), ({"Origin": None}, 403), ({"Origin": "null"}, 403),
+                             ({"Origin": "http://["}, 403),
                              ({"Sec_Fetch_Site": "cross-site"}, 403), ({"Cookie": None}, 303), ({"Upgrade": None}, 400),
                              ({"Sec_WebSocket_Key": "short"}, 400), ({"Sec_WebSocket_Version": "8"}, 400)):
             self.assertEqual(self.open(**change)[0], want, change)

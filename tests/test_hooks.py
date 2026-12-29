@@ -90,6 +90,15 @@ class RecoverTest(Helper):
         self.assertIn("Oprydning", self.m.read_job(bad)["error"])
         self.assertEqual(self.m.read_job(app)["state"], "running")  # app jobs still wait for docker
 
+    def test_a_modules_job_without_a_hook_never_touches_containers(self):
+        self.m.containers = lambda: self.fail("looked at the containers")
+        jid = self.dead_job("jellyfin", "kwtest-none", 4)
+        self.m.settle_app(self.config(), "jellyfin", False)
+        self.assertEqual(self.m.read_job(jid)["state"], "failed")
+
+    def test_the_app_jobs_are_the_ones_the_helper_runs(self):
+        self.assertEqual(set(self.m.APP_JOBS), set(root_build.load(only=[]).WORK))
+
     def test_a_dead_job_with_a_hook_never_reaches_the_app_clean_up(self):
         self.m.RECOVER["kwtest"] = lambda conf, job: None
         self.m.containers = lambda: self.fail("looked at the containers")
@@ -299,6 +308,12 @@ class AreasTest(unittest.TestCase):
                   ACTIONS={("kwtest", "go"): lambda req: ({"ok": True, "got": req["name"]}, 200), ("app", "kwtest"): lambda req: ({"ok": True}, 200),
                            ("images", "clean"): lambda req: ({"taken": True}, 200)})
         api_areas.load(("kw_good",))
+        api_areas.load(("kw_good",))
+        self.assertEqual(api_areas.BROKEN, {})
+        self.area("kw_second", GET={"/api/kwtest/x": lambda q: ({}, 200)})
+        with contextlib.redirect_stderr(io.StringIO()):
+            api_areas.load(("kw_second",))
+        self.assertIn("kw_second", api_areas.BROKEN)
         self.assertEqual(machine.api_get("/api/kwtest/x", {"a": ["1"]}), ({"q": {"a": ["1"]}}, 200))
         self.assertEqual(machine.api_get("/api/kwtest/none", {})[1], 404)
         with contextlib.redirect_stderr(io.StringIO()):

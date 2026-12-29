@@ -330,7 +330,10 @@ def _result(proc):
 
 def same_origin(headers):
     """Browsers always say where a websocket comes from. Only the page's own address may open one."""
-    origin = urllib.parse.urlsplit(headers.get("Origin") or "")
+    try:
+        origin = urllib.parse.urlsplit(headers.get("Origin") or "")
+    except ValueError:
+        return False
     return origin.scheme in ("http", "https") and origin.netloc.lower() == (headers.get("Host") or "").lower() != "" \
         and (headers.get("Sec-Fetch-Site") or "same-origin") == "same-origin"
 
