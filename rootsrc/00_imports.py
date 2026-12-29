@@ -1,0 +1,26 @@
+# Every import a module in rootsrc/ needs beyond the ones at the top of the helper. Modules never import themselves.
+import base64
+import binascii
+import collections
+import configparser
+import contextlib
+import copy
+import datetime
+import glob
+import grp
+import gzip
+import hashlib
+import hmac
+import io
+import ipaddress
+import math
+import pwd
+import resource
+import select
+import struct
+import urllib.parse
+import uuid
+import xml.etree.ElementTree
+import xml.sax.saxutils
+import zipfile
+import zlib

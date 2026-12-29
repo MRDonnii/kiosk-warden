@@ -368,7 +368,8 @@ def load_conf():
             "allow_custom": raw.get("allow_custom", True) is not False,
             "custom_host_network": raw.get("custom_host_network") is True,
             "host_paths": host_paths, "reserve": load_reserve(raw), "witness": load_witness(raw),
-            "main_down_file": down if isinstance(down, str) and down.startswith("/") else ""}
+            "main_down_file": down if isinstance(down, str) and down.startswith("/") else "",
+            **load_places(raw, min_free)}
 
 
 def is_locked(conf, name):
@@ -1028,14 +1029,17 @@ def settle_app(conf, app, held):
                 save_job(job)
 
 
-def settle_all(conf):
-    for app in {j.get("app") for j in all_jobs() if j.get("state") in ("queued", "running")}:
-        if isinstance(app, str) and APP_ID.fullmatch(app):
+def settle_all(conf, only=None):
+    """only: settle just the jobs with these "what" (the modules' own jobs, which need no docker)."""
+    for app in {j.get("app") for j in all_jobs() if j.get("state") in ("queued", "running") and (only is None or j.get("what") in only)}:
+        if isinstance(app, str) and JOB_APP.fullmatch(app):
             settle_app(conf, app, False)
 
 
 def recover_app(conf, job):
     """Undoes what a job that died halfway left behind (power cut, kill). Never touches containers that are not the app's."""
+    if job.get("what") in RECOVER:
+        return recover_other(conf, job)
     app, phase = job["app"], job.get("phase")
     items = containers() or []
     new, old = ours(app, items), ours(app, items, app + OLD)
@@ -1063,6 +1067,8 @@ def recover_app(conf, job):
 
 
 def queue_job(conf, app, what, spec=None, **extra):
+    if not JOB_APP.fullmatch(app):
+        raise Refused("Navnet er ikke gyldigt")
     with Lock(app, 1) as lock:
         if not lock.got:
             raise Refused(BUSY)
@@ -1090,7 +1096,7 @@ def run_job(conf, jid):
     if not JOB_ID.fullmatch(jid):
         raise Refused("Ukendt job")
     first = read_job(jid)
-    if not first.get("app") or not APP_ID.fullmatch(first["app"]):
+    if not first.get("app") or not JOB_APP.fullmatch(first["app"]):
         raise Refused("Ukendt job")
     with Lock(first["app"], 120) as lock:
         if not lock.got:
@@ -2008,6 +2014,7 @@ def take_over(conf, row, force):
             row.step("main", "failed", str(exc))
             raise
     row.step("main", "ok", "Ikke undersøgt (--uanset)" if force else "Intet signal er sat op" if not conf["main_down_file"] else "")
+    run_hooks(BEFORE_TAKEOVER, conf, row)
     for unit in {i["rule"]["test_unit"] for i in items if i["rule"].get("test_unit")}:
         if unit_show(unit).get("ActiveState") not in (None, "inactive", "failed"):
             run(["systemctl", "stop", unit], timeout=100)
@@ -2348,6 +2355,8 @@ def listing(conf):
                                                              "folders", "health", "restarts")},
                                         "ports": sorted({p for p, _ in c["ports"]}), "app": c["app"],
                                         "locked": is_locked(conf, c["name"])} for c in items), key=lambda i: i["name"].lower())
+    else:
+        settle_all(conf, RECOVER)
     jobs = all_jobs() if os.path.isdir(os.path.join(STATE, "jobs")) else []
     apps = []
     for spec in sorted(all_specs(), key=lambda s: (s.get("order", 100), s["id"])):
@@ -2379,6 +2388,7 @@ def recover_all(conf, boot=False):
             run(["systemctl", "stop", "--no-block", row["unit"]])
     clean_backup_tmp()
     if containers() is None:
+        settle_all(conf, RECOVER)
         return {"recovered": 0}
     settle_all(conf)
     # Docker itself starts "always" apps at boot; one whose host folder is no longer safe is stopped again.
@@ -2470,7 +2480,10 @@ def answer(args):
     if args == ["recover", "--boot"]:
         if through_sudo():
             raise Refused("--boot kan kun bruges, når maskinen starter")
-        return recover_all(conf, boot=True)
+        try:
+            return recover_all(conf, boot=True)
+        finally:
+            run_hooks(AT_BOOT, conf)
     if n == 3 and args[0] == "docker":
         return docker_action(conf, args[1], args[2])
     if n == 3 and args[0] == "service":
@@ -2542,7 +2555,183 @@ def answer(args):
             if not read_spec(app) or not any(b["file"] == args[3] for b in backups(app)):
                 raise Refused("Backuppen findes ikke")
             return queue_job(conf, app, "restore", file=args[3])
+    if args and args[0] in HANDLERS:  # last, so a module can never take over one of the commands above
+        return HANDLERS[args[0]](conf, args)
     raise Refused("Ukendt handling")
+
+
+# >>> rootsrc: made by tools/build_root.py, change the files in rootsrc/ instead >>>
+
+# ---- rootsrc/00_imports.py
+# Every import a module in rootsrc/ needs beyond the ones at the top of the helper. Modules never import themselves.
+import base64
+import binascii
+import collections
+import configparser
+import contextlib
+import copy
+import datetime
+import glob
+import grp
+import gzip
+import hashlib
+import hmac
+import io
+import ipaddress
+import math
+import pwd
+import resource
+import select
+import struct
+import urllib.parse
+import uuid
+import xml.etree.ElementTree
+import xml.sax.saxutils
+import zipfile
+import zlib
+
+
+# ---- rootsrc/01_hooks.py
+# Hooks the modules fill in. They share one namespace with the core, so a module adds to these and never replaces them.
+#
+# HANDLERS: first word of the command -> func(conf, args) -> dict. args is the whole command, the first word included.
+#   A stream (see webui/stream.py) writes one JSON line and then its bytes to standard output itself and returns None.
+# RECOVER: job "what" -> func(conf, job), run instead of the app clean-up for a job that died. The job's lock is held, and
+#   "phase" may be None (the job never started). Job names and "what" must not be the app ones (install, edit, update ...).
+# BEFORE_TAKEOVER: func(conf, run), run is the reserve's Run. AT_BOOT: func(conf), only from "recover --boot".
+HANDLERS = {}
+RECOVER = {}
+BEFORE_TAKEOVER = []
+AT_BOOT = []
+HOOK_SECONDS = 90  # a takeover never waits longer than this for one hook
+# The "app" of a job is its lock name: <id> (also "share", "store", "feature"), vm-<id> or disk-<something>.
+JOB_APP = re.compile(r"[a-z0-9][a-z0-9-]{1,30}|vm-[a-z0-9][a-z0-9-]{1,30}|disk-[A-Za-z0-9][A-Za-z0-9_.:+-]{0,99}")
+
+
+def run_hooks(hooks, *args):
+    """A module's hook must never stop or stall what it is hooked into: errors are only logged, a hang is left behind."""
+    for hook in list(hooks):
+        def attempt(hook=hook):
+            try:
+                hook(*args)
+            except BaseException:
+                print(traceback.format_exc(), file=sys.stderr)
+
+        thread = threading.Thread(target=attempt, daemon=True)
+        try:
+            thread.start()
+        except RuntimeError:  # no more threads: go on without this hook
+            continue
+        thread.join(HOOK_SECONDS)
+
+
+def recover_other(conf, job):
+    """A module's clean-up of its own job. A broken one must not stop the listing or the other jobs."""
+    try:
+        RECOVER[job["what"]](conf, job)
+    except Refused:
+        raise
+    except Exception as exc:
+        print(traceback.format_exc(), file=sys.stderr)
+        raise Refused(f"Den lykkedes ikke ({type(exc).__name__}). Prøv handlingen igen.") from None
+
+
+# ---- rootsrc/02_places.py
+# Places: the only folders data may live in. conf["places"] is [{id, name, path, min_free_gb}], "system" (DATA) first.
+# Rows of machine.json that cannot be used are in conf["bad_places"] as [{id, name, path, error}], never in "places".
+RESERVE_ROOT = "/srv/reserve"
+RESERVE_OPEN = "/srv/reserve/kiosk"  # the only part of the reserve's disk that is ours
+ZIGBEE_ROOT = "/srv/zigbee-reserve"
+DRIVES = "/srv/drev"  # disks taken into use are mounted here
+PLACE_NEVER = ("/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib32", "/lib64", "/proc", "/root", "/run", "/sbin",
+               "/sys", "/usr", "/var")
+MAX_PLACES = 24
+
+
+def path_inside(path, root):
+    return path == root or path.startswith(root.rstrip("/") + "/")
+
+
+def path_overlaps(a, b):
+    return path_inside(a, b) or path_inside(b, a)
+
+
+def protected_path(path):
+    """True for what must never be deleted, remounted, shared or opened: the reserve's data, or a folder that holds it."""
+    if not isinstance(path, str) or not path.startswith("/") or "\0" in path:
+        return True
+    plain = os.path.normpath("/" + path.lstrip("/"))
+    return any(not path_inside(p, RESERVE_OPEN) and (path_overlaps(p, RESERVE_ROOT) or path_overlaps(p, ZIGBEE_ROOT))
+               for p in (plain, os.path.realpath(plain)))
+
+
+def place_error(path, taken):
+    """Why this folder cannot be a place, or None."""
+    if not isinstance(path, str) or len(path) > 200 or not HPATH.fullmatch(path) or os.path.normpath(path) != path \
+            or path.startswith("//"):
+        return "Stien er ikke gyldig"
+    if protected_path(path):
+        return "Stien rummer reservens data og kan ikke bruges"
+    if any(path_inside(path, folder) for folder in PLACE_NEVER):
+        return "Stien ligger i systemets egne mapper"
+    if any(path_overlaps(path, other) for other in taken):
+        return "Stien overlapper et andet sted"
+    try:
+        if path_inside(path, DRIVES):  # an empty mount point would silently fill the system disk
+            name = path[len(DRIVES) + 1:].split("/")[0]
+            if not name or not os.path.ismount(os.path.join(DRIVES, name)):
+                return "Drevet er ikke sat i eller ikke monteret. Sæt det i, og prøv igen."
+        if os.path.realpath(path) != path or not os.path.isdir(path):
+            return "Mappen findes ikke eller går gennem en genvej"
+        info = os.lstat(path)
+        if not root_only_path(path) or info.st_uid not in (0, ROOT_UID) or info.st_mode & 0o022:
+            return "Mappen eller en mappe over den kan ændres af andre end root"
+    except (OSError, ValueError):
+        return "Mappen kan ikke læses"
+    return None
+
+
+def load_places(raw, min_free):
+    """{"places": [...], "bad_places": [...]} from machine.json; never raises."""
+    good = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < 1e7
+    spare = float(min_free) if good(min_free) else 5.0
+    places, bad = [{"id": "system", "name": "Systemdisken", "path": DATA, "min_free_gb": spare}], []
+    rows = raw.get("places")
+    if rows is not None and not isinstance(rows, list):
+        bad.append({"id": "", "name": "places", "path": "", "error": "places i machine.json skal være en liste"})
+        rows = []
+    for number_, row in enumerate(rows or []):
+        row = row if isinstance(row, dict) else {}
+        pid, name, path, free = row.get("id"), row.get("name"), row.get("path"), row.get("min_free_gb", spare)
+        pid = pid if isinstance(pid, str) and APP_ID.fullmatch(pid) else ""
+        named = isinstance(name, str) and 0 < len(name.strip()) <= 40 and name.isprintable()
+        if number_ >= MAX_PLACES:
+            error = "Der er for mange steder i machine.json"
+        elif not pid or any(p["id"] == pid for p in places):
+            error = "Stedets id er ikke gyldigt eller bruges allerede"
+        elif not named:
+            error = "Stedets navn mangler eller er for langt"
+        elif not good(free):
+            error = "min_free_gb skal være et tal"
+        else:
+            error = place_error(path, [p["path"] for p in places])
+        if error:
+            bad.append({"id": pid, "name": clean(name, 40) if isinstance(name, str) else "",
+                        "path": clean(path) if isinstance(path, str) else "", "error": error})
+        else:
+            places.append({"id": pid, "name": name.strip(), "path": path, "min_free_gb": float(free)})
+    return {"places": places, "bad_places": bad}
+
+
+def place_of(conf, pid):
+    """The place with that id, or a refusal the page can show."""
+    found = next((p for p in conf["places"] if p["id"] == pid), None)
+    if found:
+        return found
+    why = next((p["error"] for p in conf["bad_places"] if pid and p["id"] == pid), "Vælg et sted på listen.")
+    raise Refused(f"Stedet kan ikke bruges: {why}")
+
+# <<< rootsrc <<<
 
 
 def main():
@@ -2551,7 +2740,9 @@ def main():
         return 1
     os.umask(0o077)
     try:
-        print(json.dumps({"ok": True, **answer(sys.argv[1:])}, ensure_ascii=False))
+        reply = answer(sys.argv[1:])
+        if reply is not None:  # None: a module's stream already wrote everything itself
+            print(json.dumps({"ok": True, **reply}, ensure_ascii=False))
         return 0
     except Refused as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
