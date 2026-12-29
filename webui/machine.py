@@ -203,7 +203,7 @@ def _log_user(unit):
 
 
 def api_get(path, query):
-    """GET /api/server/...: (payload, http status)."""
+    """GET /api/server/... and the area modules' addresses: (payload, http status)."""
     def arg(name):
         return (query.get(name) or [""])[0]
 
@@ -230,7 +230,8 @@ def api_get(path, query):
         if pattern is None or not pattern.fullmatch(name):
             return _fail("Loggen findes ikke."), 400
         return helper(["log", kind, name]), 200
-    return _fail("Ukendt adresse."), 404
+    import api_areas  # here, because the area modules import this one
+    return api_areas.get(path, query)
 
 
 def _user_action(verb, unit):
@@ -277,7 +278,8 @@ def api_action(raw):
     if do == "images" and verb == "clean":
         return helper(["images", "clean"], timeout=300), 200
     if do != "app" or verb not in APP_VERBS:
-        return bad
+        import api_areas
+        return api_areas.action(do, verb, req) or bad
     needs_id, needs_spec = APP_VERBS[verb]
     args = ["app", verb]
     if needs_id:
