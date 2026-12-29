@@ -118,7 +118,6 @@ CSS = r"""
 *,*::before,*::after{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;font:15px/1.45 "Schibsted Grotesk",system-ui,sans-serif;background:var(--bg);color:var(--ink)}
-table,output,.r-log time,.num{font-variant-numeric:tabular-nums}
 h1,h2,h3,p,ul,ol{margin:0;padding:0}
 button,input,select,textarea{font:inherit;color:inherit}
 button{cursor:pointer}

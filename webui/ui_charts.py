@@ -17,7 +17,7 @@ CSS = r"""
 .kg-legend i{display: inline-block; width: 12px; height: 2px; border-radius: 2px; margin-right: 6px; vertical-align: middle; background: var(--c);}
 .kg-legend i.band{height: 8px; opacity: .3;}
 .kg-chart{display: grid; grid-template-columns: var(--kg-l) minmax(0, 1fr) var(--kg-r, 76px); grid-template-rows: var(--kg-h, 150px) 22px;}
-.kg-y{grid-column: 1; grid-row: 1; position: relative; font-size: 11px; color: var(--ink2); font-variant-numeric: tabular-nums;}
+.kg-y{grid-column: 1; grid-row: 1; position: relative; font-size: 11px; color: var(--ink2);}
 .kg-y span{position: absolute; right: 8px; transform: translateY(-50%); white-space: nowrap;}
 .kg-plot{grid-column: 2; grid-row: 1; position: relative; outline: none; touch-action: pan-y; cursor: crosshair;}
 .kg-plot:focus-visible{box-shadow: 0 0 0 2px var(--accent); border-radius: 4px;}
@@ -34,7 +34,7 @@ CSS = r"""
 .kg-end,.kg-hdot{position: absolute; width: 8px; height: 8px; border-radius: 50%; background: var(--c); box-shadow: 0 0 0 2px var(--panel); transform: translate(-50%, -50%); pointer-events: none;}
 .kg-endlab{position: absolute; left: calc(100% + 10px); transform: translateY(-50%); font-size: 12px; color: var(--ink2); white-space: nowrap;}
 .kg-endlab b{color: var(--ink); font-weight: 600;}
-.kg-x{grid-column: 2; grid-row: 2; position: relative; font-size: 11px; color: var(--ink2); font-variant-numeric: tabular-nums;}
+.kg-x{grid-column: 2; grid-row: 2; position: relative; font-size: 11px; color: var(--ink2);}
 .kg-x span{position: absolute; top: 6px; transform: translateX(-50%); white-space: nowrap;}
 .kg-cross{position: absolute; top: 0; bottom: 0; width: 1px; background: var(--ink2); opacity: .6; display: none; pointer-events: none;}
 .kg-tip{position: absolute; top: 4px; z-index: 5; min-width: 150px; max-width: 320px; padding: 8px 10px; border-radius: var(--r); background: var(--kg-tip);border: 1px solid var(--line); box-shadow: 0 8px 24px rgba(0,0,0,.18); font-size: 12px; pointer-events: none;}
@@ -42,7 +42,7 @@ CSS = r"""
 .kg-tip .r{display: flex; align-items: center; gap: 8px; line-height: 1.6; white-space: nowrap;}
 .kg-tip .r.w{white-space: normal; align-items: flex-start;}
 .kg-tip .r i{width: 12px; height: 2px; border-radius: 2px; background: var(--c); flex: none;}
-.kg-tip .r b{color: var(--ink); font-weight: 650; font-variant-numeric: tabular-nums;}
+.kg-tip .r b{color: var(--ink); font-weight: 650;}
 .kg-tip .r span{color: var(--ink2);}
 .kg-tip .r i.st{height: 8px; width: 8px;}
 .kg-tip .r svg{width: 11px; height: 11px; fill: var(--warn); flex: none; margin-top: 4px;}
@@ -53,7 +53,7 @@ CSS = r"""
 .kg-table-wrap{max-height: 300px; overflow: auto; margin-top: 8px; border: 1px solid var(--line); border-radius: var(--r);}
 .kg-table-wrap table{width: 100%; border-collapse: collapse;}
 .kg-table-wrap thead th{position: sticky; top: 0; background: var(--panel);}
-.kg-table-wrap td,.kg-table-wrap th{font-variant-numeric: tabular-nums; padding: 6px 10px; white-space: nowrap; text-align: right; border-bottom: 1px solid var(--line);}
+.kg-table-wrap td,.kg-table-wrap th{ padding: 6px 10px; white-space: nowrap; text-align: right; border-bottom: 1px solid var(--line);}
 .kg-table-wrap th[scope='row'],.kg-table-wrap thead th:first-child{text-align: left; font-weight: 500;}
 .kg-tl{grid-template-rows: auto 22px;}
 .kg-tl-lab{display: flex; flex-direction: column;}
@@ -74,7 +74,7 @@ CSS = r"""
 .kg-tl-ev .ev-bad svg{fill: var(--bad);}
 .kg-stats{display: flex; gap: 12px 28px; flex-wrap: wrap; margin: 0 0 16px;}
 .kg-stats div{font-size: 12px; color: var(--ink2);}
-.kg-stats b{display: flex; align-items: center; gap: 6px; font-size: 20px; font-weight: 650; color: var(--ink); font-variant-numeric: tabular-nums;}
+.kg-stats b{display: flex; align-items: center; gap: 6px; font-size: 20px; font-weight: 650; color: var(--ink);}
 .kg-stats svg{width: 12px; height: 12px; fill: var(--warn);}
 .kg-keys{display: flex; gap: 6px 14px; flex-wrap: wrap; font-size: 12px; color: var(--ink2); margin: 4px 0 0 var(--kg-l);}
 .kg-keys i{display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px;}

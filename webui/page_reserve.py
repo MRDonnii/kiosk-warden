@@ -43,7 +43,7 @@ CSS = r"""
 .wit-agree{display:flex;justify-content:center;margin-top:-13px;position:relative}
 .wit-agree .state{background:var(--bg);padding:0 12px;font-weight:650;font-size:13.5px;text-align:center}
 .wit-text{margin:12px 0 0;text-align:center;overflow-wrap:anywhere}
-.rs-grid{display:grid;grid-template-columns:30px minmax(150px,1.5fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) 40px;gap:4px 14px;align-items:center}
+.rs-grid{display:grid;grid-template-columns:30px minmax(120px,1.2fr) minmax(0,1fr) minmax(0,1.3fr) minmax(0,1fr) 40px;gap:4px 14px;align-items:center}
 .rs-head{font-size:12.5px;color:var(--ink2);padding:4px 16px 8px}
 .rs-row{padding:9px 2px;border-bottom:1px solid var(--line);min-height:56px}
 .rs-list{list-style:none;margin:0;padding:0 14px;background:var(--panel);border-radius:var(--r-card)}

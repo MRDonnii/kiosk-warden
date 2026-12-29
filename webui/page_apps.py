@@ -77,7 +77,6 @@ CSS = r"""
 .ap-item small{display:block;color:var(--ink2);font-size:12.5px}
 @media (max-width:1300px){
  .ap-head{display:none}
- #apRows{border-top:2px solid var(--ink)}
  .ap-row{grid-template-columns:minmax(0,1fr) auto;gap:6px 10px;padding:12px 0}
  .ap-row>.who{grid-column:1}
  .ap-row>.state{grid-column:2;grid-row:1;justify-self:end;max-width:44vw;font-size:13px}
