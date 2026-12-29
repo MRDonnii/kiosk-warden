@@ -28,11 +28,13 @@ import time
 import urllib.parse
 import urllib.request
 
+import api_areas
 import charts
 import ha_client
 import history
 import machine
 import page_settings
+import stream
 import ui_icons
 import ui_shell
 
@@ -336,6 +338,8 @@ ENGLISH_TEXT = {
     "Kopiér nøglen nu. Den vises kun denne ene gang.": "Copy the key now. It is only shown this once.",
 }
 ENGLISH_TEXT.update(machine.ENGLISH_TEXT)
+for _source, _english in {**stream.EN, **api_areas.EN}.items():
+    ENGLISH_TEXT.setdefault(_source, _english)
 
 KONTROLRUM_SSO_PATH = os.path.join(KIOSK_DIR, "kontrolrum-sso.json")
 SESSION_COOKIE = "warden_session"
@@ -1684,8 +1688,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send_html(render_reserve(conf))
         if parsed.path == "/machine":
             return self._send_html(render_machine(conf, chart_range=self._chart_range(parsed)))
-        if parsed.path.startswith("/api/server"):
+        if parsed.path.startswith("/api/server") or parsed.path in api_areas.GET:
             return self._send_json(*machine.api_get(parsed.path, urllib.parse.parse_qs(parsed.query)))
+        if parsed.path in api_areas.DOWNLOADS:
+            return stream.download(self, parsed.path, urllib.parse.parse_qs(parsed.query))
+        if parsed.path in api_areas.SOCKETS:
+            return stream.websocket(self, parsed.path, urllib.parse.parse_qs(parsed.query),
+                                    lambda: self._authenticated(read_conf()))
+        if parsed.path.startswith("/novnc/"):
+            return stream.novnc(self, parsed.path)
         if parsed.path == "/vnc":
             return self._send_html(render_vnc(conf))
         if parsed.path == "/control":
@@ -1754,11 +1765,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             detail = str(error) if isinstance(error, ValueError) else "Indstillingen kunne ikke gemmes."
             return self._done(render_settings, conf, error=detail)
 
+    def _upload(self, conf, parsed):
+        query = urllib.parse.parse_qs(parsed.query)
+        supplied = self.headers.get("X-Warden-CSRF", "") or query.get("csrf", [""])[0]
+        if not self._authenticated(conf):
+            return stream.refuse(self, {"ok": False, "error": stream.LOG_IN}, 401)
+        if not hmac.compare_digest(supplied.encode(), csrf_token(self._session_token(), conf).encode()):
+            return stream.refuse(self, {"ok": False, "error": "Sikkerhedskontrollen afviste forespørgslen. Genindlæs siden og prøv igen."}, 403)
+        return stream.upload(self, parsed.path, query)
+
     def do_POST(self):
         parsed = urllib.parse.urlsplit(self.path)
         conf = read_conf()
         if parsed.path == "/login/kontrolrum":
             return self._kontrolrum_login(conf)
+        if parsed.path in api_areas.UPLOADS:  # before the body is read: it may be many gigabytes
+            return self._upload(conf, parsed)
         try:
             length = int(self.headers.get("Content-Length", 0) or 0)
         except ValueError:
