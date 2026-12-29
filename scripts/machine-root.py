@@ -2709,7 +2709,7 @@ def read_stdin():
         raise Refused("Beskrivelsen er for stor")
     try:
         return json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):  # the last one: thousands of brackets inside each other
         raise Refused("Beskrivelsen er ikke gyldig JSON") from None
 
 
@@ -3276,8 +3276,8 @@ def budget_virsh(*args, timeout=10):
     return run(["virsh", "-c", "qemu:///system", *args], timeout=timeout, merge=False)
 
 
-def budget_vm_rss():
-    """{name: resident MB} of the qemu processes of our own machines."""
+def budget_vm_processes():
+    """{name: {pid: resident MB}} of the qemu processes of our own machines; needs no answer from libvirt."""
     out = {}
     try:
         names = os.listdir(BUDGET_PROC)
@@ -3290,20 +3290,25 @@ def budget_vm_rss():
         found = re.search(r"(?:^|\0)guest=(kw-[A-Za-z0-9_.-]{1,60})[,\0]", cmdline)
         if found:
             rss = re.search(r"^VmRSS:\s+([0-9]+) kB", read_text(os.path.join(BUDGET_PROC, pid, "status")), re.M)
-            out[found[1]] = out.get(found[1], 0) + (int(rss[1]) // 1024 if rss else 0)
+            out.setdefault(found[1], {})[int(pid)] = int(rss[1]) // 1024 if rss else 0
     return out
+
+
+def budget_vm_rss():
+    """{name: resident MB} of our own machines."""
+    return {name: sum(pids.values()) for name, pids in budget_vm_processes().items()}
 
 
 def budget_vms():
     """Our running (or paused) virtual machines: [{name, mb (allocated), rss}]."""
     code, out = budget_virsh("list", "--name")
-    if code:
-        return []
     rss, rows = budget_vm_rss(), []
+    if code:  # libvirt is missing or hangs; machines that run anyway still hold their memory
+        return [{"name": name, "mb": mb, "rss": mb} for name, mb in sorted(rss.items())]
     for name in out.split():
         if not name.startswith(BUDGET_VM_PREFIX) or not re.fullmatch(r"[A-Za-z0-9_.-]{4,63}", name):
             continue
-        _, info = budget_virsh("dominfo", name)
+        code, info = budget_virsh("dominfo", name) if code != 124 else (124, "")  # one that hangs hangs for all of them
         found = re.search(r"^Max memory:\s+([0-9]+) KiB", info, re.M)
         used = rss.get(name, 0)
         rows.append({"name": name, "mb": int(found[1]) // 1024 if found else used, "rss": used})
@@ -3399,17 +3404,34 @@ def budget_make_room(conf, run_):
             if gain >= need:
                 break
     print(f"kiosk-warden: shutting down {', '.join(chosen)} to make room for the standby", file=sys.stderr)
+    deaf = False  # libvirt does not answer: every call would only take time from the standby
     for name in chosen:
-        budget_virsh("shutdown", name, timeout=5)
+        deaf = deaf or budget_virsh("shutdown", name, timeout=5)[0] == 124
     left = list(chosen)
-    while left and time.monotonic() < until:
+    while left and not deaf and time.monotonic() < until:
         code, out = budget_virsh("list", "--name", timeout=5)
+        deaf = code == 124
         if not code:
             left = [name for name in left if name in out.split()]
-        if left:
+        if left and not deaf:
             time.sleep(POLL)
     for name in left:
-        budget_virsh("destroy", name, timeout=8)
+        deaf = deaf or budget_virsh("destroy", name, timeout=8)[0] == 124
+    if deaf:
+        budget_vm_end(left)
+
+
+def budget_vm_end(names):
+    """Ends the machines' own processes, as libvirt's "destroy" would have done."""
+    for sign, seconds in ((signal.SIGTERM, 5), (signal.SIGKILL, 3)):
+        until = time.monotonic() + seconds
+        for pid in [pid for name, pids in budget_vm_processes().items() if name in names for pid in pids]:
+            with contextlib.suppress(OSError):
+                os.kill(pid, sign)
+        while time.monotonic() < until:
+            if not any(name in names for name in budget_vm_processes()):
+                return
+            time.sleep(min(POLL, 0.2))
 
 
 def budget_command(conf, args):

@@ -3,6 +3,7 @@ import io
 import json
 import os
 import pathlib
+import shutil
 import sys
 import tarfile
 import time
@@ -11,6 +12,7 @@ from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
+import root_build  # noqa: E402
 import test_feature_budget  # noqa: E402
 import test_shares  # noqa: E402
 from fake_apps import AppsCase, compose, web  # noqa: E402
@@ -210,6 +212,14 @@ class Restore(AppsCase):
                 self.assertEqual(self.running(), ["web"])
 
 
+class Input(unittest.TestCase):
+    def test_thousands_of_brackets_are_refused_like_any_other_nonsense(self):
+        m = root_build.load(only=[])
+        for text in (b"[" * 200_000, b'{"a":' * 60_000, b"\xff\xfe{", b"[1,"):
+            with self.subTest(text=text[:8]), mock.patch.object(sys, "stdin", mock.Mock(buffer=io.BytesIO(text))):
+                self.assertRaises(m.Refused, m.read_stdin)
+
+
 class Jobs(AppsCase):
     def test_what_an_interrupted_job_says_is_true(self):
         says = self.m.interrupted
@@ -257,6 +267,64 @@ class Feature(test_feature_budget.FeatureCase):
         with mock.patch("sys.stderr", io.StringIO()):
             self.feature("shares")
         self.assertTrue(self.installed()["shares"])
+
+
+class Takeover(test_feature_budget.BudgetCase):
+    """A libvirt that hangs must not cost the standby its time or its memory."""
+
+    def setUp(self):
+        super().setUp()
+        self.standby(running=False)
+        self.memory(32000, 1000)
+        self.vm("kw-a", 8192, 8000, 4000001)  # higher than any real process number
+        self.vm("kw-b", 8192, 8000, 4000002)
+        self.signals = []
+        patcher = mock.patch.object(self.m.os, "kill", self.kill)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.obeys = True
+
+    def kill(self, pid, sign):
+        self.signals.append((pid, sign.name))
+        if self.obeys or sign.name == "SIGKILL":
+            shutil.rmtree(self.t / "proc" / str(pid))
+
+    def room(self):
+        start = time.monotonic()
+        with mock.patch("sys.stderr"):
+            self.m.budget_make_room(self.m.load_conf(), None)
+        return time.monotonic() - start
+
+    def test_when_nothing_answers_the_processes_are_ended_at_once(self):
+        self.host.fail_on["virsh"] = (124, "Svarede ikke i tide")
+        self.assertLess(self.room(), 2)
+        self.assertEqual(sorted(self.signals), [(4000001, "SIGTERM"), (4000002, "SIGTERM")])
+        self.assertEqual(len(self.host.calls("virsh")), 2)  # the list and one shutdown, not one wait for every machine
+
+    def test_when_it_stops_answering_halfway(self):
+        self.stubborn = {"kw-a", "kw-b"}
+        real = self.host.hook["virsh"]
+
+        def virsh(args):
+            real(args)
+            if args[3] == "shutdown":
+                self.host.fail_on["list --name"] = self.host.fail_on["destroy"] = (124, "")
+
+        self.host.hook["virsh"] = virsh
+        self.assertLess(self.room(), 2)
+        self.assertEqual({p for p, _ in self.signals}, {4000001, 4000002})
+
+    def test_only_our_own_machines_are_ended(self):
+        folder = self.t / "proc/4000003"
+        folder.mkdir()
+        (folder / "cmdline").write_text("qemu-system-x86_64\0-name\0guest=ha-reserve,debug-threads=on\0")
+        self.host.fail_on["virsh"] = (124, "")
+        self.room()
+        self.assertNotIn(4000003, [p for p, _ in self.signals])
+
+    def test_memory_of_machines_is_counted_without_libvirt(self):
+        self.host.fail_on["virsh"] = (1, "")
+        self.assertEqual(self.cmd("budget")["vms_mb"], 16000)
 
 
 class Shares(test_shares.Case):
