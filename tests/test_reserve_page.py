@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -18,6 +19,9 @@ import page_overview  # noqa: E402
 import page_reserve  # noqa: E402
 import ui_base  # noqa: E402
 import ui_shell  # noqa: E402
+
+RETURNING = ui_base.JS[ui_base.JS.index("KW.returning="):]
+RETURNING = RETURNING[:RETURNING.index("\n};") + 4]
 
 STAND_IN = r"""
 var data=JSON.parse(require('fs').readFileSync(0,'utf8')),verdicts=[],subscriber;
@@ -30,13 +34,14 @@ var el=node;
 var KW={say:function(s){return s||''},icon:function(){return {textContent:''}},region:function(){},clock:function(){return 'kl'},
   toast:function(){},verdict:function(b,o){verdicts.push(o)},store:{on:function(fn){subscriber=fn},refresh:function(){}},
   dialog:function(){return {set:function(){},close:function(){},body:{},foot:{}}}};
+/*RETURNING*/
 function run(){
 /*PAGE*/
 }
 var out=data.map(function(d){verdicts=[];run();d.forEach(function(step){subscriber(step)});
   var v=verdicts[verdicts.length-1];return {kind:v.kind,title:v.title,text:v.text,buttons:(v.actions||[]).map(function(a){return a.textContent})}});
 process.stdout.write(JSON.stringify(out));
-"""
+""".replace("/*RETURNING*/", RETURNING)
 
 
 def server_data(scene, **run):
@@ -50,6 +55,13 @@ def server_data(scene, **run):
 def finished(what, clear="ok", state="ok"):
     steps = [{"id": "clear", "name": "Reserven er helt stoppet", "state": clear, "text": ""}]
     return {"what": what, "state": state, "started": 2_000_000_000, "finished": 2_000_000_000, "error": "Noget gik galt", "steps": steps}
+
+
+def answers_again(seconds, **run):
+    """The reserve runs, and the main server began to answer so long ago."""
+    data = server_data("fare", **run)
+    data["server"]["reserve"]["main"]["since"] = int(time.time() - seconds)
+    return data
 
 
 @unittest.skipUnless(shutil.which("node"), "node not installed")
@@ -116,6 +128,14 @@ class VerdictTests(unittest.TestCase):
         self.assertIn("ikke alt virker: x", half["text"])
         self.assertEqual((empty["kind"], empty["title"]), ("bad", "Reserven er holdt, men intet kører her"))
         self.assertIn("Slip reserven…", empty["buttons"])
+        self.assertIn("må starte sine egne igen", empty["text"])
+
+    def test_a_main_server_on_its_way_back_is_not_a_danger_yet(self):
+        soon, late, stuck = self.judge([answers_again(60)], [answers_again(1000)], [answers_again(60, run=finished("giveback", "failed", "failed"))])
+        self.assertEqual((soon["kind"], soon["title"]), ("warn", "Hovedserveren er ved at komme tilbage"))
+        self.assertEqual(soon["buttons"], ["Giv tilbage…", "Behold reserven…"])
+        for verdict in (late, stuck):
+            self.assertEqual((verdict["kind"], verdict["title"]), ("bad", "Fare: stop reserven nu"))
 
     def test_both_dialogs_say_that_changes_do_not_follow_back(self):
         page = page_reserve.JS + (";KW.shape=KW.steps=function(){return {textContent:''}};KW.dialog=function(o){return {set:function(part,nodes){"
@@ -161,7 +181,7 @@ class OverviewTests(unittest.TestCase):
         script = ("var data=JSON.parse(require('fs').readFileSync(0,'utf8')),localStorage={getItem:function(){return null}};"
                   "var t=function(s){for(var i=1;i<arguments.length;i++)s=s.split('{'+(i-1)+'}').join(String(arguments[i]));return s};"
                   "var el=function(tag,props){return Array.prototype.slice.call(arguments,2)};"
-                  "var KW={say:function(s){return s||''},ago:String,clock:String,icon:String,shape:String};" + part +
+                  "var KW={say:function(s){return s||''},ago:String,clock:String,icon:String,shape:String};" + RETURNING + part +
                   "process.stdout.write(JSON.stringify(data.map(function(d){var f=facts(d);return [sentence(f)[0],sentence(f)[1],JSON.stringify(reserveBranch(f))]})))")
         scenes = {"holdt": ("warn", "Reserven er holdt", "Holdt i gang her"),
                   "genstartet": ("bad", "Reserven stoppede, da maskinen genstartede", "Stoppet af en genstart"),
@@ -172,15 +192,20 @@ class OverviewTests(unittest.TestCase):
         for (scene, (kind, title, branch)), row in zip(scenes.items(), got):
             self.assertEqual(row[:2], [kind, title], scene)
             self.assertIn(branch, row[2], scene)
+        soon, late = self.node(script, [{**answers_again(s), "overview": {"health": "ON", "screen": "on"}} for s in (60, 1000)])
+        self.assertEqual(soon[:2], ["warn", "Hovedserveren er ved at komme tilbage"])
+        self.assertIn("på vej tilbage", soon[2])
+        self.assertEqual(late[:2], ["bad", "Stop reserven nu"])
 
     def test_the_danger_stays_when_the_machine_stops_answering(self):
         js = ui_shell.JS
         part = js[js.index("var known={};"):js.index("/* Collapsible side menu")]
         script = ("var data=JSON.parse(require('fs').readFileSync(0,'utf8')),fn,danger={hidden:true},pill=[];"
-                  "var t=String,health=function(k){pill.push(k)},flag=function(){},store={on:function(f){fn=f}};" + part +
+                  "var t=String,health=function(k){pill.push(k)},flag=function(){},store={on:function(f){fn=f}},KW={};" + RETURNING + part +
                   "process.stdout.write(JSON.stringify(data.map(function(d){fn(d);return danger.hidden})))")
         away = {"server": {"ok": False, "error": "Docker svarer ikke"}}
         self.assertEqual(self.node(script, [server_data("fare"), away, server_data("holdt"), away, server_data("klar")]), [False, False, True, True, True])
+        self.assertEqual(self.node(script, [answers_again(60), answers_again(1000)]), [True, False])
 
 
 class HelperTextTests(unittest.TestCase):

@@ -181,14 +181,16 @@ function link(href,text,cls){return el('a',{class:'btn big '+(cls||''),href:href
 function why(items){return items.map(function(i){return list(i.problems).filter(function(p){return p.level!=='note'}).map(function(p){return KW.say(p.text)}).join(' ')}).filter(Boolean).join(' ')}
 function sentence(f){
   var res=f.res,main=f.main,ov=f.ov,sv=f.sv;
-  if(res&&res.danger)return ['bad',t('Stop reserven nu'),t('Hovedserveren svarer, mens reserven kører. De to må ikke arbejde oven i hinanden.'),[link('/reserve',t('Gå til Reserve'),'primary danger')]];
+  var coming=KW.returning(res);
+  if(res&&res.danger&&!coming)return ['bad',t('Stop reserven nu'),t('Hovedserveren svarer, mens reserven kører. De to må ikke arbejde oven i hinanden.'),[link('/reserve',t('Gå til Reserve'),'primary danger')]];
   if(f.run&&f.run.state==='running'){
     var now=list(f.run.steps).filter(function(s){return s.state==='running'})[0];
     return ['act',t(VERB[f.run.what]||'Reserven arbejder'),now?t('Lige nu: {0}',t(now.name)):'',[link('/reserve',t('Følg med'),'primary')]];
   }
+  if(coming)return ['warn',t('Hovedserveren er ved at komme tilbage'),t('Den henter selv tingene om lidt, så lad reserven køre.'),[link('/reserve',t('Se reserven'),'primary')]];
   if(!f.running.length&&f.unread.length)return ['unk',t('Vi ved ikke, om reserven kører'),t('Det kan ikke læses lige nu for: {0}.',f.unread.map(function(i){return i.name}).join(', ')),[link('/reserve',t('Se reserven'),'primary')]];
   if(f.dropped&&!(f.run&&f.run.what==='giveback'))return ['bad',t('Reserven stoppede, da maskinen genstartede'),t('Den starter ikke igen af sig selv. Du skal selv overtage igen.'),[link('/reserve',t('Gå til Reserve'),'primary')]];
-  if(res&&res.hold&&!f.running.length)return ['bad',t('Reserven er holdt, men intet kører her'),t('Hovedserveren starter ikke sine egne, før du slipper.'),[link('/reserve',t('Gå til Reserve'),'primary')]];
+  if(res&&res.hold&&!f.running.length)return ['bad',t('Reserven er holdt, men intet kører her'),t('Hovedserveren må starte sine egne igen.'),[link('/reserve',t('Gå til Reserve'),'primary')]];
   if(f.run&&(f.run.state==='failed'||f.run.state==='interrupted'))return ['warn',t('Reservens seneste handling gik ikke igennem'),t(f.run.error||'Se, hvor den stoppede.'),[link('/reserve',t('Se reserven'),'primary')]];
   if(f.screenFault)return ['bad',t('Skærmen har en fejl'),ov.chrome===false?t('Browseren kører ikke.'):t('Siden på skærmen svarer ikke, som den skal.'),[link('/control',t('Find fejlen'),'primary')]];
   if(res&&res.hold)return ['warn',t('Reserven er holdt'),t('Den bliver ved med at køre her, også når hovedserveren kommer igen.'),[link('/reserve',t('Se reserven'),'primary')]];
@@ -251,8 +253,10 @@ function reserveBranch(f){
       !sb.ok?t('Reserven svarer ikke'):active?t('Reserven har overtaget'):sb.ready===false?t('Ikke klar'):t('Klar'));
   }
   if(!res)return branch('/reserve','shield-check',!f.sv||(!f.ok&&!f.sv.setup)?'unk':'off',name,!f.sv||(!f.ok&&!f.sv.setup)?t('Ukendt'):t('Ikke sat op'));
-  if(res.danger)return branch('/reserve','shield-check','bad',name,t('Kører samtidig med hovedserveren'));
+  var coming=KW.returning(res);
+  if(res.danger&&!coming)return branch('/reserve','shield-check','bad',name,t('Kører samtidig med hovedserveren'));
   if(f.run&&f.run.state==='running')return branch('/reserve','shield-check','act',name,t(VERB[f.run.what]||'Reserven arbejder'));
+  if(coming)return branch('/reserve','shield-check','warn',name,t('Hovedserveren er på vej tilbage'));
   if(res.hold)return branch('/reserve','shield-check',f.running.length?'warn':'bad',name,f.running.length?t('Holdt i gang her'):t('Holdt, men intet kører'));
   if(!f.running.length&&f.unread.length)return branch('/reserve','shield-check','unk',name,t('Ukendt, om den kører'));
   if(f.dropped)return branch('/reserve','shield-check','bad',name,t('Stoppet af en genstart'));
@@ -446,7 +450,7 @@ KW.store.on(function(d){
   var s=d.overview?sentence(f):['unk',t('Vi ved ikke, om alt kører'),d.error||t('Kiosk Warden svarer ikke lige nu.'),[]];
   if(d.overview&&d.error&&s[0]==='ok')s=['unk',t('Vi ved ikke, om alt kører'),d.error,[]];
   KW.verdict($('ovVerdict'),{kind:s[0],title:s[1],text:s[2],actions:s[3],key:[s[0],s[1],s[2],s[3].map(function(a){return a.textContent})]});
-  $('ovVerdict').classList.toggle('danger',!!(f.res&&f.res.danger));
+  $('ovVerdict').classList.toggle('danger',!!(f.res&&f.res.danger)&&!KW.returning(f.res));
   if(!d.overview)return;
   KW.region($('ovUpdate'),ov.update||'',function(){
     return ov.update?el('div',{class:'banner info'},el('div',null,el('b',null,t('Kiosk Warden {0} er klar',ov.update))),el('a',{class:'btn',href:'/updates'},t('Se opdateringen'))):null;
@@ -467,7 +471,9 @@ EN = {
     "Reserven stoppede, da maskinen genstartede": "The standby stopped when this machine restarted",
     "Den starter ikke igen af sig selv. Du skal selv overtage igen.": "It does not start again by itself. You have to take over again.",
     "Reserven er holdt, men intet kører her": "The standby is held, but nothing is running here",
-    "Hovedserveren starter ikke sine egne, før du slipper.": "The main server does not start its own until you let go.",
+    "Hovedserveren må starte sine egne igen.": "The main server may start its own again.",
+    "Hovedserveren er ved at komme tilbage": "The main server is coming back", "Hovedserveren er på vej tilbage": "The main server is coming back",
+    "Den henter selv tingene om lidt, så lad reserven køre.": "It takes things back by itself in a moment, so let the standby run.",
     "Reserven er holdt": "The standby is held", "Den bliver ved med at køre her, også når hovedserveren kommer igen.": "It keeps running here, also when the main server comes back.",
     "Reserven kører, men ikke alt virker": "The standby is running, but not everything works",
     "Hovedserveren svarer, men dens tjenester er døde": "The main server answers, but its services are dead", "hovedserveren": "the main server",

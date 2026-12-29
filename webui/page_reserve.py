@@ -114,6 +114,7 @@ function facts(d){
     /* running===null: it could not be read, which is not the same as stopped */
     unread:items.filter(function(i){return i.state==='unknown'}),
     hold:res&&res.hold||null,
+    danger:!!(res&&res.danger)&&!KW.returning(res),
     /* the reserve was in use when this machine restarted, and nothing of it runs now */
     dropped:!!(res&&res.active&&res.active.restarted)&&items.length>0&&items.every(function(i){return i.running===false}),
     testing:res&&res.testing||null,
@@ -162,6 +163,8 @@ function judge(f){
   var doing=now?t('Lige nu: {0}.',t(now.name))+' ':'';
   if(f.busy&&run.what==='giveback')return {code:'giveback',kind:'act',title:t('Reserven giver tilbage'),
     text:doing+t('Start ikke noget på hovedserveren, før trinnet "Reserven er helt stoppet" er grønt.')};
+  if(KW.returning(res))return {code:'returning',kind:'warn',title:t('Hovedserveren er ved at komme tilbage'),
+    text:t('Den henter selv tingene om lidt, så lad reserven køre. Sker det ikke inden for et kvarter, siger siden til.')};
   if(res.danger)return {code:'danger',kind:'bad',title:t('Fare: stop reserven nu'),text:t('Hovedserveren svarer, mens reserven kører. Samme ting må aldrig køre to steder.')};
   if(f.busy)return {code:'takeover',kind:'act',title:t('Reserven overtager'),text:doing+t('Tænd ikke hovedserverens tjenester, mens reserven kører.')};
   if(!n&&unread)return {code:'unread',kind:'unk',title:t('Vi ved ikke, om reserven kører'),
@@ -175,7 +178,7 @@ function judge(f){
   if(!moot&&run&&run.state==='failed'&&run.what==='giveback'&&!handedBack(f))return {code:'stuck',kind:'bad',title:n?t('Reserven er ikke helt stoppet'):t('Tilbageleveringen gik ikke igennem'),
     text:say(run.error)+' '+t('Start ikke noget på hovedserveren endnu.')};
   if(f.hold&&!n)return {code:'heldempty',kind:'bad',title:t('Reserven er holdt, men intet kører her'),
-    text:t('Hovedserveren starter ikke sine egne, før du slipper. Lige nu kører tingene måske ingen steder.')};
+    text:t('Hovedserveren må starte sine egne igen. Lige nu kører tingene måske ingen steder.')};
   if(run&&run.state==='failed'&&run.what==='takeover'&&n&&n<all)return {code:'partial',kind:'warn',title:t('Reserven kører kun delvist'),text:say(run.error)};
   if(run&&run.state==='failed'&&run.what==='takeover'&&!n&&main==='down')return {code:'failed',kind:'bad',title:t('Overtagelsen mislykkedes'),text:say(run.error)};
   if(n){
@@ -223,6 +226,7 @@ function actions(f,v){
     case 'error':return [button(t('Prøv igen'),'big','refresh',function(){KW.store.refresh()})];
     case 'setup':return [button(t('Tjek igen'),'big','refresh',function(){KW.store.refresh()})];
     case 'danger':return [back(t('Stop reserven…'),'primary danger big'),f.busy?follow(t('Se trinene')):null,keep()];
+    case 'returning':return [f.busy?follow(t('Se trinene')):null,back(t('Giv tilbage…')),keep()];
     case 'takeover':return [follow(t('Følg med'),'primary big'),back(t('Stop reserven…'))];
     case 'giveback':return [follow(t('Følg med'),'primary big')];
     case 'interrupted':case 'partial':return [take(t('Prøv igen…')),back(t('Stop reserven…')),follow(t('Se trinene')),f.running.length?keep():null];
@@ -263,7 +267,7 @@ function notes(f){
     if(v.code==='none'&&!f.ai)out.push(el('div',{class:'empty'},el('h2',null,t('Sådan sætter du den op')),
       el('p',null,t('Læg de apps ind, der skal kunne tage over, under Apps, og vælg "Kun som reserve". Tjenester og kontrol af kopierne skrives i /etc/kiosk-warden/machine.json.')),
       el('a',{class:'btn primary',href:'/apps'},t('Gå til Apps'))));
-    if(f.hold&&['held','heldempty'].indexOf(v.code)<0&&!f.lost)out.push(banner('warn',t('Reserven er holdt'),t('Hovedserveren starter ikke sine egne, før du slipper eller giver tilbage.'),
+    if(f.hold&&['held','heldempty'].indexOf(v.code)<0&&(f.running.length||f.unread.length||f.busy)&&!f.lost)out.push(banner('warn',t('Reserven er holdt'),t('Hovedserveren starter ikke sine egne, før du slipper eller giver tilbage.'),
       button(t('Slip reserven…'),'',null,holdOff)));
     if(v.code==='running')out.push(banner('bad',t('Start ikke noget på hovedserveren endnu'),
       t('Kommer den tilbage, skal reserven stoppes her først. "Giv tilbage" gør det i den rigtige rækkefølge. Ændringer lavet på reserven følger ikke med tilbage.')));
@@ -345,7 +349,7 @@ function hereCell(f,item){
   if(s&&s.state==='running')return cell('rs-here',label,'act',f.run.what==='takeover'?t('Starter…'):t('Stopper…'));
   if(starting[item.id])return cell('rs-here',label,'act',t('Starter…'));
   if(item.state==='deactivating')return cell('rs-here',label,'act',t('Stopper…'));
-  if(item.running)return cell('rs-here',label,f.res.danger?'bad':'act',t('Kører her'));
+  if(item.running)return cell('rs-here',label,f.danger?'bad':'act',t('Kører her'));
   if(item.state==='unknown')return cell('rs-here',label,'unk',t('Ukendt'));
   if(item.state==='missing')return cell('rs-here',label,'bad',t('Findes ikke her'));
   if(item.state==='failed'||item.state==='dead')return cell('rs-here',label,'bad',t('Stoppet med fejl'));
@@ -384,7 +388,7 @@ function itemsBox(f){
   var box=$('rsItems');
   box.classList.toggle('rs-stale',f.lost);
   if(box.querySelector('.menu[data-open]'))return;
-  var key=[f.items,f.run&&[f.run.state,f.run.steps],f.testing,f.lost,f.main.state,starting,Math.floor(Date.now()/60000),f.res&&f.res.danger];
+  var key=[f.items,f.run&&[f.run.state,f.run.steps],f.testing,f.lost,f.main.state,starting,Math.floor(Date.now()/60000),f.danger];
   KW.region(box,f.items.length?key:'none',function(){
     if(!f.items.length)return null;
     var rows=f.items.map(function(item,i){
@@ -602,7 +606,7 @@ function paintRun(f){
   var stopped=run.state==='interrupted';
   var head;
   if(f.lost)head=['warn',t('Ingen forbindelse lige nu'),t('Det kører videre på maskinen. Vinduet opdaterer selv, når forbindelsen er tilbage. Det viste er fra {0}.',KW.clock(goodAt/1000))];
-  else if(f.res.danger&&!(live&&!take))head=['bad',t('Stop reserven nu'),t('Hovedserveren svarer, mens reserven kører.')];
+  else if(f.danger&&!(live&&!take))head=['bad',t('Stop reserven nu'),t('Hovedserveren svarer, mens reserven kører.')];
   else if(live)head=take?['info',t('Det kører på maskinen'),t('Du kan lukke vinduet og åbne det igen. Tænd ikke hovedserverens tjenester, mens reserven kører.')]
     :['warn',t('Start ikke noget på hovedserveren endnu'),t('Vent, til trinnet "Reserven er helt stoppet" er grønt. Du kan lukke vinduet og åbne det igen.')];
   else if(take&&run.state==='ok'&&f.unread.length)head=['warn',t('Vi ved ikke, om reserven kører'),t('Tænd ikke hovedserverens tjenester, før du har givet tilbage.')];
@@ -845,7 +849,9 @@ EN = {
     "Du kan overtage igen, når det er sikkert, at hovedserveren er nede.": "You can take over again once it is certain that the main server is down.",
     "Tryk på Overtag for at starte den igen.": "Press Take over to start it again.",
     "Reserven er holdt, men intet kører her": "The standby is held, but nothing is running here",
-    "Hovedserveren starter ikke sine egne, før du slipper. Lige nu kører tingene måske ingen steder.": "The main server does not start its own until you let go. Right now the things may not be running anywhere.",
+    "Hovedserveren må starte sine egne igen. Lige nu kører tingene måske ingen steder.": "The main server may start its own again. Right now the things may not be running anywhere.",
+    "Hovedserveren er ved at komme tilbage": "The main server is coming back",
+    "Den henter selv tingene om lidt, så lad reserven køre. Sker det ikke inden for et kvarter, siger siden til.": "It takes things back by itself in a moment, so let the standby run. If that does not happen within 15 minutes, this page will tell you.",
     "Reserven bliver ved med at køre": "The standby keeps running",
     "Du har valgt at beholde den, også når hovedserveren kommer igen. Hovedserveren starter ikke sine egne imens.": "You chose to keep it, also when the main server comes back. The main server does not start its own meanwhile.",
     "Reserven kører, men ikke alt virker": "The standby is running, but not everything works",

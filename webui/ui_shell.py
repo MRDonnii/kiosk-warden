@@ -140,15 +140,15 @@ var known={}; /* what was last known of the reserve: a machine that stops answer
 store.on(function(d){
   var sv=d.server||{},ov=d.overview||{};
   if(sv.ok||sv.setup)known=sv.reserve||{};
-  var res=known,run=res.run||{},items=res.items||[];
-  if(danger)danger.hidden=!res.danger;
-  if(res.danger)health('bad',t('Fare'));
+  var res=known,run=res.run||{},items=res.items||[],coming=KW.returning(res),bad=res.danger&&!coming;
+  if(danger)danger.hidden=!bad;
+  if(bad)health('bad',t('Fare'));
   else if(d.error)health('unk',t('Ingen forbindelse'));
   else if(res.configured&&res.main&&res.main.state==='down')health(items.some(function(i){return i.running})?'act':'bad',t('Hovedserver nede'));
   else if(ov.health==='OFF'||ov.chrome===false)health('bad',t('Fejl'));
   else if(ov.health==='ON')health('ok',t('Kører'));
   else health('unk',t('Ukendt'));
-  flag('reserve',res.danger?'bad':res.configured&&(res.ready===false||res.hold||(res.main&&res.main.dead_since)||(res.active&&res.active.restarted)||run.state==='failed'||run.state==='interrupted')?'warn':'',t('Reserven kræver opmærksomhed'));
+  flag('reserve',bad?'bad':res.configured&&(coming||res.ready===false||res.hold||(res.main&&res.main.dead_since)||(res.active&&res.active.restarted)||run.state==='failed'||run.state==='interrupted')?'warn':'',t('Reserven kræver opmærksomhed'));
   if(d.overview)flag('settings',ov.update?'new':'',t('Ny opdatering'));
 });
 
