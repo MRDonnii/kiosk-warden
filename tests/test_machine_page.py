@@ -79,42 +79,56 @@ class HelperAndOverviewTest(FakeMachine):
         self.assertEqual((reply["ok"], reply["reason"], reply["setup"]), (False, "missing", "sudo ~/kiosk/setup-machine.sh"))
         self.assertIn("kiosk-chrome.service", [s["unit"] for s in reply["user_services"]])  # those need no root helper
 
-    def old_helper(self, **refuse):
-        self.state["list"]["version"] = 1
+    def old_helper(self, version=MACHINE.OLDEST_HELPER, **refuse):
+        self.state["list"]["version"] = version
         self.state["refuse"] = refuse
         self.write_state()
         (pathlib.Path(self.tmp.name) / "version").write_text("1.2.3\n")
-        saved = MACHINE.VERSION_FILE, MACHINE.UPDATE_WAIT, dict(MACHINE._updating)
-        self.addCleanup(lambda: (setattr(MACHINE, "VERSION_FILE", saved[0]), setattr(MACHINE, "UPDATE_WAIT", saved[1]), MACHINE._updating.update(saved[2])))
-        MACHINE.VERSION_FILE, MACHINE.UPDATE_WAIT = str(pathlib.Path(self.tmp.name) / "version"), 0.01
-        MACHINE._updating.update(thread=None, failed=0.0)
+        self.addCleanup(setattr, MACHINE, "VERSION_FILE", MACHINE.VERSION_FILE)
+        MACHINE.VERSION_FILE = str(pathlib.Path(self.tmp.name) / "version")
 
-    def test_old_helper_updates_itself(self):
+    def updates(self):
+        return [c["args"] for c in self.calls() if c["args"][0] == "update"]
+
+    def test_old_helper_keeps_working_and_is_never_updated_by_itself(self):
         self.old_helper()
         reply = MACHINE.overview()
-        self.assertEqual((reply["ok"], reply.get("updating"), "setup" in reply), (False, True, False))
-        MACHINE._updating["thread"].join(30)
-        self.assertIn(["update", "1.2.3"], [c["args"] for c in self.calls()])
-        self.assertTrue(MACHINE.overview()["ok"])
+        self.assertEqual((reply["ok"], reply["helper_old"]), (True, True))
+        self.assertTrue(reply["apps"])
+        self.assertTrue(MACHINE.api_get("/api/server/reserve", {})[0]["ok"])
+        self.assertEqual(self.updates(), [])
+        self.old_helper(version=MACHINE.HELPER_VERSION)
+        self.assertFalse(MACHINE.overview()["helper_old"])
 
-    def test_old_helper_that_cannot_update_asks_for_the_setup_command(self):
+    def test_a_helper_from_before_the_reserve_asks_for_the_setup_command(self):
+        self.old_helper(version=MACHINE.OLDEST_HELPER - 1)
+        reply = MACHINE.overview()
+        self.assertEqual((reply["ok"], reply["reason"], reply["setup"]), (False, "old", MACHINE.SETUP_COMMAND))
+        self.assertEqual(self.updates(), [])
+
+    def test_the_click_updates_the_helper_to_the_installed_version(self):
+        self.old_helper()
+        self.assertTrue(MACHINE.update_helper()["ok"])
+        self.assertEqual(self.updates(), [["update", "1.2.3"]])
+        self.assertFalse(MACHINE.overview()["helper_old"])
+
+    def test_a_failed_or_impossible_helper_update_says_so(self):
         self.old_helper(**{"update 1.2.3": "Den nye serverdel kunne ikke hentes"})
-        self.assertTrue(MACHINE.overview()["updating"])
-        MACHINE._updating["thread"].join(30)
-        for _ in range(2):
-            reply = MACHINE.overview()
-            self.assertEqual((reply["ok"], reply.get("reason")), (False, "old"))
-        self.assertEqual(sum(c["args"][0] == "update" for c in self.calls()), 4)  # a few tries, then a long pause
-
-    def test_damaged_version_file_or_a_helper_without_update_gives_up_at_once(self):
+        self.assertEqual(MACHINE.update_helper()["error"], "Den nye serverdel kunne ikke hentes")
         self.old_helper(**{"update 1.2.3": "Ukendt handling"})
-        for content in (b"1.2.3\n", b"1.\x003", b"\xff\xfe"):
+        self.assertIn(MACHINE.SETUP_COMMAND, MACHINE.update_helper()["error"])
+        for content in (b"1.\x003", b"\xff\xfe"):
             pathlib.Path(MACHINE.VERSION_FILE).write_bytes(content)
-            MACHINE._updating.update(thread=None, failed=0.0)
-            MACHINE.overview()
-            MACHINE._updating["thread"].join(30)
-            self.assertEqual(MACHINE.overview().get("reason"), "old")
-        self.assertEqual(sum(c["args"][0] == "update" for c in self.calls()), 1)
+            self.assertFalse(MACHINE.update_helper()["ok"])
+        self.assertEqual(len(self.updates()), 2)
+
+    def test_waiting_is_read_from_the_installed_helper(self):
+        helper = pathlib.Path(self.tmp.name) / "helper"
+        MACHINE.HELPER = str(helper)
+        self.assertFalse(MACHINE.helper_waiting())  # not set up
+        for version, waiting in ((MACHINE.HELPER_VERSION - 1, True), (MACHINE.HELPER_VERSION, False)):
+            helper.write_text(f"#!/usr/bin/python3\nHELPER_VERSION = {version}\n")
+            self.assertEqual(MACHINE.helper_waiting(), waiting)
 
     def test_overview_adds_user_services_and_disk_in_bytes(self):
         reply = MACHINE.overview()
@@ -241,6 +255,32 @@ class WebTest(FakeMachine):
         status, data = self.request("GET", "/api/server")
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(data)["apps"][0]["id"], "mosquitto")
+
+    def test_updates_page_says_the_helper_waits_and_updates_it_on_a_click(self):
+        saved = MACHINE.helper_waiting, MACHINE.update_helper, SERVER.check_latest_version
+        self.addCleanup(lambda: (setattr(MACHINE, "helper_waiting", saved[0]), setattr(MACHINE, "update_helper", saved[1]),
+                                 setattr(SERVER, "check_latest_version", saved[2])))
+        SERVER.check_latest_version = lambda: {}
+        clicks = []
+        MACHINE.helper_waiting = lambda: True
+        MACHINE.update_helper = lambda: clicks.append(1) or {"ok": True}
+        page = self.request("GET", "/updates")[1]
+        self.assertIn("Serverdelen venter på en opdatering", page)
+        self.assertIn('action="/helper-update"', page)
+        self.assertIn("The server part is waiting for an update", SERVER.localize_html(page, "en"))
+        head = {"Content-Type": "application/x-www-form-urlencoded", "X-Warden-Json": "1"}
+        self.assertEqual(self.request("POST", "/helper-update", "", head)[0], 403)  # no CSRF token
+        self.assertEqual(clicks, [])
+        head["X-Warden-CSRF"] = SERVER.csrf_token(self.token, self.conf)
+        reply = json.loads(self.request("POST", "/helper-update", "", head)[1])
+        self.assertEqual((reply["ok"], clicks), (True, [1]))
+        MACHINE.helper_waiting = lambda: False
+        self.assertNotIn('action="/helper-update"', self.request("GET", "/updates")[1])
+
+    def test_hold_and_unhold_reach_the_helper(self):
+        for verb in ("hold", "unhold"):
+            MACHINE.api_action(json.dumps({"do": "reserve", "verb": verb}))
+            self.assertIn(["reserve", verb], [c["args"] for c in self.calls()])
 
     def test_login_and_csrf_are_required(self):
         self.assertNotEqual(self.request("GET", "/api/server", login=False)[0], 200)

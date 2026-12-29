@@ -5,6 +5,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import socket
 import tempfile
 import threading
 import time
@@ -81,6 +82,15 @@ class HttpTests(FilesMixin, unittest.TestCase):
     def post(self, path, form):
         cookie, csrf = self.session()
         return self.call("POST", path, form=dict(form, csrf_token=csrf), cookie=cookie)
+
+    def test_a_connection_that_stops_sending_is_closed(self):
+        self.assertEqual(SERVER.Handler.timeout, 30)
+        self.addCleanup(setattr, SERVER.Handler, "timeout", 30)
+        SERVER.Handler.timeout = 0.3
+        for partial in (b"GET / HT", b"POST /login HTTP/1.1\r\nContent-Length: 100\r\n\r\nabc"):
+            with socket.create_connection(("127.0.0.1", self.port), timeout=5) as conn:
+                conn.sendall(partial)
+                self.assertEqual(conn.recv(100), b"", partial)
 
     # Open redirect and header injection through ?next=
     def test_login_next_with_a_backslash_stays_on_this_host(self):

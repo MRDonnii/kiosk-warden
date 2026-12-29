@@ -73,10 +73,11 @@ def _section(title, body, note="", ident=""):
     return f'<section class="sec"{ident}><div class="sec-h"><h2>{title}</h2>{note}</div>{body}</section>'
 
 
-def _field(label, name, value="", kind="text", attrs="", help_text=""):
+def _field(label, name, value="", kind="text", attrs="", help_text="", ident=""):
     value = "" if kind == "password" else f' value="{esc(value)}"'
     help_html = f'<p class="hint">{help_text}</p>' if help_text else ""
-    return (f'<label for="f-{name}">{label}</label><input class="field" id="f-{name}" type="{kind}" name="{name}"{value} {attrs}>'
+    ident = ident or f"f-{name}"
+    return (f'<label for="{ident}">{label}</label><input class="field" id="{ident}" type="{kind}" name="{name}"{value} {attrs}>'
             f'{help_html}')
 
 
@@ -157,6 +158,9 @@ def _access(conf):
                    attrs='required minlength="8" autocomplete="new-password"')
     body += _field("Gentag ny adgangskode", "password2", kind="password",
                    attrs='required minlength="8" autocomplete="new-password"')
+    if sv.SSO is not None and sv.SSO.status()["enabled"]:
+        body += _check("sso_off", "Slå også login fra Kontrolrum fra",
+                       "Ellers virker Kontrolrums nøgle stadig efter skiftet.", False)
     body += '<p class="hint">Fjernskærmen får automatisk adgangskode fra dette login.</p>'
     return (_section("Skift administrator-login", _form("/change-password", body, "Skift adgangskode", "key"))
             + render_kontrolrum_card(conf))
@@ -190,16 +194,21 @@ def render_kontrolrum_card(conf):
         body += '<div class="msg error">Skriv Kontrolrums IP-adresse herunder. Indtil da afvises alle login fra Kontrolrum.</div>'
     key_confirm = ('data-confirm="Lav en ny nøgle?" data-confirm-text="Den gamle holder op med at virke med det samme." '
                    'data-confirm-button="Ny nøgle"') if info["enabled"] else ""
-    buttons = (f'<form method="post" action="/kontrolrum/key" {key_confirm}><button class="btn" type="submit">{icon("key")}'
-               f'<span>{"Ny nøgle" if info["enabled"] else "Lav SSO-nøgle"}</span></button></form>')
+    def password(ident):
+        return _field("Nuværende adgangskode", "current_password", kind="password",
+                      attrs='required autocomplete="current-password"', ident=ident)
+
+    body += (f'<form class="form" method="post" action="/kontrolrum/key#kontrolrum" {key_confirm}>{password("f-key-password")}'
+             f'<div class="actions form-go"><button class="btn" type="submit">{icon("key")}'
+             f'<span>{"Ny nøgle" if info["enabled"] else "Lav SSO-nøgle"}</span></button></div></form>')
     if info["enabled"]:
-        buttons += ('<form method="post" action="/kontrolrum/off" data-async="save" data-confirm="Slå login fra Kontrolrum fra?" '
+        body += ('<div class="actions"><form method="post" action="/kontrolrum/off" data-async="save" data-confirm="Slå login fra Kontrolrum fra?" '
                     'data-confirm-text="Nøglen slettes." data-confirm-button="Slå fra" data-confirm-danger>'
-                    '<div class="form-msg" role="alert"></div><button class="btn danger" type="submit">Slå fra</button></form>')
-    body += f'<div class="actions">{buttons}</div>'
+                    '<div class="form-msg" role="alert"></div><button class="btn danger" type="submit">Slå fra</button></form></div>')
     body += _form("/kontrolrum/peers",
                   _field("Kontrolrums IP-adresse", "ips", ", ".join(info["peers"]),
-                         attrs='maxlength="400" autocomplete="off" spellcheck="false" placeholder="fx 192.168.1.28"'),
+                         attrs='maxlength="400" autocomplete="off" spellcheck="false" placeholder="fx 192.168.1.28"')
+                  + password("f-peers-password"),
                   "Gem adresse", primary=False)
     body += _form("/kontrolrum/user",
                   f'<label class="choice"><input type="checkbox" name="allowed" value="true"{" checked" if ticked else ""}>'
@@ -316,10 +325,13 @@ def render_updates(conf, message=None, error=None):
             error = f"Kunne ikke tjekke for opdateringer: {check_error}"
     installed = sv.current_version()
     newest = latest.get("latest_version")
+    waiting = sv.machine.helper_waiting()
     ready = bool(newest) and sv.version_newer(newest, installed)
     ahead = bool(newest) and sv.version_newer(installed, newest)
     if ready:
         head = ("act", "Ny version klar", "Installationen tager normalt et par minutter.")
+    elif waiting:
+        head = ("act", "Serverdelen venter på en opdatering", "Opdater den herunder. Alt andet virker imens.")
     elif ahead:
         head = ("ok", "Nyere end seneste udgivelse", "Der er intet at installere.")
     elif newest == installed:
@@ -336,6 +348,14 @@ def render_updates(conf, message=None, error=None):
              '<button type="button" class="btn primary" data-restart="restart_warden">Genstart Kiosk Warden</button>'
              '<button type="button" class="btn" data-restart="reboot">Genstart maskinen</button>'
              '<button type="button" class="btn quiet" id="restartLater">Senere</button></div></div>')
+
+    if waiting:
+        body += _section("Serverdelen venter på en opdatering",
+                         '<p class="hint">Serverdelen har fulde rettigheder på maskinen, så den opdateres kun, når du trykker her. '
+                         'Indtil da kører den gamle videre, og nye funktioner kan mangle.</p>'
+                         + _form("/helper-update", "", "Opdater serverdelen", "download",
+                                 attrs='data-async="save" data-confirm="Opdatere serverdelen?" data-confirm-button="Opdater serverdelen" '
+                                       'data-confirm-text="Den nye serverdel hentes fra GitHub og får fulde rettigheder på maskinen."'))
 
     newest_text = f"v{esc(newest)}" if newest else "Ukendt"
     rows = (f'<ul class="rows"><li class="r"><span>Installeret</span><b class="mono">v{esc(installed)}</b></li>'
@@ -434,6 +454,31 @@ def render_offline():
 
 
 EN = {'Indstillinger': 'Settings',
+ 'Slå også login fra Kontrolrum fra': 'Also turn off sign-in from Kontrolrum',
+ 'Ellers virker Kontrolrums nøgle stadig efter skiftet.': "Otherwise Kontrolrum's key still works after the change.",
+ 'Login fra Kontrolrum kunne ikke slås fra. Intet er ændret.': 'Sign-in from Kontrolrum could not be turned off. Nothing is changed.',
+ 'Serverdelen venter på en opdatering': 'The server part is waiting for an update',
+ 'Opdater den herunder. Alt andet virker imens.': 'Update it below. Everything else works meanwhile.',
+ 'Serverdelen har fulde rettigheder på maskinen, så den opdateres kun, når du trykker her. Indtil da kører den gamle videre, og nye funktioner kan mangle.': 'The server part has full rights on the machine, so it is only updated when you press here. Until then the old one keeps running, and new features may be missing.',
+ 'Opdater serverdelen': 'Update the server part',
+ 'Opdatere serverdelen?': 'Update the server part?',
+ 'Den nye serverdel hentes fra GitHub og får fulde rettigheder på maskinen.': 'The new server part is fetched from GitHub and gets full rights on the machine.',
+ 'Serverdelen er opdateret.': 'The server part is updated.',
+ 'Serverdelen kunne ikke opdateres.': 'The server part could not be updated.',
+ 'Serverdelen kan ikke opdatere sig selv. Kør sudo ~/kiosk/setup-machine.sh i en terminal på maskinen.': 'The server part cannot update itself. Run sudo ~/kiosk/setup-machine.sh in a terminal on the machine.',
+ 'Versionsnummeret kan ikke læses.': 'The version number cannot be read.',
+ 'Ukendt version': 'Unknown version',
+ 'Serverdelen kan kun opdateres gennem kiosk-brugeren': 'The server part can only be updated through the kiosk user',
+ 'Serverdelen er ved at blive opdateret': 'The server part is being updated',
+ 'Den nye serverdel kunne ikke hentes': 'The new server part could not be fetched',
+ 'Den nye serverdel er for stor': 'The new server part is too large',
+ 'Serverdelen er allerede så ny som den udgave': 'The server part is already as new as that version',
+ 'Den nye serverdel er ikke hel': 'The new server part is incomplete',
+ 'Opsætningen af den nye serverdel blev ikke færdig': 'Setting up the new server part did not finish',
+ 'Opsætningen af den nye serverdel fejlede': 'Setting up the new server part failed',
+ 'Den nye udgave svarede ikke. Den tidligere version er sat tilbage.': 'The new version did not answer. The previous version has been restored.',
+ 'Den nye udgave svarede ikke, og den tidligere version kunne ikke sættes tilbage.': 'The new version did not answer, and the previous version could not be restored.',
+ 'Ikke opdateret: reserven kører, eller hovedserveren er nede. Prøv igen, når alt er normalt.': 'Not updated: the standby is running, or the main server is down. Try again when everything is normal.',
  'Udseende': 'Appearance',
  'Denne maskine': 'This machine',
  'Forbindelser': 'Connections',
