@@ -180,7 +180,7 @@ Store, Files, Drives, Machines and Standby need the server part, which is set
 up once with `sudo ~/kiosk/setup-machine.sh`. The packages behind apps, sharing
 and virtual machines are only installed when you press for them.
 
-Five colour themes (Nattevagt, Søkort, Lyng, Kridt and Glød) come in light,
+Five colour themes (Nattevagt, Papir, Lyng, Kridt and Glød) come in light,
 dark or like the device; the choice is kept in the browser. English is the
 default, and **Settings → This machine → Language** switches the whole interface
 to Danish. MQTT and the optional Home Assistant connection are saved and tested
