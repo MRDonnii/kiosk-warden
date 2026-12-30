@@ -1059,20 +1059,21 @@ function appRow(a){
   if(busyState(job)&&job.what==='install')state=['act','Installeres'];
   var on=a.state==='running'||a.state==='restarting'||a.state==='paused';
   var port=a.web_port?t('port {0}',a.web_port):portText(a.ports)?t('port {0}',portText(a.ports)):'';
-  return {key:'a:'+a.id,kind:'app',order:1,id:a.id,name:name,sid:a.catalog||a.id,state:state,on:on,reserve:reserve,stat:a.id,job:job,a:a,
+  return {key:'a:'+a.id,kind:'app',order:1,id:a.id,name:name,icon:a.icon,sid:a.catalog||a.id,state:state,on:on,reserve:reserve,stat:a.id,job:job,a:a,
     sub:[port,reserve?t('Reserve'):a.mode==='always'?t('Starter selv'):t('Startes af dig'),a.image].filter(Boolean).join(' · '),
     note:[a.conflict?t('En anden container har samme navn'):'',restartsText(c)].filter(Boolean).join(' · '),url:webUrl(a)};
 }
 function containerRow(c){
   var on=c.state==='running'||c.state==='restarting'||c.state==='paused';
-  return {key:'c:'+c.name,kind:'container',order:2,name:c.name,sid:String(c.name).toLowerCase(),state:containerState(c.state,c,c.autostart),on:on,stat:c.name,c:c,
+  var url=webUrl(c)||(String(c.name).toLowerCase()==='adguardhome'?webUrl({web_port:80}):null);
+  return {key:'c:'+c.name,kind:'container',order:2,name:c.name,icon:c.icon,sid:String(c.name).toLowerCase(),state:containerState(c.state,c,c.autostart),on:on,stat:c.name,c:c,
     sub:[portText(c.ports)?t('port {0}',portText(c.ports)):'',c.locked?t('Styres af en anden tjeneste'):t('Oprettet et andet sted'),c.image].filter(Boolean).join(' · '),
-    note:restartsText(c),url:webUrl(c)};
+    note:restartsText(c),url:url};
 }
 function serviceRow(s,kind){
   var on=s.active==='active';
   var state=on?['ok','Kører']:s.active==='failed'?['bad','Fejlet']:/activating|reloading|deactivating/.test(s.active||'')?['act','Skifter']:s.active==='inactive'?['off','Stoppet']:['unk','Ukendt'];
-  return {key:'s:'+s.unit,kind:'service',order:3,name:KW.say(s.name||s.unit),state:state,on:on,s:s,sk:kind,note:'',url:webUrl(s),
+  return {key:'s:'+s.unit,kind:'service',order:3,name:KW.say(s.name||s.unit),icon:s.icon,state:state,on:on,s:s,sk:kind,note:'',url:webUrl(s),
     sub:[t('port {0}',s.web_port),t('Uden Docker'),s.unit].join(' · ')};
 }
 function rows(){

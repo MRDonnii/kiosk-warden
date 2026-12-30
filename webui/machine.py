@@ -4,10 +4,41 @@ Everything that needs root goes through the root helper (scripts/machine-root.py
 the shape of what the browser sends and passes it on; the helper decides what is allowed. The kiosk user's own services are
 handled here directly with systemctl --user, and only units listed in the root-owned machine.json.
 """
+import base64
 import json
 import os
 import re
 import subprocess
+
+
+def _svg_data(bg, body):
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+           f'<rect width="64" height="64" rx="14" fill="{bg}"/>{body}</svg>')
+    return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
+
+
+_BUILTIN_ICONS = (
+    ("adguard", _svg_data("#67b279", '<path d="M32 11l18 7v14c0 11.5-7.6 19.6-18 22-10.4-2.4-18-10.5-18-22V18z" fill="#fff" fill-opacity=".22" stroke="#fff" stroke-width="3" stroke-linejoin="round"/><path d="M23 32l6 6 13-13" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>')),
+    ("rclone", _svg_data("#2563eb", '<path d="M22 44h22a9 9 0 0 0 1.4-17.9A13 13 0 0 0 20.5 23 10 10 0 0 0 22 44z" fill="#fff" fill-opacity=".22" stroke="#fff" stroke-width="3" stroke-linejoin="round"/><path d="M27 36l5-6 5 6M32 30v10" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>')),
+    ("glances", _svg_data("#0f766e", '<path d="M12 36h10l5-14 8 22 6-14 4 6h7" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>')),
+    ("aihub", _svg_data("#6d28d9", '<rect x="13" y="16" width="38" height="32" rx="6" fill="#fff" fill-opacity=".18" stroke="#fff" stroke-width="3"/><path d="M22 28l6 5-6 5M33 38h9" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>')),
+    ("zigbee2mqtt", _svg_data("#d97706", '<circle cx="32" cy="32" r="6" fill="#fff"/><circle cx="17" cy="20" r="4" fill="#fff"/><circle cx="47" cy="20" r="4" fill="#fff"/><circle cx="17" cy="44" r="4" fill="#fff"/><circle cx="47" cy="44" r="4" fill="#fff"/><path d="M20 22l9 7M44 22l-9 7M20 42l9-7M44 42l-9-7" stroke="#fff" stroke-width="3" stroke-linecap="round"/>')),
+    ("zigbee-failover", _svg_data("#ea580c", '<path d="M32 14a12 12 0 0 0-7 21.7V40a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3v-4.3A12 12 0 0 0 32 14z" fill="#fff" fill-opacity=".22" stroke="#fff" stroke-width="3" stroke-linejoin="round"/><path d="M27 48h10M29 52h6" stroke="#fff" stroke-width="3" stroke-linecap="round"/>')),
+    ("mosquitto", _svg_data("#4f46e5", '<circle cx="32" cy="18" r="5" fill="#fff"/><circle cx="18" cy="44" r="5" fill="#fff"/><circle cx="46" cy="44" r="5" fill="#fff"/><path d="M30 22L20 40M34 22l10 18M23 44h18" stroke="#fff" stroke-width="3" stroke-linecap="round"/>')),
+    ("homeassistant", _svg_data("#18bcf2", '<path d="M14 32L32 16l18 16v18H14z" fill="#fff" fill-opacity=".22" stroke="#fff" stroke-width="3" stroke-linejoin="round"/><circle cx="32" cy="34" r="4" fill="#fff"/><path d="M32 38v12M23 42l9-4 9 4" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/>')),
+    ("bil-taeller", _svg_data("#334155", '<path d="M15 37l4-11a4 4 0 0 1 3.8-2.7h18.4A4 4 0 0 1 45 26l4 11v8H15z" fill="#fff" fill-opacity=".22" stroke="#fff" stroke-width="3" stroke-linejoin="round"/><circle cx="23" cy="45" r="4" fill="#fff"/><circle cx="41" cy="45" r="4" fill="#fff"/>')),
+    ("ha-lyslog", _svg_data("#1e3a5f", '<rect x="17" y="14" width="30" height="36" rx="4" fill="#fff" fill-opacity=".2" stroke="#fff" stroke-width="3"/><path d="M24 25h16M24 33h16M24 41h10" stroke="#fff" stroke-width="3" stroke-linecap="round"/>')),
+)
+
+
+def builtin_icon(ident="", name=""):
+    key = f"{ident or ''} {name or ''}".lower()
+    for token, data_uri in _BUILTIN_ICONS:
+        if token in key:
+            return data_uri
+    if "mqtt" in key:
+        return dict(_BUILTIN_ICONS)["mosquitto"]
+    return ""
 
 
 # Settable, so tests can use a fake helper without sudo.
@@ -177,6 +208,15 @@ def overview():
     reply["user_services"] = _own_services(web)
     for row in reply.get("services") or []:
         row["web_port"] = web.get(row.get("unit"))
+        row["icon"] = builtin_icon(row.get("unit"), row.get("name"))
+    for row in reply.get("user_services") or []:
+        row["icon"] = builtin_icon(row.get("unit"), row.get("name"))
+    for row in reply.get("apps") or []:
+        if not row.get("icon"):
+            row["icon"] = builtin_icon(row.get("id"), row.get("name"))
+    for row in (reply.get("docker") or {}).get("items") or []:
+        if not row.get("icon"):
+            row["icon"] = builtin_icon(row.get("name"))
     reply["setup"] = SETUP_COMMAND
     return reply
 

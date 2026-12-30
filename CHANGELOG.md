@@ -1,5 +1,9 @@
 # Changelog
 
+## v3.2.4 — 2026-12-30
+
+- **Built-in icons for common homelab apps and services.** AdGuard Home, Rclone-Cockpit, Glances, AI CLI Hub, Zigbee2MQTT, Zigbee standby, Mosquitto, Home Assistant and local services now get clean built-in SVG icons on Home and under My apps, and active services with a web port appear on Home alongside Docker apps.
+
 ## v3.2.3 — 2026-12-30
 
 - **Dark and light mode switch the full background too.** Switching to dark mode (or using the sun/moon toggle) during the day now also switches the background and frosted cards to the dark night scene, and switching to light mode at night switches them to the light day scene.

@@ -53,7 +53,18 @@ def _by_id(args, timeout=60):
 
 
 def apps(_query):
-    return _helper(["stack", "apps"], timeout=45)
+    reply, code = _helper(["stack", "apps"], timeout=45)
+    if isinstance(reply, dict) and isinstance(reply.get("apps"), list):
+        for row in reply["apps"]:
+            if not isinstance(row, dict):
+                continue
+            if not row.get("icon"):
+                icon_uri = machine.builtin_icon(row.get("id"), row.get("name"))
+                if icon_uri:
+                    row["icon"] = icon_uri
+            if str(row.get("id") or "").lower() == "adguardhome" and not row.get("web"):
+                row["web"] = {"port": 80, "path": "/", "scheme": "http"}
+    return reply, code
 
 
 def app_log(query):

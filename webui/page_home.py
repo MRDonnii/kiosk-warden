@@ -232,18 +232,24 @@ function address(web,https,path){
 }
 /* The one list from /api/apps; until it answers, the same from what /api/server already says. */
 function appList(sv){
-  if(apps)return apps.map(function(a){
-    return {id:String(a.id||''),kind:a.kind,name:String(a.name||a.id),icon:a.icon,web:address(a.web),running:a.state==='running'||a.state==='active'||a.state==='partial',
-      unknown:a.state==='unknown',stopped:!!a.state&&['running','active','partial','restarting','updating','unknown'].indexOf(a.state)<0,update:!!a.update,locked:!!a.locked};
-  });
-  if(!sv||!sv.ok)return [];
-  var docker=!(sv.docker&&sv.docker.installed===false);
-  var out=(docker?list(sv.apps):[]).map(function(a){
-    return {id:String(a.id||''),kind:'app',name:String(a.name||a.id),web:a.state==='running'?address(a.web_port,a.web_https,a.web_path):null,running:a.state==='running',unknown:a.state==='unknown',stopped:a.state!=='running'&&a.state!=='unknown'};
-  });
-  list(sv.services).concat(list(sv.user_services)).forEach(function(s){
-    if(s.web_port&&s.active==='active')out.push({id:String(s.unit),kind:'service',name:String(s.name||s.unit),web:address(s.web_port,s.web_https,s.web_path),running:true});
-  });
+  var out=[];
+  if(apps){
+    out=apps.map(function(a){
+      return {id:String(a.id||''),kind:a.kind,name:String(a.name||a.id),icon:a.icon,web:address(a.web),running:a.state==='running'||a.state==='active'||a.state==='partial',
+        unknown:a.state==='unknown',stopped:!!a.state&&['running','active','partial','restarting','updating','unknown'].indexOf(a.state)<0,update:!!a.update,locked:!!a.locked};
+    });
+  }else if(sv&&sv.ok){
+    var docker=!(sv.docker&&sv.docker.installed===false);
+    out=(docker?list(sv.apps):[]).map(function(a){
+      return {id:String(a.id||''),kind:'app',name:String(a.name||a.id),icon:a.icon,web:a.state==='running'?address(a.web_port,a.web_https,a.web_path):null,running:a.state==='running',unknown:a.state==='unknown',stopped:a.state!=='running'&&a.state!=='unknown'};
+    });
+  }
+  if(sv&&sv.ok){
+    var seen={};out.forEach(function(a){seen[a.id]=1});
+    list(sv.services).concat(list(sv.user_services)).forEach(function(s){
+      if(s.web_port&&s.active==='active'&&!seen[String(s.unit)])out.push({id:String(s.unit),kind:'service',name:String(s.name||s.unit),icon:s.icon,web:address(s.web_port,s.web_https,s.web_path),running:true});
+    });
+  }
   return out;
 }
 
