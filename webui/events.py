@@ -26,7 +26,6 @@ import history
 import machine
 
 KIOSK_DIR = None  # ~/kiosk, or the folder the server names
-RUN_DIR = os.environ.get("KIOSK_WARDEN_RUN_DIR") or "/var/lib/kiosk-warden"
 RETENTION = 90 * 86400
 MAX_EVENTS = 1500
 MAX_LOGIN = 60
@@ -97,7 +96,9 @@ SOURCES = {"helper": ("maskinens egne oplysninger", "the machine's own records")
            "units": ("tjenester, der gik ned", "failed services"), "drives": ("drev sat i og taget ud", "drives in and out"),
            "jobs": ("installationer og opdateringer", "installs and updates"), "standby": ("reserven", "the standby"),
            "containers": ("apps, der genstarter", "apps that restart"), "main": ("hovedserveren", "the main server"),
-           "places": ("ledig plads", "free space")}
+           "places": ("ledig plads", "free space"),
+           "system": ("styresystemets opdateringer", "operating system updates"), "update": ("opdateringer", "updates"),
+           "screen": ("skærmen", "the screen")}
 
 _lock = threading.Lock()
 _cache = {"at": 0.0, "dir": None, "missing": [], "busy": False}
@@ -360,7 +361,7 @@ def read_json_file(path):
     return data if isinstance(data, dict) else {}
 
 
-def from_updates():
+def from_updates(reply):
     out = []
     own = read_json_file(path_of("update_status.json"))
     at = when(own.get("updated_at"))
@@ -370,10 +371,10 @@ def from_updates():
         match = re.search(r"Kiosk Warden ([0-9]+\.[0-9]+\.[0-9]+) er installeret", str(own.get("message")))
         if match:
             out.append(event(f"warden:{match[1]}", at, "update", "ok", "warden_updated", match[1]))
-    system = read_json_file(os.path.join(RUN_DIR, "system-update.json"))
+    system = reply.get("system") if isinstance(reply.get("system"), dict) else {}
     at = when(system.get("finished"))
-    if at and system.get("state") in ("success", "ok", "done", "complete", "failed", "error"):
-        failed = system["state"] in ("failed", "error")
+    if at and system.get("state") in ("ok", "failed"):
+        failed = system["state"] == "failed"
         out.append(event(f"os:{at}", at, "update", "bad" if failed else "ok", "os_failed" if failed else "os_updated"))
     return out
 
@@ -416,7 +417,7 @@ def collect(now=None, force=False):
     take("main", lambda: from_main(reply, now))
     take("places", places)
     take("screen", from_screen)
-    take("update", from_updates)
+    take("update", lambda: from_updates(reply))
     standby = reply.get("standby") if isinstance(reply.get("standby"), dict) else {}
     busy = standby.get("busy") if "standby" in reply else None
     rows = merge(found, closed, now)

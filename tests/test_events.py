@@ -91,9 +91,8 @@ class Web(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = tmp.name
-        old = events.KIOSK_DIR, events.RUN_DIR
-        events.KIOSK_DIR = events.RUN_DIR = self.dir
-        self.addCleanup(lambda: (setattr(events, "KIOSK_DIR", old[0]), setattr(events, "RUN_DIR", old[1])))
+        self.addCleanup(setattr, events, "KIOSK_DIR", events.KIOSK_DIR)
+        events.KIOSK_DIR = self.dir
         events._cache.update(at=0, dir=None)
         events._login_seen.clear()
         events._watch_at = 0
@@ -177,13 +176,15 @@ class Web(unittest.TestCase):
             standby={"history": [{"what": "takeover", "state": "ok", "started": NOW, "finished": NOW + 5}],
                      "tests": [], "hold": None, "busy": True},
             main={"state": "down", "name": "", "since": NOW - 30},
+            system={"state": "failed", "finished": "2027-01-15T07:00:00+0000"},
             containers=[{"name": "kuma", "restarts": 3, "started": "2027-01-15T08:00:00.123456789Z", "running": False}])
         self.write("update_status.json", json.dumps({"result": "complete", "updated_at": "2027-01-15T08:00:00+00:00",
                                                      "message": "Kiosk Warden 9.8.7 er installeret og genstartet."}))
         out = events.collect(NOW + 100, force=True)
         texts = " | ".join(events.text_of(r) for r in out["events"])
         for part in ("Opdateringen mislykkedes for Kuma", "R blev installeret", "Reserven tog over", "Hovedserveren holdt op",
-                     "genstartet sig selv 3 gange", "9.8.7"):
+                     "genstartet sig selv 3 gange", "9.8.7",
+                     "styresystemet mislykkedes"):
             self.assertIn(part, texts)
         self.assertIs(out["busy"], True)
         events.TRANSLATE = api_areas.EN

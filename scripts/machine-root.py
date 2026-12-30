@@ -12046,6 +12046,12 @@ def events_places(conf):
     return rows
 
 
+def events_system():
+    """How the last operating system update went (system-update-root.sh writes it; the folder may be closed to the web)."""
+    last = read_json(os.path.join(STATE, "system-update.json"))
+    return {"state": events_text(last.get("state"), 20), "finished": events_text(last.get("finished"), 40)}
+
+
 def events_errors():
     rows = events_journal("--since", "-3 days", "-n", "80", "-p", "err")
     if rows is None:
@@ -12064,7 +12070,8 @@ def events_command(conf, args):
     reply, missing = {}, []
     for key, read in (("boots", events_boots), ("units", events_units), ("drives", events_drives), ("jobs", events_jobs),
                       ("standby", lambda: events_standby(conf)), ("containers", events_containers),
-                      ("main", lambda: main_info(conf)), ("places", lambda: events_places(conf))):
+                      ("main", lambda: main_info(conf)), ("places", lambda: events_places(conf)),
+                      ("system", events_system)):
         try:
             value = read()
         except Exception:  # one broken source must not hide the others
