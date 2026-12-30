@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Kiosk Warden "Server", root part. helper-version: 10
+"""Kiosk Warden "Server", root part. helper-version: 12
 
 setup-machine.sh installs this file as /usr/local/sbin/kiosk-warden-machine (owned by root) and lets the kiosk user run it
 without a password. The web UI asks it for things; it must never become a way to get root on the machine. Therefore:
@@ -49,7 +49,7 @@ import time
 import traceback
 import urllib.request
 
-HELPER_VERSION = 11
+HELPER_VERSION = 12
 WITNESS_SECONDS = 2.0  # everything about asking the witness, with the retry
 WITNESS_BYTES = 4096
 WITNESS_CACHE_SECONDS = 8

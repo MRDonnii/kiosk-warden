@@ -1,5 +1,12 @@
 # Changelog
 
+## v3.2.0 — 2026-12-30
+
+- **Network drives and folder backups.** Connect SMB or NFS shares from Drives, then browse them in Files. Drives start read-only. Keep dated copies of selected folders, and require a successful copy before retention removes any older versions.
+- **Home Assistant.** Publish discovery for installed apps, virtual machines, drives and standby. Optional controls and a dashboard card are available under Settings → Home Assistant.
+- **Keys for programs.** Issue and revoke scoped keys under Settings → Keys for the status API and MCP. App controls respect the standby state.
+- Update the server part from Settings → Updates to enable the new server-side features.
+
 ## v3.1.0 — 2026-12-30
 
 - **After this update, press "Update the server part" once** under Settings → Updates. Messages to your phone, automatic care of apps and most of the new events need it. Until you press, everything from 3.0.0 keeps working. Everything new that acts by itself is off until you turn it on.
