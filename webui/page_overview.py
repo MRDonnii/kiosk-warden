@@ -5,11 +5,16 @@ quick controls, what happened, and how the machine is doing.
 The pattern for the other pages: render() gives the empty places, JS fills them
 from KW.store and only rebuilds a part when its data changed (KW.region)."""
 
+import page_events
 from ui_base import esc, icon, verdict
 
 
 def render(ctx):
     return (
+        '<div class="tabs" role="tablist" aria-label="Overblik" data-tabs="overview">'
+        '<button type="button" role="tab" aria-controls="nu">Lige nu</button>'
+        '<button type="button" role="tab" aria-controls="haendelser">Hændelser</button></div>'
+        '<div id="nu" role="tabpanel">'
         f'<div id="ovVerdict">{verdict("", "Henter status…")}</div>'
         '<div id="ovUpdate"></div>'
         '<div id="ovWatch"></div>'
@@ -23,7 +28,8 @@ def render(ctx):
         f'<a class="btn" href="/vnc">{icon("external-link")}<span>Fjernstyr</span></a></div></div></div></section>'
         '<div class="two"><div id="ovEvents"></div><div id="ovNow"></div></div>'
         '<div id="ovApps"></div>'
-        '<div id="ovDays"></div>'
+        '<div id="ovDays"></div></div>'
+        f'<div id="haendelser" role="tabpanel" hidden>{page_events.panel()}</div>'
     )
 
 
@@ -442,3 +448,9 @@ EN = {
     "Nu": "Now", "Det sidste døgn": "The last 24 hours", "Grafer": "Graphs", "Kiosk Warden svarer ikke lige nu.": "Kiosk Warden is not answering right now.",
     "Kiosk Warden {0} er klar": "Kiosk Warden {0} is ready", "Se opdateringen": "See the update",
 }
+
+# the tab "Hændelser" lives in page_events; its script runs in a function of its own
+CSS += page_events.CSS
+JS += "\n(function(){\n" + page_events.JS + "\n})();\n"
+EN = {**page_events.EN, **EN, "Lige nu": "Right now"}
+SEARCH = page_events.SEARCH
