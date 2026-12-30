@@ -30,6 +30,7 @@ import urllib.parse
 import urllib.request
 
 import api_areas
+import apiweb
 import charts
 import events as timeline
 import ha_client
@@ -1628,8 +1629,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _login_redirect(self, requested="/"):
         return self._redirect("/login?" + urllib.parse.urlencode({"next": safe_next(requested)}))
 
+    def do_DELETE(self):
+        if apiweb.mine(urllib.parse.urlsplit(self.path).path):
+            return apiweb.serve(self, SV, "DELETE")
+        self.send_error(501)
+
     def do_GET(self):
         parsed = urllib.parse.urlsplit(self.path)
+        if apiweb.mine(parsed.path):  # keys for programs: no cookies, their own checks
+            return apiweb.serve(self, SV, "GET")
 
         if parsed.path == "/icon.svg":
             return self._serve_icon()
@@ -1681,6 +1689,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send_json({"state": "UNKNOWN"})
         if parsed.path == "/api/update-status":
             return self._send_json(update_status())
+        if parsed.path == "/api/keys":
+            return self._send_json(apiweb.listing(SV))
         if parsed.path == "/api/overview":
             return self._send_json(overview_data())
         if parsed.path == "/api/kiosk":
@@ -1809,6 +1819,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urllib.parse.urlsplit(self.path)
+        if apiweb.mine(parsed.path):
+            return apiweb.serve(self, SV, "POST")
         conf = read_conf()
         if parsed.path == "/login/kontrolrum":
             return self._kontrolrum_login(conf)
@@ -1873,6 +1885,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         if parsed.path in ("/kontrolrum/key", "/kontrolrum/off", "/kontrolrum/peers", "/kontrolrum/user"):
             return self._kontrolrum_settings(parsed.path, fields, conf)
+
+        if parsed.path.startswith("/keys/"):
+            return apiweb.manage(self, SV, parsed.path, fields, conf)
 
         if parsed.path == "/api/kiosk":
             try:
