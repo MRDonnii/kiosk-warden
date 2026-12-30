@@ -15,7 +15,7 @@ import sys
 import traceback
 
 
-AREAS = ("api_apps", "api_disks", "api_shares", "api_files", "api_vms")
+AREAS = ("api_apps", "api_disks", "api_shares", "api_files", "api_vms", "api_home")
 TABLES = ("GET", "DOWNLOADS", "UPLOADS", "SOCKETS", "ACTIONS", "EN")
 GET, ACTIONS, DOWNLOADS, UPLOADS, SOCKETS, EN, BROKEN = {}, {}, {}, {}, {}, {}, {}
 FAILED = "Der skete en uventet fejl. Prøv igen, og se systemets log, hvis det bliver ved."

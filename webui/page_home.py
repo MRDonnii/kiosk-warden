@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """The home screen (/): the clock, one sentence about the house, the apps, and four small views of
-the screen, the standby, the memory and the disk. Only what the machine really says is shown."""
+the screen, the standby, the memory and the disk. Only what the machine really says is shown. The user arranges
+it (ui_arrange.py); what was arranged is kept by api_home.py and comes with the page, so nothing jumps."""
 
+import json
+
+import api_home
+import ui_arrange
 from ui_base import esc, icon
 
 # Tile adresses of the parts that are not there on every machine, filled in by render().
@@ -14,7 +19,8 @@ def _apis():
         import api_areas
     except ImportError:
         return {}
-    return {name: path for name, path in (("apps", APPS_API), ("budget", BUDGET_API)) if path in api_areas.GET}
+    return {name: path for name, path in (("apps", APPS_API), ("budget", BUDGET_API), ("vms", "/api/vms"))
+            if path in api_areas.GET}
 
 
 def _tile(href, picture, label, cls="", ident=""):
@@ -27,34 +33,58 @@ def render(ctx):
     square = ctx.extra.get("square", lambda name: "")
     keys = {page["key"] for page in pages}
     crowded = sum(page["dock"] is not None for page in pages) > 5
+    saved = api_home.load()
+    cards = saved["layout"]["cards"]
 
     def picture(name):
         return f'<img src="{square(name)}" alt="" width="66" height="66">'
 
+    def off(card):
+        return "" if cards[card] else " hidden"
+
     tiles = ""
     if crowded:  # what the phone's dock has no room for
-        tiles += "".join(_tile(page["path"], picture(page["square"]), page["label"], " hm-phone")
+        tiles += "".join(_tile(page["path"], picture(page["square"]), page["label"], " hm-phone hm-page", f' data-key="page:{page["key"]}"')
                          for page in pages if page["dock"] is not None and not page["phone"])
     tiles += _tile("/store", f'<span class="hm-plus">{icon("plus")}</span>', "Hent flere")
     apis = "".join(f' data-{name}="{path}"' for name, path in _apis().items())
     disk = "/disks" if "disks" in keys else "/machine"
+    broken = "" if saved["broken"] else " hidden"
     return (
         f'<div class="hm" id="hm"{apis}>'
+        f'<input type="hidden" id="hmLayout" value="{esc(json.dumps(saved, ensure_ascii=False))}">'
         '<section class="hm-now"><h1 class="sr-only">Kiosk Warden</h1>'
         '<time class="hm-clock" id="hmClock">&nbsp;</time><p class="hm-date" id="hmDate">&nbsp;</p>'
         '<a class="hm-status" id="hmStatus" href="/overview" role="status"><span class="st unk" aria-hidden="true"></span>'
         f'<span>Henter status…</span>{icon("chevron-right")}</a>'
-        '<a class="hm-status hm-update" id="hmUpdate" href="/updates" hidden></a></section>'
-        f'<section class="hm-apps glass" aria-label="Apps"><div class="hm-list" id="hmApps"></div>{tiles}</section>'
+        '<a class="hm-status hm-update" id="hmUpdate" href="/updates" hidden></a>'
+        f'<p class="hm-status" id="hmBroken" role="alert"{broken}><span class="st warn" aria-hidden="true"></span>'
+        '<span>Den gemte opsætning kunne ikke læses helt. Det, der ikke kunne læses, vises som standard.</span></p></section>'
+        '<section class="hm-apps glass" aria-label="Apps">'
+        f'<div class="hm-list" id="hmApps"></div>{tiles}<div class="hm-hidden" id="hmHidden" hidden></div></section>'
         '<aside class="hm-widgets" aria-label="Overblik">'
-        '<a class="hm-w glass" href="/control"><span class="hm-mini" aria-hidden="true"><img id="hmShot" alt="" hidden></span>'
+        f'<a class="hm-w glass" href="/control" id="hmScreenBox"{off("screen")}><span class="hm-mini" aria-hidden="true"><img id="hmShot" alt="" hidden></span>'
         '<span><b id="hmScreen">Skærm</b><span id="hmScreenSub">Henter…</span></span></a>'
-        '<a class="hm-w glass" href="/reserve" id="hmReserveBox"><span class="hm-pair lamp-dim" id="hmPair" aria-hidden="true"><i></i></span>'
+        f'<a class="hm-w glass" href="/reserve" id="hmReserveBox"{off("reserve")}><span class="hm-pair lamp-dim" id="hmPair" aria-hidden="true"><i></i></span>'
         '<span><b id="hmReserve">Reserve</b><span id="hmReserveSub">Henter…</span></span></a>'
         '<a class="hm-w glass col" href="/machine" id="hmMemory" hidden><b>Hukommelse</b><span class="hm-bar" id="hmMemBar" aria-hidden="true"></span><span id="hmMemText"></span></a>'
         f'<a class="hm-w glass col" href="{disk}" id="hmDisk" hidden><b>Plads</b><span class="hm-bar" id="hmDiskBar" aria-hidden="true"></span><span id="hmDiskText"></span></a>'
-        '</aside></div>'
+        f'<a class="hm-w glass col" href="/machine" id="hmLoad"{off("load")}><b>Processor og temperatur</b><span id="hmLoadText">Henter…</span></a>'
+        f'<a class="hm-w glass col" href="/vms" id="hmVms"{off("vms")}><b>Maskiner, der kører</b><span id="hmVmsText">Henter…</span></a>'
+        f'<a class="hm-w glass col" href="/overview" id="hmEvents"{off("events")}><b>Senest sket</b><span id="hmEventsText">Henter…</span></a>'
+        f'<button type="button" class="hm-custom glass" id="hmCustom">{icon("pencil")}<span>Tilpas hjemmeskærmen</span></button>'
+        '</aside><p class="sr-only" id="hmLive" aria-live="polite"></p>'
+        '<div class="hm-bar-edit" id="hmEdit" hidden><p id="hmHint">Træk ikonerne på plads. Slip et ikon oven på et andet for at lave en mappe. '
+        'Tryk på et ikon for flere valg.<span class="sr-only"> Med tastaturet: flyt med piletasterne, og tryk Enter for flere valg.</span></p><div>'
+        f'<button type="button" class="btn" id="hmAdd">{icon("plus")}<span>Ny genvej</span></button>'
+        f'<button type="button" class="btn" id="hmCards">{icon("layout-dashboard")}<span>Kort</span></button>'
+        f'<button type="button" class="btn" id="hmReset">{icon("arrow-back-up")}<span>Gendan standard</span></button>'
+        f'<button type="button" class="btn primary" id="hmDone">{icon("check")}<span>Færdig</span></button></div></div>'
+        '</div>'
     )
+
+
+SEARCH = [("/#ordne", "Tilpas hjemmeskærmen", "ikoner mappe genvej skjul kort rækkefølge")]
 
 
 CSS = r"""
@@ -97,7 +127,6 @@ body[data-page="home"] .kw-tools>.iconbtn:hover{background:var(--glass)}
 .hm-app.off .hm-ic>img,.hm-app.off .hm-letter{filter:grayscale(1);opacity:.55}
 .hm-mark{position:absolute;top:-5px;right:-5px;display:grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--panel);box-shadow:0 1px 4px rgba(0,0,0,.35)}
 .hm-phone{display:none}
-.hm-list .hm-app{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;touch-action:manipulation}
 /* an app being installed or changed: how far it is, on its own icon */
 .hm-ring{position:absolute;inset:0;display:grid;place-items:center;border-radius:17px;background:color-mix(in srgb,var(--screen-glass) 62%,transparent)}
 .hm-ring i{width:42px;height:42px;border-radius:50%;background:conic-gradient(var(--tile-ink) calc(var(--p)*1%),color-mix(in srgb,var(--tile-ink) 28%,transparent) 0);
@@ -111,6 +140,7 @@ body[data-page="home"] .kw-tools>.iconbtn:hover{background:var(--glass)}
 .hm-menu a:focus-visible,.hm-menu button:focus-visible{box-shadow:inset 0 0 0 2px var(--accent)}
 .hm-menu p{padding:4px 10px 8px;font-size:12.5px;color:var(--ink2);max-width:240px}
 .hm-widgets{display:grid;gap:12px;justify-self:end;width:100%;max-width:330px}
+.hm-w[hidden],#hm [hidden],.hm-status[hidden],.hm-custom[hidden],.hm-bar-edit[hidden],.hm-hidden[hidden]{display:none}
 .hm-w{display:flex;gap:14px;align-items:center;min-height:78px;border-radius:18px;padding:14px 16px;font-size:13.5px;color:inherit;text-decoration:none;min-width:0}
 .hm-w>span{min-width:0;overflow-wrap:anywhere}
 .hm-w b{display:block;font-size:15px}
@@ -246,108 +276,13 @@ function picture(a){
   }
   return pic;
 }
-function tile(a){
-  var job=a.job;
-  var note=job?(job.install?t('Installeres'):t('Arbejder')):a.stopped?t('Stoppet'):a.unknown?t('Ukendt tilstand'):'';
-  var mark=a.update&&!job?el('span',{class:'hm-mark',role:'img','aria-label':t('Ny opdatering'),title:t('Ny opdatering')},KW.shape('act')):null;
-  var ring=job?el('span',{class:'hm-ring'+(job.percent?'':' spin'),role:'progressbar','aria-label':note,'aria-valuenow':job.percent||null,style:'--p:'+(job.percent||30)},el('i')):null;
-  var href=job||a.kind==='pending'?'/store#mine':a.web||(a.kind==='service'?'/machine':'/store#mine');
-  var props={class:'hm-app'+(a.stopped&&!job?' off':''),href:href,title:note?a.name+', '+note:a.name,'data-id':a.id,draggable:'false'};
-  if(a.web&&!job){props.target='_blank';props.rel='noopener'}
-  var node=el('a',props,el('span',{class:'hm-ic'},picture(a),ring,mark),el('span',{class:'hm-name'},a.name,note?el('span',{class:'sr-only'},', '+note):null));
-  if(a.kind==='app'||a.kind==='stack'||a.kind==='other')menuOn(node,a);
-  return node;
-}
-function tiles(sv){
-  var items=withJobs(appList(sv),sv);
-  items.sort(function(a,b){return a.name.localeCompare(b.name,KW.locale)});
-  KW.region($('hmApps'),items,function(){return items.map(tile)});
-}
-
-/* ---------- the small menu: right click, long press or the menu key ---------- */
-var open=null;
-function closeMenu(back){
-  if(!open)return;
-  var was=open;open=null;
-  was.node.remove();
-  if(back){var again=$('hmApps').querySelector('[data-id="'+was.id+'"]');if(again)again.focus()}
-}
-function standby(id){
-  var sv=KW.store.data.server||{};
-  return list(sv.apps).some(function(a){return a.id===id&&a.mode==='standby'})||list(sv.reserve&&sv.reserve.items).some(function(i){return i.kind==='app'&&i.id===id});
-}
-function verb(a,what){
-  var body={do:a.kind==='stack'?'stack':a.kind==='other'?'docker':'app',verb:what,name:a.id};
-  var question=what==='restart'?{title:t('Genstart {0}?',a.name),text:t('Det, der bruger tjenesten, er væk et øjeblik.'),button:t('Genstart')}
-    :what==='stop'?{title:t('Stop {0}?',a.name),text:t('Det, der bruger tjenesten, holder op med at virke, indtil du starter den igen.'),button:t('Stop'),danger:true}:null;
-  (question?KW.confirm(question):Promise.resolve(true)).then(function(yes){
-    if(!yes)return;
-    KW.toast({start:t('Starter {0}…',a.name),stop:t('Stopper {0}…',a.name),restart:t('Genstarter {0}…',a.name)}[what]);
-    KW.post('/api/server/action',body).then(function(r){
-      if(!r||!r.ok)throw new Error(t((r&&r.error)||'Det lykkedes ikke.'));
-      KW.toast({start:t('{0} er startet.',a.name),stop:t('{0} er stoppet.',a.name),restart:t('{0} er genstartet.',a.name)}[what]);
-    }).catch(function(e){KW.toast(e.message,'bad')}).then(function(){KW.store.refresh();extras()});
-  });
-}
-function showMenu(a,node,x,y){
-  if(open&&open.id===a.id)return;
-  closeMenu();
-  var menu=el('div',{class:'hm-menu',role:'menu','aria-label':t('Handlinger for {0}',a.name),'data-open':true},el('b',null,a.name));
-  function item(label,icon,fn){KW.add(menu,el('button',{type:'button',role:'menuitem',onclick:function(){closeMenu();fn()}},KW.icon(icon),label))}
-  function go(label,icon,href,outside){KW.add(menu,el('a',{role:'menuitem',href:href,target:outside?'_blank':null,rel:outside?'noopener':null,onclick:function(){setTimeout(closeMenu,0)}},KW.icon(icon),label))}
-  if(a.web&&!a.job)go(t('Åbn'),'external-link',a.web,true);
-  var reserve=a.kind==='app'&&standby(a.id);
-  if(a.job){go(t('Se, hvor langt den er'),'clock','/store#mine')}
-  else if(reserve){go(t('Se reserven'),'shield-check','/reserve')}
-  else if(a.locked){KW.add(menu,el('p',null,t('Styres af en anden tjeneste og kan ikke styres her.')))}
-  else if(a.running){
-    item(t('Genstart'),'rotate-clockwise',function(){verb(a,'restart')});
-    item(t('Stop'),'player-stop',function(){verb(a,'stop')});
-  }else item(t('Start'),'player-play',function(){verb(a,'start')});
-  if(a.kind!=='pending'){
-    item(t('Log'),'file-text',function(){KW.log(a.kind==='stack'?'stack':'docker',a.id,t('Log for {0}',a.name))});
-    go(t('Indstillinger'),'settings','/store#mine='+encodeURIComponent(a.id));
-  }
-  document.body.appendChild(menu);
-  var at=node.getBoundingClientRect();
-  if(!x&&!y){x=at.left+at.width/2;y=at.top+at.height/2}
-  var w=menu.offsetWidth,h=menu.offsetHeight;
-  menu.style.left=Math.max(8,Math.min(x,window.innerWidth-w-8))+'px';
-  menu.style.top=Math.max(8,Math.min(y,window.innerHeight-h-8))+'px';
-  open={id:a.id,node:menu};
-  var first=menu.querySelector('a,button');if(first)first.focus({preventScroll:true});
-  menu.addEventListener('keydown',function(e){
-    var all=Array.prototype.slice.call(menu.querySelectorAll('a,button')),i=all.indexOf(document.activeElement);
-    if(e.key==='Escape'){e.preventDefault();closeMenu(true)}
-    else if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();all[(i+(e.key==='ArrowDown'?1:all.length-1))%all.length].focus()}
-    else if(e.key==='Tab')closeMenu();
-  });
-}
-function menuOn(node,a){
-  var timer=0,from=null,held=false;
-  function stop(){clearTimeout(timer);from=null}
-  node.addEventListener('contextmenu',function(e){e.preventDefault();stop();showMenu(a,node,e.clientX,e.clientY)});
-  /* not every browser turns a long press on a link into a contextmenu event */
-  node.addEventListener('pointerdown',function(e){
-    held=false;
-    if(e.pointerType==='mouse')return;
-    stop();from=[e.clientX,e.clientY];
-    timer=setTimeout(function(){held=true;showMenu(a,node,from?from[0]:0,from?from[1]:0)},550);
-  });
-  node.addEventListener('pointermove',function(e){if(from&&Math.abs(e.clientX-from[0])+Math.abs(e.clientY-from[1])>10)stop()});
-  ['pointerup','pointercancel','pointerleave'].forEach(function(name){node.addEventListener(name,stop)});
-  node.addEventListener('click',function(e){if(held||open){held=false;e.preventDefault()}});
-}
-document.addEventListener('pointerdown',function(e){if(open&&!open.node.contains(e.target))closeMenu()},true);
-window.addEventListener('resize',function(){closeMenu()});
-box.closest('.kw-home')&&box.closest('.kw-home').addEventListener('scroll',function(){closeMenu()},{passive:true});
-
+/*ARRANGE*/
 /* ---------- the small views ---------- */
 var shotAt=0,shotBusy=false;
 function shot(state){
   var img=$('hmShot');
   if(state!=='on'){img.hidden=true;shotAt=0;return}
-  if(shotBusy||document.hidden||Date.now()-shotAt<30000)return;
+  if(!L.cards.screen||shotBusy||document.hidden||Date.now()-shotAt<30000)return;
   shotBusy=true;shotAt=Date.now();
   fetch('/api/screen.jpg',{cache:'no-store',credentials:'same-origin'}).then(function(r){
     if(!r.ok||r.redirected||(r.headers.get('Content-Type')||'').indexOf('image/')!==0)throw new Error();
@@ -400,7 +335,7 @@ function bar(node,parts){
 function memory(){
   var b=budget,num=function(k){return b&&typeof b[k]==='number'&&isFinite(b[k])&&b[k]>=0?b[k]:null};
   var total=num('total_mb'),free=num('free_mb');
-  $('hmMemory').hidden=!total||free==null;
+  $('hmMemory').hidden=!L.cards.memory||!total||free==null;
   if($('hmMemory').hidden)return;
   var reserved=num('reserve_mb')||0;
   bar($('hmMemBar'),[['sys',num('system_mb')||0],['app',num('apps_mb')||0],['vm',num('vms_mb')||0],['res',reserved],['free',free]]);
@@ -410,11 +345,62 @@ function memory(){
 function disk(f){
   var d=f.ok&&f.sv.disk,stats=f.ov.stats||{};
   var total=d&&d.total||stats.disk_total,free=d&&d.total?d.free:stats.disk_free;
-  $('hmDisk').hidden=!(total>0&&free>=0);
+  $('hmDisk').hidden=!L.cards.disk||!(total>0&&free>=0);
   if($('hmDisk').hidden)return;
   var low=d&&d.min_free?free<d.min_free:free<total*.05;
   bar($('hmDiskBar'),[['used'+(low?' low':''),total-free],['free',free]]);
   $('hmDiskText').textContent=t('{0} ledig af {1}',KW.size(free),KW.size(total));
+}
+
+/* ---------- the cards that are off until they are chosen ---------- */
+var vms=null,vmsAsked=false,lastState=null;
+function lines(id,rows){
+  var node=$(id);
+  KW.region(node,rows,function(){return rows.map(function(r){return el('span',{style:'display:block'},r)})});
+}
+function load(f){
+  var s=f&&f.ok&&f.ov.stats;
+  if(!s){lines('hmLoadText',[t('Ukendt')]);return}
+  var v=function(x,unit){return typeof x==='number'&&isFinite(x)?KW.num(x,0)+unit:t('ukendt')};
+  lines('hmLoadText',[t('Processor: {0}',v(s.cpu,' %')),t('Hukommelse: {0}',v(s.ram,' %')),t('Temperatur: {0}',v(s.temp,' °C'))]);
+}
+function machines(){
+  if(!vmsAsked){lines('hmVmsText',[t('Henter…')]);return}
+  if(!vms){lines('hmVmsText',[t('Ukendt')]);return}
+  var on=vms.filter(function(m){return m.state==='running'}),unknown=vms.filter(function(m){return !m.state||m.state==='unknown'}).length;
+  var rows=on.slice(0,4).map(function(m){return String(m.name||m.id)});
+  if(on.length>4)rows.push(t('og {0} mere',on.length-4));
+  if(unknown)rows.push(t('{0} med ukendt tilstand',unknown));
+  if(!rows.length)rows=[vms.length?t('Ingen maskiner kører'):t('Der er ingen maskiner endnu')];
+  lines('hmVmsText',rows);
+}
+var RECOVERY={resize:'Skærmstørrelsen blev rettet',resume:'Siden blev vækket',reload:'Siden blev genindlæst',restart:'Browseren blev genstartet',
+  'chrome-restart':'Browseren blev startet igen',fallback:'Offlinesiden blev vist',lightdm:'Skærmsystemet blev genstartet',failed:'Gendannelsen mislykkedes'};
+var STATE={'health:ON':'Skærmsiden virker igen','health:OFF':'Skærmsiden fejlede','chrome:up':'Browseren startede',
+  'chrome:down':'Browseren stoppede','screen:ON':'Skærmen tændte','screen:OFF':'Skærmen slukkede'};
+function latest(f){
+  if(!f||!f.ok||!Array.isArray(f.ov.events)){lines('hmEventsText',[t('Ukendt')]);return}
+  var all=f.ov.events.map(function(e){
+    var text=e.kind==='recovery'?RECOVERY[e.step]||'Skærmen blev gendannet':STATE[e.kind+':'+e.value];
+    return text?{at:e.t,text:t(text)}:null;
+  }).filter(Boolean);
+  list(f.res&&f.res.history).forEach(function(h){
+    var text={takeover:['Reserven tog over','Overtagelsen mislykkedes'],giveback:['Reserven gav tilbage','Tilbagegivelsen mislykkedes'],test:['Reserven blev afprøvet','Prøven af reserven mislykkedes']}[h.what];
+    if(text)all.push({at:h.finished||h.started,text:t(text[h.state==='ok'?0:1])});
+  });
+  all.sort(function(a,b){return b.at-a.at});
+  lines('hmEventsText',all.length?all.slice(0,3).map(function(e){return KW.clock(e.at)+'  '+e.text}):[t('Intet at melde det sidste døgn.')]);
+}
+function cards(){
+  $('hmScreenBox').hidden=!L.cards.screen;
+  $('hmReserveBox').hidden=!L.cards.reserve;
+  $('hmLoad').hidden=!L.cards.load;
+  $('hmVms').hidden=!L.cards.vms||!box.dataset.vms;
+  $('hmEvents').hidden=!L.cards.events;
+  var f=lastState&&lastState.facts;
+  if(f){screen(f);disk(f);if(L.cards.load)load(f);if(L.cards.events)latest(f)}
+  memory();
+  if(L.cards.vms){machines();if(!vmsAsked)extras()}
 }
 
 /* ---------- the parts that are not on every machine ---------- */
@@ -425,10 +411,12 @@ function extras(){
   var jobs=[];
   if(box.dataset.apps)jobs.push(KW.get(box.dataset.apps).then(function(d){apps=d&&d.ok&&Array.isArray(d.apps)?d.apps:null},function(){apps=null}));
   if(box.dataset.budget)jobs.push(KW.get(box.dataset.budget).then(function(d){budget=d&&d.ok!==false?d:null},function(){budget=null}));
+  if(box.dataset.vms&&L.cards.vms)jobs.push(KW.get(box.dataset.vms).then(function(d){vms=d&&d.ok&&Array.isArray(d.machines)?d.machines:null;vmsAsked=true;machines()},function(){vms=null;vmsAsked=true;machines()}));
   if(!jobs.length)return;
   Promise.all(jobs).then(function(){tiles(KW.store.data.server);memory();extraTimer=setTimeout(extras,15000)});
 }
 document.addEventListener('visibilitychange',extras);
+draw();cards();hash();
 extras();
 
 var was='';
@@ -438,9 +426,12 @@ KW.store.on(function(d){
   var now=Object.keys(working(d.server)).sort().join(' ');
   if(now!==was){was=now;extras()}
   var state=KW.status.lamp(d),f=state.facts;
+  lastState=state;
   status(state);
   tiles(d.server);
   screen(f);reserve(state);disk(f);
+  if(L.cards.load)load(f);
+  if(L.cards.events)latest(f);
   var update=f.ov.update,u=$('hmUpdate');
   u.hidden=!update;
   if(update)KW.region(u,update,function(){return [KW.shape('act'),el('span',null,t('Kiosk Warden {0} er klar',update)),KW.icon('chevron-right')]});
@@ -469,3 +460,13 @@ EN = {
     "Holdt i gang her": "Kept running here", "Holdt, men intet kører": "Held, but nothing is running",
     "Hovedserverens tjenester er døde": "The main server's services are dead",
 }
+
+CSS += ui_arrange.CSS
+JS = JS.replace("/*ARRANGE*/", ui_arrange.JS)
+EN.update(ui_arrange.EN)
+EN.update({
+    "Ukendt": "Unknown", "ukendt": "unknown", "Processor: {0}": "Processor: {0}", "Hukommelse: {0}": "Memory: {0}", "Temperatur: {0}": "Temperature: {0}",
+    "og {0} mere": "and {0} more", "{0} med ukendt tilstand": "{0} in an unknown state", "Ingen maskiner kører": "No machines are running",
+    "Der er ingen maskiner endnu": "There are no machines yet", "Senest sket": "Latest events",
+    "Skærm": "Screen", "Reserve": "Standby",
+})
