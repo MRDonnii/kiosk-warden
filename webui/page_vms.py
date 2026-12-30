@@ -536,7 +536,7 @@ function drawCard(c,m,l){
     }
     if(m.state==='unknown'&&!m.warning)note('unk',t('Maskinen svarer ikke. Vent et øjeblik, eller genstart Kiosk.'));
     if(waiting)note('act',res?t('Lukket, mens reserven er i brug. Starter af sig selv bagefter.'):t('Venter på at starte af sig selv.'));
-    else if(noRoom)note('unk',t('Kan ikke tændes lige nu: der er {0} ledig, og den skal bruge {1}.',gbOf(S.budget.free_mb),gbOf(m.memory_mb)));
+    else if(noRoom)note('warn',t('Kan ikke tændes lige nu: der er {0} ledig, og den skal bruge {1}.',gbOf(S.budget.free_mb),gbOf(m.memory_mb)));
     if(asked>30&&m.state==='running')note('warn',t('Den er ikke lukket endnu. Svarer den ikke, så vælg Sluk hårdt i menuen.'));
     if(failed)out.push(jobBox(failed,m.name,{dismiss:function(){dismiss(failed.id)}}));
     return out;

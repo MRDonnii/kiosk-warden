@@ -493,7 +493,7 @@ function drawSide(){
     return [
       inHouse.length||lost.length||note?el('h2',null,t('Delt i huset')):null,
       inHouse.map(function(x){return placeButton(x)}),lost.map(function(x){return placeButton(x,x)}),
-      note?el('p',{class:'fi-note'},note):null,
+      note?el('p',{class:'fi-note'},note,' ',el('a',{href:'/disks#delt'},t('Del en mappe'))):null,
       el('h2',null,t('Drev')),drives.map(function(x){return placeButton(x)}),lostDrives.map(function(x){return placeButton(x,x)}),
       r&&!r.error?trash:null];
   });
@@ -1777,7 +1777,7 @@ EN = {
     "Den skal opdateres, før filerne kan vises. Dine filer og apps røres ikke.": "It has to be updated before the files can be shown. Your files and apps are not touched.",
     "1 ting": "1 item", "{0} ting": "{0} items", "{0} ledig": "{0} free", "Papirkurven": "The trash", "Papirkurv": "Trash",
     "Delt i huset": "Shared at home", "Drev": "Drives", "Deling er ikke sat op endnu.": "Sharing is not set up yet.",
-    "Ingen delte mapper endnu.": "No shared folders yet.", "Kan ikke åbnes": "Cannot be opened",
+    "Ingen delte mapper endnu.": "No shared folders yet.", "Del en mappe": "Share a folder", "Kan ikke åbnes": "Cannot be opened",
     "Søgning efter “{0}”": "Search for “{0}”", "De første {0}. Søg mere præcist for at se resten.": "The first {0}. Search more precisely to see the rest.",
     "i {0} og undermapper": "in {0} and its folders", "Søger…": "Searching…",
     "i de samme mapper, de blev slettet fra": "in the same folders they were deleted from",

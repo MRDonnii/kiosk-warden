@@ -310,7 +310,7 @@ label.btn:focus-within,#owFile:focus-visible+button{outline:3px solid var(--acce
  .ap-row>.ap-use:empty{display:none}
  .ap-use b{display:inline}
  .ap-use b+b::before{content:" · "}
- .ap-acts{grid-column:1/-1;justify-content:flex-start;padding-left:56px}
+ .ap-row>.ap-acts{grid-column:1/-1;justify-content:flex-start;padding-left:56px}
  .ap-acts .menu{margin-left:auto}
 }
 @media (max-width:860px){.st-own{grid-template-columns:minmax(0,1fr)}}
@@ -327,7 +327,7 @@ label.btn:focus-within,#owFile:focus-visible+button{outline:3px solid var(--acce
  .st-grid{grid-template-columns:minmax(0,1fr)}
  .st-head{gap:12px}
  .st-head .st-ic{width:56px;height:56px;border-radius:14px}
- .ap-acts{padding-left:0}
+ .ap-row>.ap-acts{padding-left:0}
  .ap-row>.ap-use{padding-left:56px}
 }
 @media (max-width:420px){
@@ -1070,7 +1070,7 @@ function containerRow(c){
 function serviceRow(s,kind){
   var on=s.active==='active';
   var state=on?['ok','Kører']:s.active==='failed'?['bad','Fejlet']:/activating|reloading|deactivating/.test(s.active||'')?['act','Skifter']:s.active==='inactive'?['off','Stoppet']:['unk','Ukendt'];
-  return {key:'s:'+s.unit,kind:'service',order:3,name:s.name||s.unit,state:state,on:on,s:s,sk:kind,note:'',url:webUrl(s),
+  return {key:'s:'+s.unit,kind:'service',order:3,name:KW.say(s.name||s.unit),state:state,on:on,s:s,sk:kind,note:'',url:webUrl(s),
     sub:[t('port {0}',s.web_port),t('Uden Docker'),s.unit].join(' · ')};
 }
 function rows(){
@@ -1217,7 +1217,7 @@ function summary(all){
   if(why)return why;
   if(S.err)return {kind:'unk',title:t('Vi ved ikke, hvad der kører lige nu'),text:t('Det viste er det sidst kendte. {0}',S.err),actions:[retry()]};
   if(S.apps===null&&!S.appsOld)return S.appsErr?{kind:'unk',title:t('Vi ved ikke, hvad der kører'),text:S.appsErr,actions:[retry()]}:{kind:'',title:t('Henter apps…')};
-  if((S.d.docker||{}).installed===false)return {kind:'off',title:t('Ingen apps endnu'),text:t('Hent appbutikken først, så bliver Docker installeret.'),actions:[moreButton()]};
+  if((S.d.docker||{}).installed===false&&!all.length)return {kind:'off',title:t('Ingen apps endnu'),text:t('Hent appbutikken først, så bliver Docker installeret.'),actions:[moreButton()]};
   var add=[moreButton()];
   var bad=all.filter(function(r){return r.state[0]==='bad'||r.state[0]==='warn'||(r.job&&r.job.state==='failed')});
   var unknown=all.filter(function(r){return r.state[0]==='unk'});

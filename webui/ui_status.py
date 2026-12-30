@@ -26,6 +26,9 @@ function facts(d){
   f.run=res&&res.run;
   f.dockerSetUp=ok&&!(sv.docker&&sv.docker.installed===false);
   f.apps=f.dockerSetUp?list(sv.apps):[];
+  /* every app and container; null until it has been read */
+  f.all=f.dockerSetUp&&d.apps?list(d.apps):null;
+  f.appsUnread=!!(f.dockerSetUp&&d.appsErr&&!sv.helper_old);
   f.failed=[];f.failedServices=0;
   if(ok){
     var name=function(id){var a=f.apps.filter(function(x){return x.id===id})[0];return a?a.name||a.id:id};
@@ -33,7 +36,12 @@ function facts(d){
       var code=/\((\d+)\)/.exec(String(a.status||''));
       if(a.state==='dead'||a.state==='restarting'||(a.state==='exited'&&code&&['0','137','143'].indexOf(code[1])<0)||(a.mode==='always'&&a.state&&a.state!=='running'&&a.state!=='unknown'))f.failed.push(a.name||a.id);
     });
-    list(sv.services).concat(list(sv.user_services)).forEach(function(s){if(s.active==='failed'){f.failed.push(s.name||s.unit);f.failedServices++}});
+    list(sv.services).concat(list(sv.user_services)).forEach(function(s){if(s.active==='failed'){f.failed.push(KW.say(s.name||s.unit));f.failedServices++}});
+    var working=list(sv.jobs).filter(function(j){return j.state==='running'||j.state==='queued'}).map(function(j){return j.app});
+    /* an app of several containers that only runs in part is as broken as a single one */
+    list(f.all).forEach(function(a){
+      if(a.kind==='stack'&&!a.job&&working.indexOf(a.id)<0&&['partial','restarting','missing'].indexOf(a.state)>=0)f.failed.push(a.name||a.id);
+    });
     list(sv.jobs).forEach(function(j){if(j.state==='failed'&&!seen[j.id]&&f.failed.indexOf(name(j.app))<0)f.failed.push(name(j.app))});
   }
   return f;
@@ -71,6 +79,7 @@ function sentence(f){
   if(!f.ov.health||(f.ov.health!=='ON'&&f.screen!=='off'))return ['unk',t('Vi ved ikke, om alt kører'),t('Der er ikke kommet en frisk melding fra skærmen endnu.'),[]];
   if(sv&&!sv.ok&&!sv.setup&&!sv.updating)return ['unk',t('Vi ved ikke, om alt kører'),t('Apps og tjenester svarer ikke lige nu: {0}',t(sv.error||'')),[link('/machine',t('Se maskinen'))]];
   if(sv&&sv.ok&&sv.helper_old)return ['act',t('Serverdelen venter på en opdatering'),t('Alt kører videre imens, men nye funktioner virker først, når den er opdateret.'),[link('/updates',t('Gå til Opdateringer'),'primary')]];
+  if(f.appsUnread)return ['unk',t('Vi ved ikke, om alt kører'),t('Appene kan ikke læses lige nu.'),[link('/apps',t('Se apps'))]];
   var parts=[f.screen==='off'?t('Skærmen er slukket'):f.screen==='on'?t('Skærmen er tændt'):t('Skærmsiden virker')];
   if(main&&main.state==='up')parts.push(t('hovedserveren svarer'));
   if(res&&res.ready===true)parts.push(t('reserven kan tage over'));
@@ -109,6 +118,7 @@ KW.status={VERB:VERB,list:list,facts:facts,sentence:sentence,lamp:lamp};
 
 EN = {
     'Reserven arbejder': 'The standby is working',
+    'Appene kan ikke læses lige nu.': 'The apps cannot be read right now.',
     "Vi ved ikke, om reserven kører": "We do not know whether the standby is running", "Det kan ikke læses lige nu for: {0}.": "It cannot be read right now for: {0}.",
     "Reserven stoppede, da maskinen genstartede": "The standby stopped when this machine restarted",
     "Den starter ikke igen af sig selv. Du skal selv overtage igen.": "It does not start again by itself. You have to take over again.",

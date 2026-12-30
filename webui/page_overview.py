@@ -168,11 +168,15 @@ function appsBranch(f){
   if(!sv.ok&&sv.setup||f.ok&&!f.dockerSetUp)return branch('/apps','apps','off',t('Apps'),t('Ikke sat op'));
   if(!f.ok)return branch('/apps','apps','unk',t('Apps'),sv.updating?t('Serverdelen opdaterer sig selv'):t('Svarer ikke lige nu'));
   if(sv.docker&&!sv.docker.ok)return branch('/apps','apps','bad',t('Apps'),t('Docker kører ikke'));
-  if(!f.apps.length)return branch('/apps','apps','ok',t('Apps'),t('Ingen apps endnu'));
-  var running=f.apps.filter(function(a){return a.state==='running'}).length;
+  var all=f.all||f.apps;
+  if(f.appsUnread)return branch('/apps','apps','unk',t('Apps'),t('Svarer ikke lige nu'));
+  if(!all.length)return branch('/apps','apps','ok',t('Apps'),t('Ingen apps endnu'));
+  /* counted as "Mine apps" counts them: everything in the list, and services with a web page */
+  var running=all.filter(function(a){return a.state==='running'||a.state==='partial'||a.state==='restarting'}).length
+    +list(sv.services).concat(list(sv.user_services)).filter(function(s){return s.web_port&&s.active==='active'}).length;
   var waiting=f.apps.filter(function(a){return a.mode==='standby'&&a.state!=='running'}).length;
   var broken=f.failed.length-f.failedServices;
-  var text=t('{0} kører',running)+(waiting?', '+t('{0} venter som reserve',waiting):'')+(broken?', '+t('{0} kræver noget af dig',broken):'');
+  var text=t('{0} kører',running)+(waiting?', '+t('{0} venter som reserve',waiting):'')+(broken?', '+(broken===1?t('1 kræver noget af dig'):t('{0} kræver noget af dig',broken)):'');
   return branch('/apps','apps',broken?'warn':'ok',t('Apps'),text);
 }
 function reserveBranch(f){
@@ -336,7 +340,7 @@ function shortcuts(f){
   var items=[];
   if(f.ok){
     f.apps.forEach(function(a){if(a.state==='running')items.push([a.name||a.id,a])});
-    list(f.sv.services).concat(list(f.sv.user_services)).forEach(function(s){if(s.active==='active'&&s.web_port)items.push([s.name||s.unit,s])});
+    list(f.sv.services).concat(list(f.sv.user_services)).forEach(function(s){if(s.active==='active'&&s.web_port)items.push([KW.say(s.name||s.unit),s])});
   }
   items=items.filter(function(x){var p=parseInt(x[1].web_port,10);return p>0&&p<65536}).slice(0,9);
   KW.region($('ovApps'),items.map(function(x){return [x[0],x[1].web_port,x[1].web_path]}),function(){
@@ -404,7 +408,7 @@ EN = {
     "Tændt og viser {0}": "On, showing {0}", "Ukendt tilstand": "Unknown state", "Apps": "Apps", "Henter…": "Loading…", "Ikke sat op": "Not set up",
     "Serverdelen opdaterer sig selv": "The server part is updating itself", "Svarer ikke lige nu": "Not answering right now",
     "Docker kører ikke": "Docker is not running", "Ingen apps endnu": "No apps yet", "{0} kører": "{0} running",
-    "{0} venter som reserve": "{0} waiting as standby", "{0} kræver noget af dig": "{0} need you",
+    "{0} venter som reserve": "{0} waiting as standby", "1 kræver noget af dig": "1 needs you", "{0} kræver noget af dig": "{0} need you",
     "Reserve": "Standby", "Reserven svarer ikke": "The standby is not answering", "Reserven har overtaget": "The standby has taken over",
     "Ikke klar": "Not ready", "Klar": "Ready", "Ukendt": "Unknown", "Kører samtidig med hovedserveren": "Running at the same time as the main server",
     "Kører 1 ting lige nu": "Running 1 thing right now", "Kører {0} ting lige nu": "Running {0} things right now", "Ikke klar. {0}": "Not ready. {0}",

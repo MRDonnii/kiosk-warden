@@ -92,7 +92,7 @@ body[data-page="home"] .kw-tools>.iconbtn:hover{background:var(--glass)}
 .hm-letter.c3{background:var(--tile3)}.hm-letter.c4{background:var(--tile4)}.hm-letter.c5{background:var(--tile5)}
 .hm-plus{display:grid;place-items:center;width:66px;height:66px;border-radius:17px;border:2px dashed var(--scene-ink);opacity:.6}
 .hm-plus svg.i{width:28px;height:28px}
-.hm-name{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hm-name{max-width:100%;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3;line-height:1.25;overflow-wrap:anywhere;text-wrap:balance}
 .hm-name small{display:block;font-weight:500;font-size:12px}
 .hm-app.off .hm-ic>img,.hm-app.off .hm-letter{filter:grayscale(1);opacity:.55}
 .hm-mark{position:absolute;top:-5px;right:-5px;display:grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--panel);box-shadow:0 1px 4px rgba(0,0,0,.35)}

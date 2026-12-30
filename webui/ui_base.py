@@ -694,11 +694,11 @@ KW.action=function(url,fields,okText){
   }).catch(function(e){KW.toast(e.message,'bad');return null});
 };
 
-/* KW.store: one shared fetch of /api/server, /api/overview and /api/kiosk for everything on the page.
-   KW.store.on(function(data){ data.server, data.overview, data.kiosk, data.error, data.at })
+/* KW.store: one shared fetch of /api/server, /api/overview and /api/kiosk (and now and then /api/apps) for everything on the page.
+   KW.store.on(function(data){ data.server, data.overview, data.kiosk, data.apps, data.appsErr, data.error, data.at })
    data.kiosk is the screen's state (null when it cannot be read); change it with KW.kiosk(verb,value). */
 var subs=[],timer=0,busy=false,again=false;
-var store=KW.store={data:{server:null,overview:null,kiosk:null,error:'',at:0}};
+var store=KW.store={data:{server:null,overview:null,kiosk:null,apps:null,appsErr:false,error:'',at:0}},appsAt=0;
 store.on=function(fn){subs.push(fn);if(store.data.at)fn(store.data)};
 store.busy=function(){
   var s=store.data.server||{};
@@ -713,7 +713,13 @@ store.refresh=function(){
   var error='';
   var one=function(url,key){return KW.get(url).then(function(d){store.data[key]=d},function(e){error=e.message})};
   var kiosk=KW.get('/api/kiosk').then(function(d){store.data.kiosk=d&&d.ok?d.state:null},function(){store.data.kiosk=null});
-  Promise.all([one('/api/server','server'),one('/api/overview','overview'),kiosk]).then(function(){
+  /* the one app list, for apps of several containers: seldom, but each time while something is being worked on */
+  var apps=null;
+  if(store.busy()||Date.now()-appsAt>=30000){
+    appsAt=Date.now();
+    apps=KW.get('/api/apps').then(function(d){store.data.apps=d&&d.apps||null;store.data.appsErr=!store.data.apps},function(){store.data.apps=null;store.data.appsErr=true;appsAt=0});
+  }
+  Promise.all([one('/api/server','server'),one('/api/overview','overview'),kiosk,apps]).then(function(){
     store.data.error=error;store.data.at=Date.now();busy=false;
     emit();
     if(again){again=false;store.refresh()}else schedule();

@@ -168,7 +168,7 @@ CSS = r"""
 /* upright screens: the picture keeps its own proportions and shows its middle, so the folds stay calm slopes.
    The status sheet moves up into the open air between the clock and the apps. */
 @media (max-aspect-ratio:1/1){
- .kw-scene .sc{width:112lvh;margin-left:-26lvh}
+ .kw-scene .sc{width:max(112lvh,calc(100vw + 26lvh));margin-left:-26lvh}
  .sc .house{transform:translateY(-215px)}
 }
 """

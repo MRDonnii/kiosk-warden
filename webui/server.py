@@ -8,6 +8,7 @@ Stdlib-only on purpose (no pip installs needed on the kiosk). Binds to
 import base64
 import binascii
 import collections
+import gzip
 import http.cookies
 import hashlib
 import hmac
@@ -1189,6 +1190,7 @@ def esc(value):
 
 
 STATIC_ASSETS = ui_shell.STATIC_ASSETS
+PACKED_ASSETS = {path: gzip.compress(data, 6) for path, (kind, data) in STATIC_ASSETS.items() if path.endswith((".js", ".css"))}
 ASSET_VERSION = ui_shell.ASSET_VERSION
 for _source, _english in ui_shell.english().items():
     ENGLISH_TEXT.setdefault(_source, _english)
@@ -1557,6 +1559,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         # Links carry ?v=<hash of the assets>, so a new build is always fetched.
         self.send_header("Cache-Control", "public, max-age=604800")
+        # Scripts and styles shrink to under a third: worth it for a phone. Only these public files are packed.
+        if path in PACKED_ASSETS and "gzip" in (self.headers.get("Accept-Encoding") or ""):
+            data = PACKED_ASSETS[path]
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         self._security_headers()
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()

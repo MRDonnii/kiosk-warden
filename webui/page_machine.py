@@ -231,7 +231,7 @@ function webUrl(s){
   return port>0&&port<65536?location.protocol+'//'+location.hostname+':'+port+'/':null;
 }
 function verb(s,kind,v){
-  var name=s.name||s.unit,self=s.unit==='kiosk-webui.service';
+  var name=say(s.name||s.unit),self=s.unit==='kiosk-webui.service';
   var q=v==='restart'?{title:t('Genstart {0}?',name),text:self?t('Det er den side, du ser nu. Den er væk et øjeblik.'):t('Det, der bruger tjenesten, er væk et øjeblik.'),button:t('Genstart')}
     :v==='stop'?{title:t('Stop {0}?',name),text:t('Det, der bruger tjenesten, holder op med at virke, indtil du starter den igen.'),button:t('Stop'),danger:true}:null;
   (q?KW.confirm(q):Promise.resolve(true)).then(function(ok){
@@ -239,7 +239,7 @@ function verb(s,kind,v){
   });
 }
 function serviceRow(s,kind,lost){
-  var name=s.name||s.unit,st=state(s),on=s.active==='active',busy=working[s.unit],url=on&&webUrl(s);
+  var name=say(s.name||s.unit),st=state(s),on=s.active==='active',busy=working[s.unit],url=on&&webUrl(s);
   var drop=[];
   if(on&&s.stop)drop.push(el('button',{type:'button',role:'menuitem',disabled:!!busy||lost,onclick:function(){verb(s,kind,'stop')}},KW.icon('player-stop'),t('Stop')));
   if(url)drop.push(el('a',{role:'menuitem',href:url,target:'_blank',rel:'noopener'},KW.icon('external-link'),t('Åbn siden')));
@@ -359,6 +359,10 @@ KW.store.on(function(d){
 """
 
 EN = {
+    "Browseren på skærmen": "The browser on the screen", "Styring fra Home Assistant": "Control from Home Assistant",
+    "Målinger til Home Assistant": "Readings for Home Assistant", "Vagt for skærm og browser": "Watchdog for screen and browser",
+    "Sundhedstjek": "Health check", "Zigbee-reserven": "The Zigbee standby", "RustDesk (fjernskærm)": "RustDesk (remote screen)",
+    "Glances (målinger)": "Glances (readings)",
     "Maskine": "Machine", "Henter oplysninger om maskinen…": "Fetching information about the machine…", "Siden kræver JavaScript.": "This page needs JavaScript.",
     "Genstart maskinen": "Restart the machine", "Sluk": "Power off", "Graferne kunne ikke vises lige nu.": "The graphs cannot be shown right now.",
     "Peg eller tryk på en graf for at se værdierne": "Point at or tap a graph to see the values",
