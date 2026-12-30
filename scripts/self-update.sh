@@ -145,6 +145,13 @@ ensure_system_dependencies() {
   return 0
 }
 
+update_machine_helper() {
+  local expected="$1"
+  [[ -e "$MACHINE_HELPER" ]] || return 0
+  write_status server 85 "Opdaterer serverdelen…"
+  timeout 180 sudo -n "$MACHINE_HELPER" update "$expected" >/dev/null 2>&1 || true
+}
+
 restart_warden() {
   systemctl --user daemon-reload
   systemctl --user restart kiosk-mqtt-stats.service kiosk-mqtt-control.service kiosk-watchdog.service kiosk-health.service || true
@@ -287,6 +294,7 @@ install_release() {
   replace_atomic "$repo/VERSION" "$KIOSK_DIR/version" 644
   write_status dependencies 80 "Tjekker system-afhængigheder…"
   ensure_system_dependencies
+  update_machine_helper "$expected"
   "$KIOSK_DIR/mqtt-discovery.sh" >/dev/null 2>&1 || true
   write_status services 90 "Genstarter Kiosk Warden-tjenester…"
   publish_update_json "$(jq -cn --arg version "$expected" --arg channel "$CHANNEL" '{installed_version:$version,latest_version:$version,title:"Kiosk Warden",channel:$channel,in_progress:false}')"

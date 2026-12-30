@@ -53,7 +53,7 @@ class SelfUpdate:
         if reserve is not None:
             self.helper.write_text("")
         (self.home / "reserve.json").write_text(json.dumps(reserve))
-        self.stub("sudo", f'case "$*" in *"reserve status") cat "{self.home}/reserve.json" ;; esac\nexit 0')
+        self.stub("sudo", f'echo "sudo $*" >> "{self.calls}"\ncase "$*" in *"reserve status") cat "{self.home}/reserve.json" ;; esac\nexit 0')
         self.stub("sleep", "exit 0")
 
     def stub(self, name, body):
@@ -154,6 +154,14 @@ class SelfUpdateTests(unittest.TestCase):
         for reserve in (calm, {"ok": False, "error": "Ukendt handling"}, {**calm, "main": {"state": "unknown"}}):
             r = self.make(reserve=reserve).run()
             self.assertIn("UPDATED 9.9.9", r.stdout, str(reserve) + r.stderr)
+
+    def test_install_updates_the_server_helper_automatically(self):
+        calm = {"ok": True, "main": {"state": "up"}, "items": [{"running": False}], "run": None}
+        u = self.make(reserve=calm)
+        r = u.run()
+        self.assertIn("UPDATED 9.9.9", r.stdout, r.stderr)
+        calls = u.calls.read_text()
+        self.assertIn(f"sudo -n {u.helper} update 9.9.9", calls)
 
     def test_a_second_update_at_the_same_time_is_refused(self):
         u = self.make()

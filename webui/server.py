@@ -2252,6 +2252,8 @@ class ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 def main():
     os.makedirs(KIOSK_DIR, exist_ok=True)
+    if machine.helper_waiting():
+        threading.Thread(target=machine.update_helper, daemon=True).start()
     threading.Thread(target=background_update_checker, daemon=True).start()
     threading.Thread(target=collect_telemetry, daemon=True).start()
     api_areas.start_servers(KIOSK_DIR)

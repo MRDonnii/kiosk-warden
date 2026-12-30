@@ -1,5 +1,9 @@
 # Changelog
 
+## v3.2.1 — 2026-12-30
+
+- **Automatic server-part updates.** Updating Kiosk Warden now updates the server part automatically during the release install, and also catches up automatically on web UI startup if the server part is behind, so no second update click is needed.
+
 ## v3.2.0 — 2026-12-30
 
 - **Network drives and folder backups.** Connect SMB or NFS shares from Drives, then browse them in Files. Drives start read-only. Keep dated copies of selected folders, and require a successful copy before retention removes any older versions.
