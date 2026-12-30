@@ -73,7 +73,7 @@ _REGISTRY = [
     ("machine", "/machine", "Ydelse", "cpu", page_machine, "maskine tjenester disk lager usb temperatur grafer genstart sluk",
      {"square": "ydelse", "dock": 70, "phone": False}),
     ("settings", "/settings", "Indstillinger", "settings", page_settings, "opsætning udseende tema baggrund mqtt opdatering adgangskode",
-     {"square": "indstillinger", "dock": 80, "phone": False, "size": "smal", "also": ("/mqtt", "/updates", "/changelog")}),
+     {"square": "indstillinger", "dock": 80, "phone": False, "size": "smal", "also": ("/mqtt", "/homeassistant", "/updates", "/changelog")}),
 ]
 
 PAGES = []

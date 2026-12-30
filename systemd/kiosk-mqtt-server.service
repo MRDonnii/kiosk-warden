@@ -1,0 +1,17 @@
+[Unit]
+Description=Kiosk server in Home Assistant (MQTT)
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/kiosk/mqtt-server.py
+Restart=on-failure
+RestartSec=10
+# Never ahead of the screen, DNS or the standby.
+Nice=10
+OOMScoreAdjust=500
+# A start or stop that is under way is finished, also when this service restarts.
+KillMode=process
+
+[Install]
+WantedBy=default.target
