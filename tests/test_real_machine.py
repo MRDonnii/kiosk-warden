@@ -1,8 +1,10 @@
 """One test for every mistake found by running Warden on a real Ubuntu, with the words and answers seen there."""
+import ast
 import io
 import json
 import os
 import pathlib
+import re
 import shutil
 import sys
 import tarfile
@@ -12,6 +14,7 @@ from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(ROOT / "webui"))
 import root_build  # noqa: E402
 import test_feature_budget  # noqa: E402
 import test_shares  # noqa: E402
@@ -325,6 +328,28 @@ class Takeover(test_feature_budget.BudgetCase):
     def test_memory_of_machines_is_counted_without_libvirt(self):
         self.host.fail_on["virsh"] = (1, "")
         self.assertEqual(self.cmd("budget")["vms_mb"], 16000)
+
+
+class English(unittest.TestCase):
+    def test_every_refusal_of_the_helper_comes_out_in_english(self):
+        """The web part sends them through the same words the page is translated with; half a sentence is no translation."""
+        import server
+        danish = re.compile(r"\b(er|ikke|kan|kunne|skal|bruges|findes|allerede|mappe[nr]?|drevet|disken|og|af|på|til|som|blev|med|"
+                            r"en|den|det|igen|være|har|fra|må|eller|ved|under|efter)\b|[æøå]", re.I)
+        left = {}
+        tree = ast.parse((ROOT / "scripts" / "machine-root.py").read_text())
+        for call in ast.walk(tree):
+            if not isinstance(call, ast.Call) or getattr(call.func, "id", "") != "Refused":
+                continue
+            for part in (p for arg in call.args for p in ast.walk(arg) if isinstance(p, ast.JoinedStr) or isinstance(p, ast.Constant)):
+                values = part.values if isinstance(part, ast.JoinedStr) else [part]
+                text = "".join(v.value if isinstance(v, ast.Constant) else "QQ" for v in values if not isinstance(v, ast.Constant)
+                               or isinstance(v.value, str))
+                shown = server.localize_html(text, "en")
+                words = [w for w in danish.findall(shown.replace("(chmod o+x)", "")) if w.lower() not in ("under", "")]
+                if words or re.search("[æøå]", shown):
+                    left[text] = shown
+        self.assertEqual(left, {})
 
 
 class Shares(test_shares.Case):
