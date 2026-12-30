@@ -65,6 +65,8 @@ _REGISTRY = [
     ("files", "/files", "Filer", "folder", "page_files", "filer mapper delte dokumenter", {"square": "filer", "dock": 20}),
     ("disks", "/disks", "Drev", "device-sd-card", "page_disks", "diske drev usb plads del", {"square": "drev", "dock": 30}),
     ("vms", "/vms", "Maskiner", "server", "page_vms", "virtuelle maskiner linux windows", {"square": "maskiner", "dock": 40, "phone": False}),
+    ("servers", "/servers", "Servere", "server", "page_servers", "servere maskiner svarer ping overvågning netværk",
+     {"square": "servere", "dock": 45, "phone": False}),
     ("screen", "/control", "Skærm", "device-desktop", page_screen, "kiosk fjernstyr vnc profiler lysstyrke lydstyrke fejlfinding",
      {"square": "skaerm", "dock": 50, "also": ("/vnc",)}),
     ("reserve", "/reserve", "Reserve", "shield-check", page_reserve, "reserveserver hovedserver overtag", {"dock": 60, "size": "smal"}),
@@ -282,6 +284,7 @@ document.addEventListener('DOMContentLoaded',store.refresh);
 EN = {
     "Hjem": "Home", "Overblik": "Overview", "Butik": "Store", "Filer": "Files", "Drev": "Drives", "Maskiner": "Machines",
     "Skærm": "Screen", "Apps": "Apps", "Reserve": "Standby", "Ydelse": "Performance", "Maskine": "Machine",
+    "Servere": "Servers", "servere maskiner svarer ping overvågning netværk": "servers machines answering ping monitoring network",
     "Indstillinger": "Settings", "Spring til indholdet": "Skip to content", "Søg": "Search", "Menu": "Menu",
     "Søg efter sider og indstillinger…": "Search pages and settings…", "Ingen sider passer": "No pages match",
     "Skift mellem lyst og mørkt": "Switch between light and dark",
