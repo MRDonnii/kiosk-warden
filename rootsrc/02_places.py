@@ -5,7 +5,7 @@ RESERVE_OPEN = "/srv/reserve/kiosk"  # the only part of the reserve's disk that 
 ZIGBEE_ROOT = "/srv/zigbee-reserve"
 DRIVES = "/srv/drev"  # disks taken into use are mounted here
 PLACE_NEVER = ("/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib32", "/lib64", "/proc", "/root", "/run", "/sbin",
-               "/sys", "/usr", "/var")
+               "/sys", "/usr", "/var", "/srv/net")  # /srv/net: network drives, never looked at by every command
 MAX_PLACES = 24
 SHARE_GROUP = "kw-share"  # who may write in shared folders: the sharing users and the files page's own user
 DRIVE_MOUNTS = "/proc/self/mounts"
