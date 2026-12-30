@@ -350,7 +350,7 @@ function drawMem(){
       ['reserve',t('Holdes til reserven'),rest],['free',t('Ledig'),b.free_mb]];
     var little=b.free_mb<1024;
     var lead=little?t('Der er kun {0} ledig, ikke nok til en maskine mere.',gbOf(b.free_mb)):t('Du har {0} til flere maskiner.',gbOf(b.free_mb));
-    var tail=rest?t('De stribede {0} er låst til reserven, så den altid kan starte.',gbOf(rest)):'';
+    var tail=rest?t('De stribede {0} bruges først, hvis reserven starter — de holdes blot fri til den.',gbOf(rest)):'';
     var bar=el('div',{class:'vm-bar',role:'img','aria-label':parts.filter(function(p){return p[2]}).map(function(p){return p[1]+' '+gbOf(p[2])}).join(', ')},
       parts.filter(function(p){return p[2]>0}).map(function(p){return el('i',{class:p[0],style:'flex:'+p[2]+' 1 0',title:p[1]+' '+gbOf(p[2])})}));
     return el('section',{class:'vm-mem','aria-label':t('Hukommelse')},el('p',null,el('b',null,lead),' ',tail),bar,
@@ -1232,7 +1232,7 @@ EN.update({
     "Alt, der er lavet inde i maskinen efter {0}, går tabt. Det kan ikke fortrydes. Tag et nyt øjebliksbillede først, hvis du vil kunne komme tilbage til nu.":
         "Everything done inside the machine after {0} is lost. This cannot be undone. Take a new snapshot first if you want to be able to come back to now.",
     "Andet system": "Another system", "Arbejder": "Working", "Beskrivelse": "Description", "Beskrivelse, f.eks. før opdatering": "Description, e.g. before the update",
-    "Bliver lavet": "Being made", "De stribede {0} er låst til reserven, så den altid kan starte.": "The striped {0} is locked for the standby, so it can always start.",
+    "Bliver lavet": "Being made", "De stribede {0} bruges først, hvis reserven starter — de holdes blot fri til den.": "The striped {0} is only used if the standby starts — it is simply kept free for it.",
     "Debian": "Debian", "Den er ikke lukket endnu. Svarer den ikke, så vælg Sluk hårdt i menuen.": "It has not shut down yet. If it does not answer, choose Force off in the menu.",
     "Der er ikke hukommelse nok": "There is not enough memory",
     "Der er ikke hukommelse nok til at starte den. Sæt hak, hvis den skal laves alligevel.": "There is not enough memory to start it. Tick the box to make it anyway.",

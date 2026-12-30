@@ -1,5 +1,9 @@
 # Changelog
 
+## v3.2.2 — 2026-12-30
+
+- **Clearer memory wording.** The Home and Machines memory bars now show actual memory used right now alongside what is set aside for the standby and what is free, and explain that the standby only uses memory when it starts.
+
 ## v3.2.1 — 2026-12-30
 
 - **Automatic server-part updates.** Updating Kiosk Warden now updates the server part automatically during the release install, and also catches up automatically on web UI startup if the server part is behind, so no second update click is needed.

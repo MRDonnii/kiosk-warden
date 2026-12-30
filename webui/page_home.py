@@ -342,10 +342,12 @@ function memory(){
   var total=num('total_mb'),free=num('free_mb');
   $('hmMemory').hidden=!L.cards.memory||!total||free==null;
   if($('hmMemory').hidden)return;
-  var reserved=num('reserve_mb')||0;
-  bar($('hmMemBar'),[['sys',num('system_mb')||0],['app',num('apps_mb')||0],['vm',num('vms_mb')||0],['res',reserved],['free',free]]);
+  var sys=num('system_mb')||0,app=num('apps_mb')||0,vm=num('vms_mb')||0,reserved=num('reserve_mb')||0;
+  var used=sys+app+vm;
+  bar($('hmMemBar'),[['sys',sys],['app',app],['vm',vm],['res',reserved],['free',free]]);
   var gb=function(mb){return KW.num(mb/1024,mb<10240?1:0)+' GB'};
-  $('hmMemText').textContent=reserved?t('{0} ledig, {1} holdes til reserven',gb(free),gb(reserved)):t('{0} ledig af {1}',gb(free),gb(total));
+  $('hmMemText').textContent=reserved?t('{0} brugt nu · {1} sat af til reserven · {2} fri',gb(used),gb(reserved),gb(free)):t('{0} brugt nu · {1} fri af {2}',gb(used),gb(free),gb(total));
+  $('hmMemory').title=reserved?t('Reserven bruger først hukommelse, når den starter. Pladsen holdes blot fri til den.'):'';
 }
 function disk(f){
   var d=f.ok&&f.sv.disk,stats=f.ov.stats||{};
@@ -480,7 +482,10 @@ EN = {
     "Skærmen: ukendt tilstand": "The screen: unknown state", "Viser {0}": "Showing {0}", "Find fejlen": "Find the fault",
     "Kopi mangler": "A copy is missing", "Ældste kopi {0}": "Oldest copy {0}", "Reserven kører": "The standby is running",
     "Reserven er klar": "The standby is ready", "Reserven: ukendt": "Standby: unknown", "Reserven er ikke sat op": "The standby is not set up",
-    "Valgfrit": "Optional", "{0} ledig, {1} holdes til reserven": "{0} free, {1} kept for the standby", "{0} ledig af {1}": "{0} free of {1}",
+    "Valgfrit": "Optional",
+    "{0} brugt nu · {1} sat af til reserven · {2} fri": "{0} used now · {1} set aside for the standby · {2} free",
+    "{0} brugt nu · {1} fri af {2}": "{0} used now · {1} free of {2}",
+    "Reserven bruger først hukommelse, når den starter. Pladsen holdes blot fri til den.": "The standby only uses memory when it starts. This space is simply kept free for it.",
     "Kiosk Warden {0} er klar": "Kiosk Warden {0} is ready", "Ukendt tilstand": "Unknown state",
     "Hovedserveren er på vej tilbage": "The main server is coming back", "Stoppet af en genstart": "Stopped by a restart",
     "Holdt i gang her": "Kept running here", "Holdt, men intet kører": "Held, but nothing is running",
