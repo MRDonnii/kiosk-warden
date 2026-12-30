@@ -233,7 +233,7 @@ def demo_state(scene=None):
     state = {
         "reserve": reserve,
         "list": {
-            "ok": True, "version": 11, "allow_custom": True, "main_down": False,
+            "ok": True, "version": 12, "allow_custom": True, "main_down": False,
             "docker": {"installed": True, "ok": True, "items": items},
             "apps": apps,
             "services": [
