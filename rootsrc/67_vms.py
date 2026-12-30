@@ -60,6 +60,7 @@ VM_NO_FIRMWARE = "Maskinens firmware (UEFI) blev ikke fundet. Installér virtuel
 VM_GONE = "Maskinen findes ikke."
 VM_WORKING = "Maskinen er i gang med noget andet. Vent til det er færdigt."
 VM_COLD_ONLY = "Maskinen skal være slukket: denne udgave af Ubuntu kan ikke tage øjebliksbilleder, mens den kører. Luk den ned, og prøv igen."
+VM_STUCK = "Maskinen er sat på pause, fordi drevet er fuldt eller ikke svarer. Frigør plads, og tryk på Fortsæt."
 VM_PULLED = "Drevet blev taget ud, mens maskinen kørte, så den blev slukket."
 VM_FULL = "Disken er ved at være fuld, så hentningen er stoppet. Frigør plads, og prøv igen."
 VM_CUT = "Overførslen blev afbrudt, før hele filen var modtaget. Prøv igen."
@@ -1453,6 +1454,8 @@ def vm_view(conf, rec, states, notes):
         row["state"] = words.get(states.get(vm_domain(rec["id"]), "shut off"), "unknown")
     if row["state"] == "running":
         row["addresses"] = vm_addresses(rec)
+    if row["state"] == "paused" and "I/O error" in vm_virsh("domstate", vm_domain(rec["id"]), "--reason", timeout=6)[1]:
+        row["warning"] = row["warning"] or VM_STUCK
     if row["state"] == "off" and rec["id"] in notes["pending"]:
         row["note"] = "waiting"
     if rec["id"] in notes["failed"] and row["state"] == "off":

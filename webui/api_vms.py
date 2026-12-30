@@ -238,6 +238,7 @@ EN = {
     "Maskinens firmware (UEFI) blev ikke fundet. Installér virtuelle maskiner igen under funktioner.": "The machine's firmware (UEFI) was not found. Install virtual machines again under features.",
     "ISO-filen findes ikke længere. Skub den ud, eller læg den op igen.": "The ISO file is gone. Eject it, or upload it again.",
     "Maskinens disk findes ikke. Sæt drevet i, eller fjern maskinen.": "The machine's disk is not there. Connect the drive, or remove the machine.",
+    "Maskinen er sat på pause, fordi drevet er fuldt eller ikke svarer. Frigør plads, og tryk på Fortsæt.": "The machine is paused because the drive is full or does not answer. Free some space and press Resume.",
     "Drevet blev taget ud, mens maskinen kørte, så den blev slukket.": "The drive was taken out while the machine was running, so it was turned off.",
     "Maskinen kunne ikke fortsætte": "The machine could not continue",
     "Maskinen er ved at lukke ned. Vent lidt, og prøv igen.": "The machine is shutting down. Wait a little and try again.",

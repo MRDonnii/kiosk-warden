@@ -110,7 +110,7 @@ class FakeLibvirt:
         if verb == "domuuid":
             return 0, domain["uuid"] + "\n\n"
         if verb == "domstate":
-            return 0, domain["state"] + "\n\n"
+            return 0, domain["state"] + (f" ({domain.get('why', 'booted')})" if "--reason" in rest else "") + "\n\n"
         if verb == "dominfo":
             memory = int(ET.fromstring(domain["xml"]).findtext("memory")) * 1024
             return 0, f"Name: {name}\nMax memory:     {memory} KiB\n"
@@ -881,6 +881,13 @@ class ReserveTest(Base):
             data = path.read_bytes()
             self.assertEqual((b"console-setup" in data, b'"keyboard"' in data), (own, not own))
             self.assertIn(b'XKBLAYOUT=\\"dk\\"' if own else b'"layout": "dk"', data)
+
+    def test_a_machine_stopped_by_a_full_drive_says_so(self):
+        self.create()
+        self.domain()["state"] = "paused"
+        self.assertIsNone(self.call("list")["machines"][0]["warning"])
+        self.domain()["why"] = "I/O error"
+        self.assertEqual(self.call("list")["machines"][0]["warning"], self.m.VM_STUCK)
 
     def test_a_drive_that_comes_back_starts_only_its_own_machines_that_start_by_themselves(self):
         self.create(autostart=True, start=False)
