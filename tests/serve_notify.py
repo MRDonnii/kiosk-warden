@@ -13,8 +13,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import serve_demo  # noqa: E402
 import fake_machine  # noqa: E402
 
-KINDS = (("main", True), ("standby", True), ("ready", False), ("apps", False), ("disks", True), ("full", False),
-         ("drive", True), ("screen", False), ("jobs", False))
+KINDS = (("main", True), ("standby", True), ("ready", False), ("servers", False), ("apps", False), ("care", False), ("disks", True),
+         ("full", False), ("drive", True), ("power", False), ("screen", False), ("jobs", False), ("login", False))
 
 
 def start(on):
@@ -28,6 +28,8 @@ def start(on):
 def view(row):
     states = {"ready": ("bad", [["Reserven er ikke klar: Home Assistant", "The standby is not ready: Home Assistant"]], None),
               "apps": ("bad", [["Jellyfin kører ikke", "Jellyfin is not running"]], None),
+              "servers": ("bad", [["Printer svarer ikke", "Printer does not answer"]], None),
+              "care": ("none", [], ["Ingen apps passes automatisk", "No apps are cared for automatically"]),
               "screen": ("unknown", [], ["Det vides ikke, hvilken side skærmen viser", "It is not known which page the screen shows"]),
               "standby": ("ok", [], None), "drive": ("ok", [], None)}
     kinds = []

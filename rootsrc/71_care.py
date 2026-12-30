@@ -22,6 +22,7 @@ CARE_NICE = 10
 CARE_CHUNK = 1024 * 1024
 CARE_NIGHTS = 14
 CARE_RESULTS = 200
+CARE_DIGESTS = 200
 CARE_SOCKET = "/var/run/docker.sock"
 CARE_PAUSED = "Stoppet, fordi reserven skal bruge maskinen. Resten tages, når reserven er i ro igen."
 PLACE_OWN[CARE_DIR] = "backups"
@@ -303,7 +304,13 @@ class CareJob:
 def care_copy_folder(place, sid, create=False):
     if create and place["path"] == DATA:
         data_root()
-    os.close(open_dir(place["path"], CARE_DIR, sid, create=create))
+    for left in (2, 1, 0):  # an exFAT or NTFS drive has no rights to set: the folder is made, only not marked as ours alone
+        try:
+            os.close(open_dir(place["path"], CARE_DIR, sid, create=create))
+            break
+        except PermissionError:
+            if not create or not left:
+                raise
     return os.path.join(place["path"], CARE_DIR, sid)
 
 
@@ -395,13 +402,13 @@ def care_put(source, folder, name, total, stopped=None):
             out.flush()
             os.fsync(out.fileno())
         if care_sum(tmp, stopped, from_disk=True) != total:
-            raise Refused("Kopien blev ikke magen til originalen")
+            raise Refused("Backuppen blev ikke magen til originalen")
         os.rename(tmp, target)
         care_sync(folder)
     except OSError as exc:
         if exc.errno == errno.ENOSPC:
             raise Refused("Disken blev fuld under kopieringen") from None
-        raise Refused(f"Kopien kunne ikke skrives ({type(exc).__name__})") from None
+        raise Refused(f"Backuppen kunne ikke skrives ({type(exc).__name__})") from None
     finally:
         if os.path.lexists(tmp):
             os.unlink(tmp)
@@ -496,15 +503,19 @@ def care_backup(conf, job, watch, app, settings):
         raise Refused("Der kom ingen ny sikkerhedskopi")
     name = made["file"]
     source = os.path.join(local, name)
-    total = care_sum(source, watch.stopped)
-    folder = care_copy_folder(dest, sid, create=True)
-    care_put(source, folder, name, total, watch.stopped)
-    atomic_write(os.path.join(folder, name + ".sha256"), total + "\n")
-    os.unlink(source)  # it lives in our folder now; the app's own list is as it was
+    try:
+        total = care_sum(source, watch.stopped)
+        folder = care_copy_folder(dest, sid, create=True)
+        care_put(source, folder, name, total, watch.stopped)
+        atomic_write(os.path.join(folder, name + ".sha256"), total + "\n")
+    finally:
+        # It lives in our folder now, and the app's own list is as it was. When it could not be moved it goes too: a drive
+        # that fails every night would otherwise fill the app's own drive with one more each time.
+        os.unlink(source)
     care_prune(folder, settings)
     good = {"file": name, "size": made["size"], "at": int(time.time()), "place": dest["id"], "second": False}
     care_app_change(sid, last_good=good)
-    ok, text = True, f"Kopi gemt på {dest['name']}"
+    ok, text = True, f"Backup gemt på {dest['name']}"
     if settings["second"] and settings["second"] != dest["id"]:
         try:
             other = place_of(conf, settings["second"])
@@ -516,11 +527,11 @@ def care_backup(conf, job, watch, app, settings):
             atomic_write(os.path.join(second, name + ".sha256"), total + "\n")
             care_prune(second, settings)
             care_app_change(sid, last_good={**good, "second": True})
-            text = f"Kopi gemt på {dest['name']} og {other['name']}"
+            text = f"Backup gemt på {dest['name']} og {other['name']}"
         except CareStop:
             raise
         except (Refused, OSError) as exc:
-            ok, text = False, f"Kopi gemt på {dest['name']}, men den ekstra kopi lykkedes ikke: {exc}"
+            ok, text = False, f"Backup gemt på {dest['name']}, men den ekstra backup lykkedes ikke: {exc}"
     return ok, text
 
 
@@ -558,7 +569,11 @@ def care_recover_app(conf, sid, current):
 
 
 def care_recover_pending(conf):
-    """Every app a night left behind gets its try; one that cannot be cleaned up yet does not hold up the others."""
+    """Every app a night left behind gets its try; one that cannot be cleaned up yet does not hold up the others.
+    While things are being taken over or handed back nothing is started here: the tick a little later does it."""
+    record = reserve_record()
+    if run_active(record) or queued(record["run"]):
+        return
     for sid, current in care_state()["pending"].items():
         if APP_ID.fullmatch(sid) and isinstance(current, dict) and isinstance(current.get("job"), dict):
             try:
@@ -621,7 +636,12 @@ def care_digest(ref, limited, force=False):
     except Refused:
         after = CARE_ASK_AFTER_ERROR
     tried = int(time.time())
-    care_change(lambda d: d["digests"].update({ref: {"digest": digest, "tried": tried, "next": tried + after}}))
+
+    def change(data):
+        rows = {**data["digests"], ref: {"digest": digest, "tried": tried, "next": tried + after}}
+        data["digests"] = dict(sorted(rows.items(), key=lambda r: r[1].get("tried", 0))[-CARE_DIGESTS:])
+
+    care_change(change)
     return digest
 
 
@@ -704,7 +724,7 @@ def care_read(path, stopped):
     except OSError:
         total = ""
     if total and care_sum(path, stopped, from_disk=True) != total:
-        raise Refused("Kopien er ændret eller beskadiget")
+        raise Refused("Backuppen er ændret eller beskadiget")
     try:
         with care_open(path) as raw, tarfile.open(fileobj=raw, mode="r:gz") as tar:
             for member in tar:
@@ -713,7 +733,7 @@ def care_read(path, stopped):
                     if stopped():
                         raise CareStop(CARE_PAUSED)
     except (tarfile.TarError, EOFError, OSError, zlib.error):
-        raise Refused("Kopien kan ikke læses") from None
+        raise Refused("Backuppen kan ikke læses") from None
     return bool(total)
 
 
@@ -728,18 +748,18 @@ def care_prove(conf, job, watch, app, night):
     if not newest:
         return
     job.save(care_app=sid)
-    job.step("Læser kopien igennem")
-    ok, text = True, "Kopien kunne læses igennem og er uændret"
+    job.step("Læser backuppen igennem")
+    ok, text = True, "Backuppen kunne læses igennem og er uændret"
     for pid, name in newest.items():
         place = place_of(conf, pid)  # only places that just listed a copy
         try:
             checked = care_read(os.path.join(place["path"], CARE_DIR, sid, name), watch.stopped)
             if not checked and ok:
-                text = "Kopien kunne læses igennem"
+                text = "Backuppen kunne læses igennem"
         except CareStop:
             raise
         except (Refused, OSError) as exc:
-            ok, text = False, f"Kopien på {place['name']} kunne ikke læses: {exc}"
+            ok, text = False, f"Backuppen på {place['name']} kunne ikke læses: {exc}"
     care_app_change(sid, proof={"ok": ok, "at": int(time.time()), "text": text})
     care_result(night, "proof", sid, ok, text, job)
 
@@ -810,9 +830,9 @@ def care_one(conf, job, watch, app, settings, night, in_window, limited):
         except CareStop:
             raise
         except (Refused, OSError) as exc:
-            care_result(night, "backup", sid, False, f"Ingen kopi: {exc}", job)
+            care_result(night, "backup", sid, False, f"Ingen backup: {exc}", job)
             if wanted:
-                care_result(night, "update", sid, False, "Ikke opdateret, fordi der ikke kunne tages en kopi først", job)
+                care_result(night, "update", sid, False, "Ikke opdateret, fordi der ikke kunne tages en backup først", job)
             return
         care_result(night, "backup", sid, ok, text, job)
         if not wanted:
@@ -919,14 +939,14 @@ def care_work_restore(conf, job, _spec):
     try:
         folder = care_copy_folder(place, sid)
         source = os.path.join(folder, name)
-        job.step("Henter kopien frem")
+        job.step("Henter backuppen frem")
         total = care_sum(source, from_disk=True)
     except OSError:
         raise Refused("Sikkerhedskopien findes ikke") from None
     with contextlib.suppress(OSError):
         with care_open(source + ".sha256") as fh:
             if fh.read(200).decode("ascii", "replace").strip() != total:
-                raise Refused("Kopien er ændret eller beskadiget. Vælg en anden.")
+                raise Refused("Backuppen er ændret eller beskadiget. Vælg en anden.")
     local = care_local_folder(app)
     stack_room(care_app_place(conf, app), 0 if os.stat(local).st_dev == os.stat(folder).st_dev else os.path.getsize(source) / 1e9)
     care_put(source, local, name, total)
@@ -1066,6 +1086,24 @@ def care_status(conf):
             "nights": list(reversed(state["nights"]))[:7], "orphans": care_orphans(conf, {a["id"] for a in apps})}
 
 
+def care_brief():
+    """The short word for the home screen: only what is already written down, nothing is asked."""
+    settings, state = care_settings(), care_state()
+    apps = [sid for sid, row in settings["apps"].items() if row["backup"]]
+    kept = {sid: state["apps"].get(sid) or {} for sid in settings["apps"]}
+    wrong = [sid for sid in settings["apps"] if (kept[sid].get("last_result") or {}).get("ok") is False
+             or (kept[sid].get("proof") or {}).get("ok") is False]
+    good = [kept[sid]["last_good"]["at"] if kept[sid].get("last_good") else None for sid in apps]
+    due = care_due(settings["hour"])[1]
+    return {"enabled": care_enabled(settings), "backups": len(apps), "wrong": [notify_app_name(sid) for sid in wrong],
+            "none_yet": sum(at is None for at in good), "oldest": min((at for at in good if at), default=None),
+            "new": [notify_app_name(sid) for sid in settings["apps"] if settings["apps"][sid]["update"] != "off"
+                    and (kept[sid].get("update") or {}).get("available") is True],
+            "unsure": any(settings["apps"][sid]["update"] != "off" and (kept[sid].get("update") or {}).get("available") is None
+                          for sid in settings["apps"]),
+            "late": state.get("last_night", "") < due if care_enabled(settings) else False}
+
+
 def care_save(settings):
     atomic_write(care_path("settings.json"), json.dumps(settings, ensure_ascii=False) + "\n")
 
@@ -1106,7 +1144,7 @@ def care_set(conf, raw):
                 value = place_of(conf, value if isinstance(value, str) else "")["id"]
             settings[key] = value
         if settings["second"] and settings["second"] == settings["place"]:
-            raise Refused("Den ekstra kopi skal ligge på et andet drev end den første")
+            raise Refused("Den ekstra backup skal ligge på et andet drev end den første")
         for key, low, high in (("daily", 1, 60), ("weekly", 0, 52), ("hour", 0, 23)):
             value = raw.get(key, settings[key])
             if type(value) is not int or not low <= value <= high:
@@ -1151,6 +1189,8 @@ def care_command(conf, args):
     verb = args[1] if n > 1 else ""
     if n == 2 and verb == "status":
         return care_status(conf)
+    if n == 2 and verb == "brief":
+        return care_brief()
     if n == 2 and verb == "tick":
         return care_tick(conf)
     if n == 2 and verb == "set":

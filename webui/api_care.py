@@ -3,6 +3,8 @@
 The texts inside the answer (results, reasons) are Danish; the page translates them with page_care.EN.
 """
 import re
+import threading
+import time
 
 import machine
 
@@ -26,6 +28,32 @@ def status(_query):
     return machine.helper(["care", "status"], timeout=60), 200
 
 
+_brief = {"at": 0.0, "data": None, "asking": False}
+
+
+def _ask():
+    try:
+        reply = machine.helper(["care", "brief"], timeout=30)
+        _brief["data"] = {k: reply.get(k) for k in ("enabled", "backups", "wrong", "none_yet", "oldest", "new", "unsure", "late")} if reply.get("ok") else None
+    finally:
+        _brief.update(at=time.monotonic(), asking=False)
+
+
+def brief():
+    """How the care goes, for the home screen and the sentence about the house; None when that is not known. Asked beside
+    the page, and at most every other minute."""
+    if not _brief["asking"] and (not _brief["at"] or time.monotonic() - _brief["at"] > 120):
+        _brief["asking"] = True
+        threading.Thread(target=_ask, daemon=True).start()
+    return _brief["data"]
+
+
+def _soon(answer):
+    """After a change the short word is asked for again at once."""
+    _brief["at"] = 0.0
+    return answer
+
+
 def backups(query):
     sid = (query.get("id") or [""])[0]
     if not _id(sid):
@@ -34,6 +62,10 @@ def backups(query):
 
 
 def app(req):
+    return _soon(_app(req))
+
+
+def _app(req):
     sid, backup, update = req.get("name"), req.get("backup"), req.get("update")
     if not _id(sid):
         return _bad(BAD_APP)
@@ -95,8 +127,9 @@ EN = {
     "Ukendt backup.": "Unknown backup.",
     "Slå først pleje til for mindst en app": "First turn care on for at least one app",
     "Indstillingerne er ikke gyldige": "The settings are not valid",
-    "Den ekstra kopi skal ligge på et andet drev end den første": "The extra copy must be on another drive than the first",
+    "Den ekstra backup skal ligge på et andet drev end den første": "The extra backup must be on another drive than the first",
     "Appen findes stadig. Fjern den først.": "The app still exists. Remove it first.",
+    " er det samme drev som ": " is the same drive as ",
     "Appen findes ikke": "The app does not exist",
     "Appen er en reserve og passes ikke automatisk": "The app is a standby and is not cared for automatically",
     "Appen er låst og passes ikke automatisk": "The app is locked and is not cared for automatically",

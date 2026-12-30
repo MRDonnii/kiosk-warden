@@ -4,6 +4,9 @@ page_store puts CSS, JS and EN into its own. The JavaScript runs inside that pag
 button, ask and appName; it draws one calm section (#apCare), a line under each cared-for app and the two dialogs.
 """
 
+import api_apps
+import api_areas
+
 CSS = r"""
 /* automatic care */
 .ca-lead{margin:0 0 12px;max-width:68ch}
@@ -37,6 +40,16 @@ JS = r"""
 function careLoad(){load('care','/api/care/status',function(r,e){if(r){S.care=r;S.careErr=''}else{S.careErr=e.message}})}
 function careOf(id){return list(S.care&&S.care.apps).filter(function(a){return a.id===id})[0]}
 function careName(id){var a=careOf(id);return a?a.name:appName(id)}
+/* what the server part wrote: whole sentences first, then the known pieces around names and numbers */
+var carePieces=null;
+function careSay(s){
+  var out=KW.say(s);
+  if(!s||KW.lang!=='en')return out;
+  var dict=window.KW_BUILD.dict;
+  if(!carePieces)carePieces=Object.keys(dict).filter(function(k){return k.length>=12&&!/\{\d\}/.test(k)}).sort(function(a,b){return b.length-a.length});
+  carePieces.forEach(function(k){if(out.indexOf(k)>=0)out=out.split(k).join(dict[k])});
+  return out;
+}
 function careWhen(at){return at?KW.clock(at):t('ukendt tidspunkt')}
 /* the line under an app's state: only for apps somebody has turned something on for */
 function careNote(r){
@@ -46,9 +59,9 @@ function careNote(r){
   if(a.available===true&&!r.fresh)out.push(el('small',{class:'new'},t('Ny udgave klar')));
   if(a.backup){
     var good=a.last_good;
-    if(!good)out.push(el('small',{class:'ca-bad'},t('Ingen god kopi endnu')));
-    else if(!good.there)out.push(el('small',{class:'ca-bad'},t('Sidste gode kopi kan ikke findes')));
-    else out.push(el('small',null,t('Sidste gode kopi: {0}',careWhen(good.at))));
+    if(!good)out.push(el('small',{class:'ca-bad'},t('Ingen god backup endnu')));
+    else if(!good.there)out.push(el('small',{class:'ca-bad'},t('Sidste gode backup kan ikke findes')));
+    else out.push(el('small',null,t('Sidste gode backup: {0}',careWhen(good.at))));
     if(a.last_result&&!a.last_result.ok)out.push(el('small',{class:'ca-bad'},t('Sidste forsøg lykkedes ikke')));
   }
   return out;
@@ -68,35 +81,35 @@ function careDialog(id){
   var a=careOf(id);
   if(!a)return;
   if(!a.eligible){
-    var box=el('div',null,el('p',null,KW.say(a.why)));
+    var box=el('div',null,el('p',null,careSay(a.why)));
     var done=el('button',{type:'button',class:'btn'},t('Luk'));
     var no=KW.dialog({title:t('Automatisk pleje af {0}',a.name),body:[box],foot:[done]});
     done.addEventListener('click',no.close);
     return;
   }
   var on=a.backup,mode=a.update;
-  var sw=el('button',{type:'button',class:'sw',role:'switch','aria-checked':String(on),'aria-label':t('Kopi hver nat'),onclick:function(){on=!on;sw.setAttribute('aria-checked',String(on))}});
+  var sw=el('button',{type:'button',class:'sw',role:'switch','aria-checked':String(on),'aria-label':t('Backup hver nat'),onclick:function(){on=!on;sw.setAttribute('aria-checked',String(on))}});
   var picks=[['off','Gør ingenting','Kiosk Warden ser ikke efter nye udgaver.'],
     ['tell','Sig til, når der er en ny','Der bliver kun set efter. Intet hentes.'],
-    ['auto','Opdatér om natten','Der tages altid en kopi først. Bliver den nye udgave ikke ved med at køre, kommer den gamle tilbage.']];
+    ['auto','Opdatér om natten','Der tages altid en backup først. Bliver den nye udgave ikke ved med at køre, kommer den gamle tilbage.']];
   var group=el('fieldset',{class:'ca-pick'},el('legend',null,t('Nye udgaver')),picks.map(function(p){
     var radio=el('input',{type:'radio',name:'caUpdate',value:p[0],checked:mode===p[0],onchange:function(){mode=p[0]}});
     return el('label',{class:'choice'},radio,el('span',null,el('b',null,t(p[1])),el('small',null,t(p[2]))));
   }));
   var good=a.last_good;
   var facts=el('ul',{class:'ca-facts'},
-    el('li',null,el('b',null,t('Sidste gode kopi')),!good?t('Der er ingen endnu.'):!good.there?t('Kopien fra {0} kan ikke findes. Er drevet sat i?',careWhen(good.at)):
-      t(good.second?'{0}, {1} på {2} og en ekstra kopi':'{0}, {1} på {2}',careWhen(good.at),KW.size(good.size),good.place_name)),
-    a.last_result?el('li',null,el('b',null,t('Sidste forsøg')),careWhen(a.last_result.at)+': '+KW.say(a.last_result.text)):null,
+    el('li',null,el('b',null,t('Sidste gode backup')),!good?t('Der er ingen endnu.'):!good.there?t('Backuppen fra {0} kan ikke findes. Er drevet sat i?',careWhen(good.at)):
+      t(good.second?'{0}, {1} på {2} og en ekstra backup':'{0}, {1} på {2}',careWhen(good.at),KW.size(good.size),good.place_name)),
+    a.last_result?el('li',null,el('b',null,t('Sidste forsøg')),careWhen(a.last_result.at)+': '+careSay(a.last_result.text)):null,
     a.update!=='off'?el('li',null,el('b',null,t('Sidst set efter')),!a.checked?t('Vi ved ikke, om der er en ny udgave.'):
-      careWhen(a.checked)+': '+(a.available===true?t('Ny udgave klar'):a.available===false?t('Ingen ny udgave'):t('Vi ved ikke, om der er en ny udgave.'))+(a.note?'. '+KW.say(a.note):'')):null,
-    a.proof?el('li',null,el('b',null,t('Læseprøve')),careWhen(a.proof.at)+': '+KW.say(a.proof.text)):null);
-  var copies=el('div',null,checking(t('Henter kopierne…')));
+      careWhen(a.checked)+': '+(a.available===true?t('Ny udgave klar'):a.available===false?t('Ingen ny udgave'):t('Vi ved ikke, om der er en ny udgave.'))+(a.note?'. '+careSay(a.note):'')):null,
+    a.proof?el('li',null,el('b',null,t('Læseprøve')),careWhen(a.proof.at)+': '+careSay(a.proof.text)):null);
+  var copies=el('div',null,checking(t('Henter backupperne…')));
   var yes=el('button',{type:'button',class:'btn primary'},t('Gem'));
   var cancel=el('button',{type:'button',class:'btn'},t('Annullér'));
   var d=KW.dialog({title:t('Automatisk pleje af {0}',a.name),body:[
-    el('div',{class:'ca-set'},el('div',null,el('b',null,t('Kopi hver nat')),el('small',null,t('Appen stopper kort, mens kopien tages. Dine egne filer i delte mapper er ikke med.'))),sw),
-    group,facts,el('div',{class:'st-part'},el('h3',null,t('Kopier fra natten')),copies)],foot:[cancel,yes]});
+    el('div',{class:'ca-set'},el('div',null,el('b',null,t('Backup hver nat')),el('small',null,t('Appen stopper kort, mens backuppen tages. Dine egne filer i delte mapper er ikke med.'))),sw),
+    group,facts,el('div',{class:'st-part'},el('h3',null,t('Backups fra natten')),copies)],foot:[cancel,yes]});
   cancel.addEventListener('click',d.close);
   yes.addEventListener('click',function(){
     d.close();
@@ -105,7 +118,7 @@ function careDialog(id){
   get('/api/care/backups?id='+encodeURIComponent(id)).then(function(r){
     var found=list(r.backups);
     copies.replaceChildren();
-    if(!found.length){copies.appendChild(el('p',{class:'muted'},t('Der er ingen kopier endnu.')));return}
+    if(!found.length){copies.appendChild(el('p',{class:'muted'},t('Der er ingen backups endnu.')));return}
     found.forEach(function(b){
       copies.appendChild(el('div',{class:'ap-item'},el('div',null,el('b',null,careWhen(b.time)),el('small',null,KW.size(b.size)+' · '+b.place_name)),
         button(t('Gendan'),'arrow-back-up',function(){
@@ -136,14 +149,14 @@ function careSettings(){
   var cancel=el('button',{type:'button',class:'btn'},t('Annullér'));
   var orphans=list(c.orphans);
   var d=KW.dialog({title:t('Indstillinger for plejen'),sub:t('Gælder alle apps, der passes automatisk.'),body:[
-    field(t('Hvor skal kopierne ligge?'),where,t('En kopi på samme drev som appen hjælper ikke, hvis det drev går i stykker.')),
-    field(t('Ekstra kopi på et andet drev'),second),
-    el('div',{class:'ca-two'},field(t('Gem en kopi pr. dag i'),daily,t('dage')),field(t('Og en pr. uge i'),weekly,t('uger')),field(t('Start klokken'),hour)),
-    el('label',{class:'choice'},proof,el('span',null,el('b',null,t('Læseprøve hver måned')),el('small',null,t('Den nyeste kopi læses igennem, så det vises, hvis den er ødelagt. Der gendannes ikke noget på prøve.')))),
-    orphans.length?el('div',{class:'st-part'},el('h3',null,t('Kopier fra fjernede apps')),orphans.map(function(o){
+    field(t('Hvor skal backupperne ligge?'),where,t('En backup på samme drev som appen hjælper ikke, hvis det drev går i stykker.')),
+    field(t('Ekstra backup på et andet drev'),second),
+    el('div',{class:'ca-two'},field(t('Gem en backup pr. dag i'),daily,t('dage')),field(t('Og en pr. uge i'),weekly,t('uger')),field(t('Start klokken'),hour)),
+    el('label',{class:'choice'},proof,el('span',null,el('b',null,t('Læseprøve hver måned')),el('small',null,t('Den nyeste backup læses igennem, så det vises, hvis den er ødelagt. Der gendannes ikke noget på prøve.')))),
+    orphans.length?el('div',{class:'st-part'},el('h3',null,t('Backups fra fjernede apps')),orphans.map(function(o){
       return el('div',{class:'ap-item'},el('div',null,el('b',null,o.id),el('small',null,t('{0} på {1}, {2}',KW.size(o.size),o.place,careWhen(o.time)))),
         button(t('Slet for altid'),'trash',function(){
-          ask({title:t('Slet kopierne af {0} for altid?',o.id),text:t('Dataene kan ikke hentes tilbage bagefter.'),button:t('Slet for altid'),check:t('Ja, slet dataene'),danger:true})
+          ask({title:t('Slet backupperne af {0} for altid?',o.id),text:t('Dataene kan ikke hentes tilbage bagefter.'),button:t('Slet for altid'),check:t('Ja, slet dataene'),danger:true})
             .then(function(sure){if(sure){d.close();careSave({do:'care',verb:'forget',name:o.id},t('Dataene er slettet.'))}});
         },'danger quiet'));
     })):null],foot:[cancel,yes]});
@@ -158,8 +171,8 @@ function carePick(){
   var rows=list(S.care.apps);
   var d=KW.dialog({title:t('Vælg apps til automatisk pleje'),sub:t('Alt er slået fra, indtil du slår det til.'),body:[
     rows.length?rows.map(function(a){
-      var what=[a.backup?t('Kopi hver nat'):'',a.update==='auto'?t('Opdateres om natten'):a.update==='tell'?t('Siger til om nye udgaver'):''].filter(Boolean).join(' · ');
-      return el('div',{class:'ap-item'},el('div',null,el('b',null,a.name),el('small',null,!a.eligible?KW.say(a.why):what||t('Slået fra'))),
+      var what=[a.backup?t('Backup hver nat'):'',a.update==='auto'?t('Opdateres om natten'):a.update==='tell'?t('Siger til om nye udgaver'):''].filter(Boolean).join(' · ');
+      return el('div',{class:'ap-item'},el('div',null,el('b',null,a.name),el('small',null,!a.eligible?careSay(a.why):what||t('Slået fra'))),
         a.eligible?button(t('Vælg'),null,function(){d.close();careDialog(a.id)}):null);
     }):el('p',{class:'muted'},t('Der er ingen apps, der kan passes endnu.'))]});
 }
@@ -171,7 +184,7 @@ function careNight(n,first){
   var kind=bad?'warn':!n.finished?'unk':'ok';
   return el('details',{class:'ca-night',open:first&&bad>0},el('summary',null,KW.shape(kind),el('b',null,careWhen(n.started)),el('small',null,head)),
     el('ul',null,rows.map(function(r){
-      return el('li',null,KW.shape(r.ok?'ok':'bad'),el('span',null,r.app?careName(r.app)+': ':'',KW.say(r.text)));
+      return el('li',null,KW.shape(r.ok?'ok':'bad'),el('span',null,r.app?careName(r.app)+': ':'',careSay(r.text)));
     })));
 }
 function careSection(){
@@ -182,24 +195,24 @@ function careSection(){
   var names=function(test){return apps.filter(test).map(function(a){return a.name}).join(', ')};
   var head={action:c.enabled||list(c.orphans).length?button(t('Indstillinger'),'settings',careSettings):null};
   if(!c.enabled)return KW.section(t('Automatisk pleje'),head,
-    el('p',{class:'ca-lead'},t('Slået fra. Kiosk Warden kan tage en kopi af dine apps hver nat, sige til, når der er en ny udgave, og opdatere om natten.')),
+    el('p',{class:'ca-lead'},t('Slået fra. Kiosk Warden kan tage en backup af dine apps hver nat, sige til, når der er en ny udgave, og opdatere om natten.')),
     el('div',{class:'ca-acts'},button(t('Vælg apps'),'shield-check',carePick)));
   var copies=names(function(a){return a.eligible&&a.backup}),autos=names(function(a){return a.eligible&&a.update==='auto'});
   var lacking=names(function(a){return a.eligible&&a.backup&&(!a.last_good||!a.last_good.there)});
   var banners=[
     c.running?el('div',{class:'banner info'},KW.shape('act'),el('div',{role:'status'},el('b',null,t(c.running.what==='care-check'?'Der ses efter nye udgaver':'Plejen kører nu')),
-      el('div',null,(c.running.app?careName(c.running.app)+': ':'')+KW.say(c.running.step)))):null,
-    c.blocked&&!c.running?el('div',{class:'banner info'},KW.shape('off'),el('div',null,t('Plejen venter: {0}.',KW.say(c.blocked)))):null,
-    c.timer!=='ok'?el('div',{class:'banner bad'},KW.shape('bad'),el('div',null,t('Natplanen kører ikke, så der tages ingen kopier af sig selv. Åbn en app under Vælg apps, og tryk Gem.'))):null,
-    lacking?el('div',{class:'banner warn'},KW.shape('warn'),el('div',null,t('Ingen god kopi endnu af: {0}',lacking))):null,
+      el('div',null,(c.running.app?careName(c.running.app)+': ':'')+careSay(c.running.step)))):null,
+    c.blocked&&!c.running?el('div',{class:'banner info'},KW.shape('off'),el('div',null,t('Plejen venter: {0}.',careSay(c.blocked)))):null,
+    c.timer!=='ok'?el('div',{class:'banner bad'},KW.shape('bad'),el('div',null,t('Natplanen kører ikke, så der tages ingen backups af sig selv. Åbn en app under Vælg apps, og tryk Gem.'))):null,
+    lacking?el('div',{class:'banner warn'},KW.shape('warn'),el('div',null,t('Ingen god backup endnu af: {0}',lacking))):null,
     list(c.missing).length?el('div',{class:'banner warn'},KW.shape('warn'),el('div',null,t('Et sted er væk: {0}. Er drevet sat i?',list(c.missing).map(function(p){return p.name||p.id}).join(', ')))):null];
   var nights=list(c.nights);
   return KW.section(t('Automatisk pleje'),head,
     el('p',{class:'ca-lead'},[c.late?t('En nat mangler. Den tages, så snart der er ro.'):c.next?t('Næste gang: {0}.',careWhen(c.next)):'',
-      copies?t('Kopi hver nat: {0}.',copies):'',autos?t('Opdateres om natten: {0}.',autos):''].filter(Boolean).join(' ')),
+      copies?t('Backup hver nat: {0}.',copies):'',autos?t('Opdateres om natten: {0}.',autos):''].filter(Boolean).join(' ')),
     banners,
     el('div',{class:'ca-acts'},button(t('Vælg apps'),'shield-check',carePick),
-      button(t('Kør nu'),'player-play',function(){ask({title:t('Kør plejen nu?'),text:t('Apps med kopi stopper kort, en ad gangen. Apps, der opdateres om natten, opdateres også nu.'),button:t('Kør nu')}).then(function(y){if(y)careStart('run',t('Startet. Du kan følge med her på siden.'))})},'',!!c.running||!!c.blocked),
+      button(t('Kør nu'),'player-play',function(){ask({title:t('Kør plejen nu?'),text:t('Apps med backup stopper kort, en ad gangen. Apps, der opdateres om natten, opdateres også nu.'),button:t('Kør nu')}).then(function(y){if(y)careStart('run',t('Startet. Du kan følge med her på siden.'))})},'',!!c.running||!!c.blocked),
       button(t('Se efter nye udgaver'),'refresh',function(){careStart('check',t('Startet. Du kan følge med her på siden.'))},'',!!c.running||!!c.blocked)),
     nights.length?nights.map(function(n,i){return careNight(n,i===0)}):el('p',{class:'muted'},t('Der er ikke kørt nogen nat endnu.')));
 }
@@ -209,40 +222,40 @@ function care(){KW.region($('apCare'),[S.care,S.careErr,S.appsOld],careSection)}
 EN = {
     "ukendt tidspunkt": "unknown time",
     "Ny udgave klar": "New version ready",
-    "Ingen god kopi endnu": "No good copy yet",
-    "Sidste gode kopi kan ikke findes": "The last good copy cannot be found",
-    "Sidste gode kopi: {0}": "Last good copy: {0}",
+    "Ingen god backup endnu": "No good backup yet",
+    "Sidste gode backup kan ikke findes": "The last good backup cannot be found",
+    "Sidste gode backup: {0}": "Last good backup: {0}",
     "Sidste forsøg lykkedes ikke": "The last attempt did not succeed",
     "Automatisk pleje": "Automatic care",
     "Automatisk pleje af {0}": "Automatic care of {0}",
     "Luk": "Close",
-    "Kopi hver nat": "Copy every night",
+    "Backup hver nat": "Backup every night",
     "Gør ingenting": "Do nothing",
     "Kiosk Warden ser ikke efter nye udgaver.": "Kiosk Warden does not look for new versions.",
     "Sig til, når der er en ny": "Tell me when there is a new one",
     "Der bliver kun set efter. Intet hentes.": "It only looks. Nothing is downloaded.",
     "Opdatér om natten": "Update at night",
-    "Der tages altid en kopi først. Bliver den nye udgave ikke ved med at køre, kommer den gamle tilbage.":
-        "A copy is always taken first. If the new version does not keep running, the old one comes back.",
+    "Der tages altid en backup først. Bliver den nye udgave ikke ved med at køre, kommer den gamle tilbage.":
+        "A backup is always taken first. If the new version does not keep running, the old one comes back.",
     "Nye udgaver": "New versions",
-    "Sidste gode kopi": "Last good copy",
+    "Sidste gode backup": "Last good backup",
     "Der er ingen endnu.": "There is none yet.",
-    "Kopien fra {0} kan ikke findes. Er drevet sat i?": "The copy from {0} cannot be found. Is the drive connected?",
-    "{0}, {1} på {2} og en ekstra kopi": "{0}, {1} on {2} and an extra copy",
+    "Backuppen fra {0} kan ikke findes. Er drevet sat i?": "The backup from {0} cannot be found. Is the drive connected?",
+    "{0}, {1} på {2} og en ekstra backup": "{0}, {1} on {2} and an extra backup",
     "{0}, {1} på {2}": "{0}, {1} on {2}",
     "Sidste forsøg": "Last attempt",
     "Sidst set efter": "Last looked",
     "Vi ved ikke, om der er en ny udgave.": "We do not know whether there is a new version.",
     "Ingen ny udgave": "No new version",
     "Læseprøve": "Read test",
-    "Henter kopierne…": "Loading the copies…",
+    "Henter backupperne…": "Loading the backups…",
     "Gem": "Save",
     "Annullér": "Cancel",
-    "Appen stopper kort, mens kopien tages. Dine egne filer i delte mapper er ikke med.":
-        "The app stops briefly while the copy is made. Your own files in shared folders are not included.",
-    "Kopier fra natten": "Copies from the night",
+    "Appen stopper kort, mens backuppen tages. Dine egne filer i delte mapper er ikke med.":
+        "The app stops briefly while the backup is made. Your own files in shared folders are not included.",
+    "Backups fra natten": "Backups from the night",
     "Gemt.": "Saved.",
-    "Der er ingen kopier endnu.": "There are no copies yet.",
+    "Der er ingen backups endnu.": "There are no backups yet.",
     "Gendan": "Restore",
     "Gendan {0}?": "Restore {0}?",
     "Appen stoppes et øjeblik, og dens data skiftes ud med backuppen fra {0}. Det, der er sket siden, går tabt.":
@@ -253,22 +266,22 @@ EN = {
     "Indstillinger": "Settings",
     "Indstillinger for plejen": "Settings for automatic care",
     "Gælder alle apps, der passes automatisk.": "Applies to all apps that are cared for automatically.",
-    "Hvor skal kopierne ligge?": "Where should the copies be kept?",
-    "En kopi på samme drev som appen hjælper ikke, hvis det drev går i stykker.":
-        "A copy on the same drive as the app does not help if that drive breaks.",
-    "Ekstra kopi på et andet drev": "Extra copy on another drive",
-    "Gem en kopi pr. dag i": "Keep one copy a day for",
+    "Hvor skal backupperne ligge?": "Where should the backups be kept?",
+    "En backup på samme drev som appen hjælper ikke, hvis det drev går i stykker.":
+        "A backup on the same drive as the app does not help if that drive breaks.",
+    "Ekstra backup på et andet drev": "Extra backup on another drive",
+    "Gem en backup pr. dag i": "Keep one backup a day for",
     "dage": "days",
     "Og en pr. uge i": "And one a week for",
     "uger": "weeks",
     "Start klokken": "Start at",
     "Læseprøve hver måned": "Read test every month",
-    "Den nyeste kopi læses igennem, så det vises, hvis den er ødelagt. Der gendannes ikke noget på prøve.":
-        "The newest copy is read through, so it shows if it is damaged. Nothing is restored as a trial.",
-    "Kopier fra fjernede apps": "Copies from removed apps",
+    "Den nyeste backup læses igennem, så det vises, hvis den er ødelagt. Der gendannes ikke noget på prøve.":
+        "The newest backup is read through, so it shows if it is damaged. Nothing is restored as a trial.",
+    "Backups fra fjernede apps": "Backups from removed apps",
     "{0} på {1}, {2}": "{0} on {1}, {2}",
     "Slet for altid": "Delete for good",
-    "Slet kopierne af {0} for altid?": "Delete the copies of {0} for good?",
+    "Slet backupperne af {0} for altid?": "Delete the backups of {0} for good?",
     "Dataene kan ikke hentes tilbage bagefter.": "The data cannot be brought back afterwards.",
     "Ja, slet dataene": "Yes, delete the data",
     "Dataene er slettet.": "The data has been deleted.",
@@ -285,34 +298,34 @@ EN = {
     "{0} ting lykkedes ikke": "{0} things did not succeed",
     "Blev ikke færdig": "Did not finish",
     "Vi ved ikke, hvordan plejen står: {0}": "We do not know how automatic care stands: {0}",
-    "Slået fra. Kiosk Warden kan tage en kopi af dine apps hver nat, sige til, når der er en ny udgave, og opdatere om natten.":
-        "Turned off. Kiosk Warden can copy your apps every night, tell you when there is a new version, and update at night.",
+    "Slået fra. Kiosk Warden kan tage en backup af dine apps hver nat, sige til, når der er en ny udgave, og opdatere om natten.":
+        "Turned off. Kiosk Warden can back up your apps every night, tell you when there is a new version, and update at night.",
     "Vælg apps": "Choose apps",
     "Der ses efter nye udgaver": "Looking for new versions",
     "Plejen kører nu": "Automatic care is running",
     "Plejen venter: {0}.": "Automatic care is waiting: {0}.",
-    "Natplanen kører ikke, så der tages ingen kopier af sig selv. Åbn en app under Vælg apps, og tryk Gem.":
-        "The nightly schedule is not running, so no copies are made by themselves. Open an app under Choose apps, and press Save.",
-    "Ingen god kopi endnu af: {0}": "No good copy yet of: {0}",
+    "Natplanen kører ikke, så der tages ingen backups af sig selv. Åbn en app under Vælg apps, og tryk Gem.":
+        "The nightly schedule is not running, so no backups are made by themselves. Open an app under Choose apps, and press Save.",
+    "Ingen god backup endnu af: {0}": "No good backup yet of: {0}",
     "Et sted er væk: {0}. Er drevet sat i?": "A place is missing: {0}. Is the drive connected?",
     "En nat mangler. Den tages, så snart der er ro.": "A night is missing. It is made up as soon as things are calm.",
     "Næste gang: {0}.": "Next time: {0}.",
-    "Kopi hver nat: {0}.": "Copy every night: {0}.",
+    "Backup hver nat: {0}.": "Backup every night: {0}.",
     "Opdateres om natten: {0}.": "Updated at night: {0}.",
     "Kør nu": "Run now",
     "Kør plejen nu?": "Run automatic care now?",
-    "Apps med kopi stopper kort, en ad gangen. Apps, der opdateres om natten, opdateres også nu.":
-        "Apps with copies stop briefly, one at a time. Apps that are updated at night are updated now too.",
+    "Apps med backup stopper kort, en ad gangen. Apps, der opdateres om natten, opdateres også nu.":
+        "Apps with backups stop briefly, one at a time. Apps that are updated at night are updated now too.",
     "Startet. Du kan følge med her på siden.": "Started. You can follow it on this page.",
     "Se efter nye udgaver": "Look for new versions",
     "Der er ikke kørt nogen nat endnu.": "No night has run yet.",
     # what the helper wrote about a night
-    "Kopi gemt på {0}": "Copy saved on {0}",
-    "Kopi gemt på {0} og {1}": "Copy saved on {0} and {1}",
-    "Kopi gemt på {0}, men den ekstra kopi lykkedes ikke: {1}": "Copy saved on {0}, but the extra copy did not succeed: {1}",
+    "Backup gemt på {0}": "Backup saved on {0}",
+    "Backup gemt på {0} og {1}": "Backup saved on {0} and {1}",
+    "Backup gemt på {0}, men den ekstra backup lykkedes ikke: {1}": "Backup saved on {0}, but the extra backup did not succeed: {1}",
     "{0} er det samme drev som {1}": "{0} is the same drive as {1}",
-    "Ingen kopi: {0}": "No copy made: {0}",
-    "Ikke opdateret, fordi der ikke kunne tages en kopi først": "Not updated, because a copy could not be made first",
+    "Ingen backup: {0}": "No backup made: {0}",
+    "Ikke opdateret, fordi der ikke kunne tages en backup først": "Not updated, because a backup could not be made first",
     "Ikke opdateret: appen kører ikke, så en ny udgave kan ikke afprøves": "Not updated: the app is not running, so a new version cannot be tried",
     "Ikke opdateret: der er ikke ledig hukommelse ud over reservens plads": "Not updated: there is no free memory beyond the standby's share",
     "Opdateret og kører": "Updated and running",
@@ -326,17 +339,17 @@ EN = {
     "Stoppet, fordi reserven skal bruge maskinen. Resten tages, når reserven er i ro igen.":
         "Stopped, because the standby needs the machine. The rest is done when the standby is quiet again.",
     "Uventet fejl. Se jobbets log.": "Unexpected error. See the job's log.",
-    "Kopien kunne læses igennem og er uændret": "The copy could be read through and is unchanged",
-    "Kopien kunne læses igennem": "The copy could be read through",
-    "Kopien på {0} kunne ikke læses: {1}": "The copy on {0} could not be read: {1}",
-    "Kopien er ændret eller beskadiget": "The copy has been changed or is damaged",
-    "Kopien er ændret eller beskadiget. Vælg en anden.": "The copy has been changed or is damaged. Choose another.",
-    "Kopien kan ikke læses": "The copy cannot be read",
-    "Docker svarer ikke": "Docker is not answering",
+    "Backuppen kunne læses igennem og er uændret": "The backup could be read through and is unchanged",
+    "Backuppen kunne læses igennem": "The backup could be read through",
+    "Backuppen på {0} kunne ikke læses: {1}": "The backup on {0} could not be read: {1}",
+    "Backuppen er ændret eller beskadiget": "The backup has been changed or is damaged",
+    "Backuppen er ændret eller beskadiget. Vælg en anden.": "The backup has been changed or is damaged. Choose another.",
+    "Backuppen kan ikke læses": "The backup cannot be read",
+    "Docker svarer ikke": "Docker does not answer",
     "Kilden svarede ikke med en udgave": "The source did not answer with a version",
     "Kilden siger, at der er spurgt for tit": "The source says it was asked too often",
-    "Kopien blev ikke magen til originalen": "The copy did not turn out identical to the original",
-    "Kopien kunne ikke skrives": "The copy could not be written",
+    "Backuppen blev ikke magen til originalen": "The backup did not turn out identical to the original",
+    "Backuppen kunne ikke skrives": "The backup could not be written",
     "Disken blev fuld under kopieringen": "The disk filled up while copying",
     "Der ligger allerede en anden fil med samme navn": "Another file with the same name is already there",
     "Der kom ingen ny sikkerhedskopi": "No new backup came out of it",
@@ -346,7 +359,10 @@ EN = {
     "Appen er låst til en bestemt udgave": "The app is locked to one particular version",
     "Appen har ingen container at sammenligne med": "The app has no container to compare with",
     "Ser efter en ny udgave": "Looking for a new version",
-    "Læser kopien igennem": "Reading the copy through",
-    "Henter kopien frem": "Fetching the copy",
+    "Læser backuppen igennem": "Reading the backup through",
+    "Henter backuppen frem": "Fetching the backup",
     "Ikke alt lykkedes. Se Automatisk pleje.": "Not everything succeeded. See Automatic care.",
 }
+# why a backup or an update was refused: the words the apps already have
+for _words in (api_areas.EN, api_apps.EN):
+    EN.update({k: v for k, v in _words.items() if k not in EN})

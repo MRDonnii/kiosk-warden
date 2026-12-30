@@ -31,21 +31,21 @@ def scene_state(scene):
                                             "place_name": "Data", "there": True, "second": second}
     said = lambda age, ok, text: {"kind": "backup", "ok": ok, "text": text, "at": now - age}
     apps = [app("jellyfin", "Jellyfin", True, "auto", last_good=None if off else good(9 * hour, 1_240_000_000, True),
-                last_result=None if off else said(9 * hour, True, "Kopi gemt på Data og Systemdisken"),
-                proof=None if off else {"ok": True, "at": now - 12 * 24 * hour, "text": "Kopien kunne læses igennem og er uændret"},
+                last_result=None if off else said(9 * hour, True, "Backup gemt på Data og Systemdisken"),
+                proof=None if off else {"ok": True, "at": now - 12 * 24 * hour, "text": "Backuppen kunne læses igennem og er uændret"},
                 available=False, checked=now - 9 * hour),
             app("paperless", "Paperless", True, "tell", available=None if off else True, checked=now - 9 * hour),
             app("uptimekuma", "Uptime Kuma"),
             app("vaultwarden", "Vaultwarden", True, "off",
-                last_result=None if off else said(9 * hour, False, "Ingen kopi: Der er for lidt plads på Data: 3.1 GB ledig. Der skal være mindst 5 GB.")),
+                last_result=None if off else said(9 * hour, False, "Ingen backup: Der er for lidt plads på Data: 3.1 GB ledig. Der skal være mindst 5 GB.")),
             app("homeassistant", "Home Assistant (reserve)")]
     apps[-1].update(eligible=False, why="Appen er en reserve og passes ikke automatisk", backup=False)
-    results = [{"kind": "backup", "app": "jellyfin", "ok": True, "text": "Kopi gemt på Data og Systemdisken", "at": now - 9 * hour},
+    results = [{"kind": "backup", "app": "jellyfin", "ok": True, "text": "Backup gemt på Data og Systemdisken", "at": now - 9 * hour},
                {"kind": "update", "app": "jellyfin", "ok": True, "text": "Opdateret og kører", "at": now - 9 * hour},
                {"kind": "new-version", "app": "paperless", "ok": True, "text": "Der er en ny udgave klar", "at": now - 9 * hour},
-               {"kind": "backup", "app": "paperless", "ok": True, "text": "Kopi gemt på Data", "at": now - 9 * hour},
+               {"kind": "backup", "app": "paperless", "ok": True, "text": "Backup gemt på Data", "at": now - 9 * hour},
                {"kind": "backup", "app": "vaultwarden", "ok": False,
-                "text": "Ingen kopi: Der er for lidt plads på Data: 3.1 GB ledig. Der skal være mindst 5 GB.", "at": now - 9 * hour}]
+                "text": "Ingen backup: Der er for lidt plads på Data: 3.1 GB ledig. Der skal være mindst 5 GB.", "at": now - 9 * hour}]
     nights = [] if off else [{"id": "n1", "started": now - 9 * hour, "finished": now - 9 * hour + 400, "results": results},
                              {"id": "n2", "started": now - 33 * hour, "finished": now - 33 * hour + 300, "results": results[:2]}]
     return {"ok": True, "enabled": not off,
@@ -63,6 +63,10 @@ def helper(args, state):
     scene = os.environ.get("CARE_SCENE", "on")
     if args == ["care", "status"]:
         return scene_state(scene)
+    if args == ["care", "brief"]:
+        on = scene != "off"
+        return {"ok": True, "enabled": on, "backups": 3 if on else 0, "wrong": ["Vaultwarden"] if on else [], "none_yet": 1 if on else 0,
+                "oldest": int(time.time()) - 9 * 3600 if on else None, "new": ["Paperless"] if on else [], "unsure": False, "late": False}
     if args[1] == "backups":
         now = int(time.time())
         return {"ok": True, "backups": [{"file": f"2026122{d}-030000.tar.gz", "size": 1_200_000_000 - d * 1_000_000,

@@ -57,7 +57,7 @@ class Page(unittest.TestCase):
         source = (ROOT / "rootsrc" / "71_care.py").read_text(encoding="utf-8")
         english = {**api_areas.EN, **page_store.EN}  # everything the store page can translate with
         said = re.findall(r'(?:Refused|CareLimit|CareStop)\("([^"{]+)"\)', source)
-        said += re.findall(r'"((?:Sprunget|Ikke |Den |Der |Kopien|Appen|Reserven|Det )[^"{]*)"', source)
+        said += re.findall(r'"((?:Sprunget|Ikke |Den |Der |Backuppen|Appen|Reserven|Det )[^"{]*)"', source)
         missing = sorted({s for s in said if re.search("[a-zæøå] ", s) and s not in english
                           and not any(k.startswith(s) for k in english)})
         self.assertEqual(missing, [])

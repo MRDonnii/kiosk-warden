@@ -27,6 +27,15 @@ def get_summary(_query):
     return {"ok": True, **servers.store().summary()}, 200
 
 
+def get_brief():
+    store = servers.store()
+    count, own = store.summary(), store.status()["machines"]
+    return {"watching": count["watching"], "total": count["total"], "up": count["up"], "unknown": count["unknown"],
+            "down": count["names_down"], "trouble": count["trouble"],
+            # the user's own machines; the main server and the witness are told about by the standby
+            "own_down": [m["name"] for m in own if m["state"] == "down"], "own_unknown": [m["name"] for m in own if m["state"] == "unknown"]}
+
+
 def peer(client, key):
     """GET /api/servers/peer, asked by another Kiosk Warden without a login: (answer, status)."""
     client = str(client).split("%")[0]

@@ -73,9 +73,8 @@ def seed(store):
     store.save_history(force=True)
 
 
-if __name__ == "__main__":
-    install()
-    # the standby's own configuration, as the fake machine writes it, gets a main server and a witness
+def with_standby():
+    """The standby's own configuration, as the fake machine writes it, gets a main server and a witness."""
     import json
     import fake_machine
     real_dump = json.dump
@@ -87,4 +86,9 @@ if __name__ == "__main__":
         real_dump(data, fh, **kwargs)
 
     fake_machine.json.dump = dump
+
+
+if __name__ == "__main__":
+    install()
+    with_standby()
     sys.exit(serve_demo.main() or 0)

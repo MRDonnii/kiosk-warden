@@ -248,7 +248,7 @@ def helper(args, state):
     if args[:2] == ["demo", "scene"]:
         state["disks_demo"] = scene_state(args[2])
         state["list"]["jobs"] = []
-        state["list"]["version"] = 8 if args[2] == "old" else 10
+        state["list"]["version"] = 8 if args[2] == "old" else 11
         fake_machine.save(state)
         return {"ok": True}
     demo = state.setdefault("disks_demo", scene_state(os.environ.get("DISKS_SCENE") or "normal"))

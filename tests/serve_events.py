@@ -35,6 +35,8 @@ def example(now):
         "standby": {"history": [{"what": "takeover", "state": "ok", "started": now - 5 * day, "finished": now - 5 * day + 90},
                                 {"what": "giveback", "state": "ok", "started": now - 5 * day + 2 * hour, "finished": now - 5 * day + 2 * hour + 60}],
                     "tests": [{"name": "Zigbee2MQTT", "id": "zigbee-reserve", "ok": True, "at": now - 3 * day}], "hold": None, "busy": False},
+        "care": [{"kind": "update", "app": "jellyfin", "name": "Jellyfin", "ok": True, "text": "Opdateret og kører", "at": now - 9 * hour},
+                 {"kind": "backup", "app": "vaultwarden", "name": "Vaultwarden", "ok": False, "text": "Der er for lidt plads på Data", "at": now - 9 * hour + 60}],
         "containers": [{"name": "uptime", "restarts": 3, "started": iso(now - 5 * 60), "running": False}],
         "main": {"state": "up", "name": "Hovedserveren", "since": now - 5 * day + 2 * hour - 120},
         "places": [{"id": "system", "name": "Systemdisken", "state": "ok"}, {"id": "data", "name": "Data", "state": "full"}],

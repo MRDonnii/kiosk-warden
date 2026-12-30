@@ -39,7 +39,8 @@ class LayoutTest(Base):
         now = api_home.load()
         self.assertEqual((now["rev"], now["broken"], now["layout"]["order"]), (0, False, []))
         cards = now["layout"]["cards"]
-        self.assertEqual([name for name, on in cards.items() if on], ["screen", "reserve", "memory", "disk"])
+        self.assertEqual([name for name, on in cards.items() if on], ["screen", "reserve", "memory", "disk", "servers", "care"])
+        # the last two only show once watching or care has been turned on (see page_home.JS)
 
     def test_saved_arrangement_comes_back(self):
         layout = {"order": ["f:fold0001", "app:plex", "s:abcd1234", "page:vms"], "hidden": ["app:x"],

@@ -311,13 +311,17 @@ def _load_json(path, limit=1024 * 1024):
     return (data, True) if isinstance(data, dict) else ({}, False)
 
 
-def _save_json(path, data):
+def _save_json(path, data, keep=False):
+    """keep: written all the way to the disk first, for what cannot be made again after a power cut."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     temp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(data, fh, separators=(",", ":"))
+            if keep:
+                fh.flush()
+                os.fsync(fh.fileno())
         os.replace(temp, path)
     finally:
         if os.path.exists(temp):
@@ -455,6 +459,7 @@ class Store:
         self.records = {k: v for k, v in kept.items() if isinstance(v, dict) and isinstance(v.get("slots"), dict)}
         self.stats, self.counters, self.local = {}, {}, None
         self.busy, self.saved_at, self.asked_at, self._standby = {}, 0, 0, (0, False)
+        self.status_path, self.told = os.path.join(directory, "servers-status.json"), (0, None)
         self.pool = self.thread = None
         self.wake = threading.Event()
 
@@ -478,7 +483,7 @@ class Store:
                 raise Bad(BROKEN_FILE)
             answer = edit(conf)
             try:
-                _save_json(self.path, conf)
+                _save_json(self.path, conf, keep=True)
             except OSError:
                 raise Bad(NO_WRITE) from None
             return answer
@@ -522,6 +527,7 @@ class Store:
 
     def watch(self, on):
         self._change(lambda conf: conf.update(watch=bool(on)))
+        self.tell(force=True)
         if on:
             self.start()
         self.wake.set()
@@ -573,8 +579,10 @@ class Store:
         return value
 
     def look(self, row, check):
-        if row.get("auto") == "main" and self.standing_by() is True:
-            return result("unknown", "standby")
+        if row.get("auto") == "main":
+            standing = self.standing_by()
+            if standing is not False:  # not knowing is not "no": the answer could be the standby's own
+                return result("unknown", "standby" if standing else "standby_unknown")
         address, why = resolve(check["host"])
         if address is None:
             return result("unknown", why)
@@ -696,6 +704,7 @@ class Store:
                         return
                 self.submit(self.due())
                 self.save_history()
+                self.tell()
             except Exception as error:  # noqa: BLE001 - one bad round must not end the watching
                 print(f"servers: {type(error).__name__}: {error}")
             self.wake.wait(10)
@@ -757,6 +766,25 @@ class Store:
                                    "has_key": bool(row["stats"].get("key")), "values": values,
                                    "tried": bool(stats)}})
         return {"watching": conf["watch"], "sharing": bool(conf["share"]), "broken": not conf["ok"], "machines": rows}
+
+    def status(self):
+        """The user's own machines and how each is, while they are watched: for messages, the list of events and the home
+        screen. The main server and the witness are told about by the standby's own part."""
+        view = self.view()
+        return {"watching": view["watching"], "at": int(self.clock()),
+                "machines": [{"id": r["id"], "name": r["name"], "state": r["state"], "since": int(r["since"]) if r["since"] else None}
+                             for r in view["machines"] if not r["auto"]] if view["watching"] else []}
+
+    def tell(self, force=False):
+        """Leaves the same in a small file for the phone messages (root reads it): when something changed, else seldom."""
+        try:
+            now = self.status()
+            at, before = self.told
+            if force or now["machines"] != before or self.clock() - at >= 300:
+                _save_json(self.status_path, now)
+                self.told = (self.clock(), now["machines"])
+        except OSError:
+            pass  # a full disk: the messages say that nobody has looked
 
     def summary(self):
         """For a status line elsewhere: counts, and the names of those that do not answer."""

@@ -42,8 +42,12 @@ function facts(d){
     list(f.all).forEach(function(a){
       if(a.kind==='stack'&&!a.job&&working.indexOf(a.id)<0&&['partial','restarting','missing'].indexOf(a.state)>=0)f.failed.push(a.name||a.id);
     });
-    list(sv.jobs).forEach(function(j){if(j.state==='failed'&&!seen[j.id]&&f.failed.indexOf(name(j.app))<0)f.failed.push(name(j.app))});
+    list(sv.jobs).forEach(function(j){if(j.state==='failed'&&j.app!=='disk-kw:care'&&!seen[j.id]&&f.failed.indexOf(name(j.app))<0)f.failed.push(name(j.app))});
   }
+  /* what the page Servere watches, and the automatic care of apps */
+  var away=f.ov.servers&&f.ov.servers.watching?f.ov.servers:{};
+  f.away=list(away.own_down);f.awayUnknown=list(away.own_unknown);
+  f.care=f.ov.care&&f.ov.care.enabled?list(f.ov.care.wrong):[];
   return f;
 }
 
@@ -75,11 +79,14 @@ function sentence(f){
   var w=res&&res.witness;
   if(w&&w.state!=='ok'&&list(res.items).every(function(i){return i.ready}))return ['warn',t('Reserven kræver opmærksomhed'),KW.say(w.text),[link('/reserve',t('Se reserven'),'primary')]];
   if(res&&res.ready===false)return ['warn',t('Reserven er ikke klar'),t('Alt kører lige nu, men reserven kan ikke tage helt over, hvis hovedserveren går ned.'),[link('/reserve',t('Se hvad der mangler'),'primary')]];
-  if(f.failed.length)return ['warn',f.failed.length===1?t('1 ting kræver noget af dig'):t('{0} ting kræver noget af dig',f.failed.length),f.failed.join(', '),[f.failedServices===f.failed.length?link('/machine#srv-services',t('Se tjenester'),'primary'):link('/apps',t('Se apps'),'primary')]];
+  var wrong=f.failed.concat(f.away.map(function(n){return t('{0} svarer ikke',n)}),f.care.map(function(n){return t('den automatiske pleje af {0}',n)}));
+  if(wrong.length)return ['warn',wrong.length===1?t('1 ting kræver noget af dig'):t('{0} ting kræver noget af dig',wrong.length),wrong.join(', '),[
+    !f.failed.length?f.away.length?link('/servers',t('Se servere'),'primary'):link('/store#mine',t('Se apps'),'primary'):f.failedServices===f.failed.length?link('/machine#srv-services',t('Se tjenester'),'primary'):link('/apps',t('Se apps'),'primary')]];
   if(!f.ov.health||(f.ov.health!=='ON'&&f.screen!=='off'))return ['unk',t('Vi ved ikke, om alt kører'),t('Der er ikke kommet en frisk melding fra skærmen endnu.'),[]];
   if(sv&&!sv.ok&&!sv.setup&&!sv.updating)return ['unk',t('Vi ved ikke, om alt kører'),t('Apps og tjenester svarer ikke lige nu: {0}',t(sv.error||'')),[link('/machine',t('Se maskinen'))]];
   if(sv&&sv.ok&&sv.helper_old)return ['act',t('Serverdelen venter på en opdatering'),t('Alt kører videre imens, men nye funktioner virker først, når den er opdateret.'),[link('/updates',t('Gå til Opdateringer'),'primary')]];
   if(f.appsUnread)return ['unk',t('Vi ved ikke, om alt kører'),t('Appene kan ikke læses lige nu.'),[link('/apps',t('Se apps'))]];
+  if(f.awayUnknown.length)return ['unk',t('Vi ved ikke, om alt kører'),t('Det kan ikke ses lige nu for: {0}.',f.awayUnknown.join(', ')),[link('/servers',t('Se servere'))]];
   var parts=[f.screen==='off'?t('Skærmen er slukket'):f.screen==='on'?t('Skærmen er tændt'):t('Skærmsiden virker')];
   if(main&&main.state==='up')parts.push(t('hovedserveren svarer'));
   if(res&&res.ready===true)parts.push(t('reserven kan tage over'));
@@ -117,6 +124,8 @@ KW.status={VERB:VERB,list:list,facts:facts,sentence:sentence,lamp:lamp};
 """
 
 EN = {
+    "{0} svarer ikke": "{0} does not answer", "den automatiske pleje af {0}": "the automatic care of {0}", "Se servere": "See servers",
+    "Det kan ikke ses lige nu for: {0}.": "It cannot be seen right now for: {0}.",
     'Reserven arbejder': 'The standby is working',
     'Appene kan ikke læses lige nu.': 'The apps cannot be read right now.',
     "Vi ved ikke, om reserven kører": "We do not know whether the standby is running", "Det kan ikke læses lige nu for: {0}.": "It cannot be read right now for: {0}.",

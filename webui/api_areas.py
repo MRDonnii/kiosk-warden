@@ -205,6 +205,18 @@ def peer(client, key):
     return call(module.peer, client, key)
 
 
+def attention():
+    """What the page Servere and the automatic care have to say on the home screen: {"servers", "care"}, None when not known."""
+    out = {}
+    for name, key, ask in (("api_servers", "servers", "get_brief"), ("api_care", "care", "brief")):
+        try:
+            out[key] = getattr(sys.modules[name], ask)() if name not in BROKEN else None
+        except Exception:  # noqa: BLE001 - the overview is shown whatever this does
+            traceback.print_exc()
+            out[key] = None
+    return out
+
+
 def start_servers(directory):
     """The watcher of the page "Servere"; it does nothing until the user has turned it on."""
     try:

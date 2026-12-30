@@ -428,7 +428,7 @@ class InstallTest(Machine):
         self.assertEqual(app["env"], {"GREETING": "hej", "API_TOKEN": None})
         self.assertNotIn("s3cret-value", json.dumps(listed))
         self.assertNotIn("s3cret-value", json.dumps(self.ok("app", "get", "web")))
-        self.assertEqual(listed["version"], 10)
+        self.assertEqual(listed["version"], 11)
 
     def test_names_warden_uses_itself_are_not_for_new_apps(self):
         for app_id in ("files", "filer", "delt", "share", "store", "feature", "vm", "vms", "vm-ha", "disk-usb"):

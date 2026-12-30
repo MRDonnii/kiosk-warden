@@ -27,7 +27,8 @@ MAX_PICTURES = 60
 MAX_SHORTCUTS, MAX_FOLDERS, MAX_KEYS = 40, 30, 300
 FETCH_SECONDS = 10
 
-CARDS = {"screen": True, "reserve": True, "memory": True, "disk": True, "load": False, "vms": False, "events": False}
+CARDS = {"screen": True, "reserve": True, "memory": True, "disk": True, "servers": True, "care": True,
+         "load": False, "vms": False, "events": False}
 KEY = re.compile(r"(?:(?:app|page):[A-Za-z0-9][A-Za-z0-9_.@:-]{0,127}|[sf]:[a-z0-9]{4,16})")
 ITEM = re.compile(r"[sf]:[a-z0-9]{4,16}")
 SHORT = re.compile(r"[a-z0-9]{4,16}")
@@ -272,6 +273,14 @@ def _addresses(host, port):
     return out
 
 
+def _hang_up(copy):
+    try:
+        copy.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    copy.close()
+
+
 def _request(url, deadline):
     """One GET to the address that was checked (a name cannot change in between): (status, location, body)."""
     parts = urllib.parse.urlsplit(url)
@@ -280,6 +289,10 @@ def _request(url, deadline):
     ip = _addresses(parts.hostname, port)[0]
     left = max(0.1, deadline - time.monotonic())
     sock = socket.create_connection((str(ip), port), timeout=min(left, 5))
+    # each read has its own limit; this one is for a server that sends a letter at a time for ever
+    guard = threading.Timer(max(0.1, deadline - time.monotonic()), _hang_up, (sock.dup(),))
+    guard.daemon = True
+    guard.start()
     try:
         if secure:
             context = ssl.create_default_context()
@@ -308,6 +321,8 @@ def _request(url, deadline):
                 body += piece
         return reply.status, reply.headers.get("Location"), bytes(body)
     finally:
+        guard.cancel()
+        guard.args[0].close()
         sock.close()
 
 

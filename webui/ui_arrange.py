@@ -75,12 +75,12 @@ dialog .hm-ghost{color:var(--ink)}
 
 JS = r"""
 /* ---------- what the user has arranged ---------- */
-var saved={layout:{order:[],hidden:[],folders:[],names:{},shortcuts:[],cards:{screen:true,reserve:true,memory:true,disk:true}},rev:0,broken:false};
+var saved={layout:{order:[],hidden:[],folders:[],names:{},shortcuts:[],cards:{screen:true,reserve:true,memory:true,disk:true,servers:true,care:true}},rev:0,broken:false};
 try{var first=JSON.parse($('hmLayout').value);if(first&&first.layout)saved=first}catch(e){saved.broken=true}
 var L=saved.layout,edit=false,drag=null,press=null,open=null,entries={},drawn='',pics={},eatClick=false,openFolder=null;
 var listEl=$('hmApps'),apps_box=listEl.parentNode,scroller=box.closest('.kw-home'),live=$('hmLive');
 var pageTiles=Array.prototype.map.call(apps_box.querySelectorAll('.hm-page'),function(a){
-  var e={key:a.dataset.key,type:'page',href:a.getAttribute('href'),original:a.querySelector('.hm-name').textContent,img:a.querySelector('img').getAttribute('src'),phone:true};
+  var e={key:a.dataset.key,type:'page',href:a.getAttribute('href'),original:a.querySelector('.hm-name').textContent,img:a.querySelector('img').getAttribute('src'),phone:a.classList.contains('hm-phone')};
   a.remove();return e;
 });
 function has(list_,x){return list_.indexOf(x)>=0}
@@ -682,7 +682,7 @@ $('hmReset').addEventListener('click',function(){
     }).catch(function(e){KW.toast(e.message,'bad')});
   });
 });
-var CARD_NAMES=[['screen','Skærm'],['reserve','Reserve'],['memory','Hukommelse'],['disk','Plads'],['load','Processor og temperatur'],['vms','Maskiner, der kører'],['events','Senest sket']];
+var CARD_NAMES=[['screen','Skærm'],['reserve','Reserve'],['memory','Hukommelse'],['disk','Plads'],['servers','Servere','Vises, når der bliver holdt øje på siden Servere.'],['care','Automatisk pleje','Vises, når mindst én app passes automatisk.'],['load','Processor og temperatur'],['vms','Maskiner, der kører'],['events','Seneste hændelser']];
 $('hmCards').addEventListener('click',function(){
   var rows=CARD_NAMES.filter(function(c){return (c[0]!=='vms'||box.dataset.vms)&&(c[0]!=='memory'||box.dataset.budget)}).map(function(c){
     var sw=el('button',{type:'button',class:'sw',role:'switch','aria-checked':String(!!L.cards[c[0]]),'aria-label':t(c[1])});
@@ -690,7 +690,7 @@ $('hmCards').addEventListener('click',function(){
       L.cards[c[0]]=!L.cards[c[0]];sw.setAttribute('aria-checked',String(L.cards[c[0]]));
       cards();save();
     });
-    return el('div',{class:'hm-switch'},el('span',null,t(c[1])),sw);
+    return el('div',{class:'hm-switch'},el('span',null,t(c[1]),c[2]?el('small',{class:'muted',style:'display:block'},t(c[2])):null),sw);
   });
   KW.dialog({title:t('Kort på hjemmeskærmen'),sub:t('Vælg, hvad der vises ved siden af ikonerne.'),body:rows});
 });

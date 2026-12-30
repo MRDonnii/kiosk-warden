@@ -66,7 +66,7 @@ _REGISTRY = [
     ("disks", "/disks", "Drev", "device-sd-card", "page_disks", "diske drev usb plads del", {"square": "drev", "dock": 30}),
     ("vms", "/vms", "Maskiner", "server", "page_vms", "virtuelle maskiner linux windows", {"square": "maskiner", "dock": 40, "phone": False}),
     ("servers", "/servers", "Servere", "server", "page_servers", "servere maskiner svarer ping overvågning netværk",
-     {"square": "servere", "dock": 45, "phone": False}),
+     {"square": "servere"}),
     ("screen", "/control", "Skærm", "device-desktop", page_screen, "kiosk fjernstyr vnc profiler lysstyrke lydstyrke fejlfinding",
      {"square": "skaerm", "dock": 50, "also": ("/vnc",)}),
     ("reserve", "/reserve", "Reserve", "shield-check", page_reserve, "reserveserver hovedserver overtag", {"dock": 60, "size": "smal"}),

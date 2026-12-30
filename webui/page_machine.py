@@ -102,7 +102,7 @@ function judge(d){
   if(sv&&sv.ok&&sv.docker&&sv.docker.installed!==false&&!sv.docker.ok)bad.push(t('Docker kører ikke.'));
   if(ov.uptime_s!=null)facts.push(t('tændt i {0}',uptime(ov.uptime_s)));
   var text=facts.join(', ');
-  text=text?text.charAt(0).toUpperCase()+text.slice(1)+'.':'';
+  text=text?text.charAt(0).toUpperCase()+text.slice(1).replace(/\.$/,'')+'.':'';
   if(bad.length)return ['warn',t('Maskinen kræver noget af dig'),bad.join(' ')];
   if(ov.ram==null||!disk)return ['unk',t('Vi ved ikke, om alt er i orden'),t('Der mangler målinger lige nu.')];
   if(sv&&!sv.ok&&!sv.setup&&!sv.updating)return ['unk',t('Vi ved ikke, om alt er i orden'),t('Tjenesterne svarer ikke lige nu: {0}',say(sv.error||''))];

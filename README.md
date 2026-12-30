@@ -166,15 +166,16 @@ and the rest are icons.
 | Page | What is there |
 |---|---|
 | **Home** | Your apps, how things are in one line, the screen, the standby, memory and disk |
-| **Overview** | How things are right now, a picture of the screen and the most used controls. The status line on Home leads here |
-| **Store** | Apps to install, also from your own compose file, and **My apps**: everything that runs, with start, stop, settings, backup and log |
+| **Overview** | How things are right now, a picture of the screen and the most used controls. The status line on Home leads here. The **Events** tab tells what happened and when |
+| **Servers** | Every machine at home in one place: does it answer, since when, and how fast |
+| **Store** | Apps to install, also from your own compose file, and **My apps**: everything that runs, with start, stop, settings, backup, log and automatic care |
 | **Files** | Shared folders and drives: browse, upload, download, move, search and a recycle bin |
 | **Drives** | Disks and their health, take a drive into use, format, shared folders and who may use them |
 | **Machines** | Virtual machines: Ubuntu, Debian, Windows or an ISO file, with screen and snapshots |
 | **Screen** | On/off, brightness, volume, keyboard, zoom, temporary page, profiles, remote control and troubleshooting. Works without MQTT and Home Assistant |
 | **Standby** | Take over for a main server and give back, when a standby is set up |
 | **Performance** | Measurements and graphs, services, USB, ports, tasks, power profile, restart and shut down |
-| **Settings** | Appearance, this machine, connections, updates and access |
+| **Settings** | Appearance, this machine, connections, messages, updates and access |
 
 Store, Files, Drives, Machines and Standby need the server part, which is set
 up once with `sudo ~/kiosk/setup-machine.sh`. The packages behind apps, sharing
@@ -190,6 +191,67 @@ protected by a session-bound CSRF token and oversized requests are rejected.
 If you'd rather keep it off the network entirely, set `KIOSK_WEBUI_HOST=127.0.0.1`
 as an `Environment=` line in `~/.config/systemd/user/kiosk-webui.service`
 and run `systemctl --user restart kiosk-webui.service`.
+
+### Your own home screen
+
+Press **Customise the home screen** (or hold an icon) to move icons, make a
+folder by dropping one icon on another, hide what you do not use and give things
+your own names. It works with mouse, finger and keyboard. A shortcut can lead to
+any `http` or `https` address and have a letter, a colour or a picture (PNG, JPG,
+GIF, WebP or ICO, at most 128 KB), which is stored on the machine. The
+arrangement is kept on the machine and is the same on every device; **Restore
+default** brings the first one back.
+
+### Messages to your phone
+
+Under **Settings → Messages**, paste your Pushover keys (recommended) or an ntfy
+topic, and press **Send a test**. Kiosk Warden then looks about once a minute and
+writes when something is wrong and when it is good again. Repeats are limited,
+several problems at once become one message, and messages wait while the internet
+is down. During quiet hours only the important ones are sent. The keys are kept
+by the server part, readable by root only, and are never shown again.
+
+An ntfy topic works like a password: anyone who knows it can read the messages.
+A machine that is switched off cannot send anything; if this machine must be
+watched too, let another one do it.
+
+### Automatic care of apps
+
+Under **Store → My apps → Automatic care**, choose per app:
+
+- **Backup every night.** The app stops briefly while the backup is made. Seven
+  daily and four weekly backups are kept, and the last good one is never removed.
+  Files in shared folders are not part of it. A second drive can hold an extra
+  backup.
+- **New versions:** do nothing, tell me, or update at night. An update always
+  makes a backup first, and the old version comes back if the new one does not
+  keep running. The app's data is not put back by itself; restore it from the
+  backup if needed.
+
+A missed night is caught up later, and an interrupted one is cleaned up. Once a
+month a backup is read through to see that it is unchanged; that is not the same
+as a trial restore. The standby's own apps and locked containers are never
+touched, and nothing starts while the standby runs or is taking over.
+
+Drives formatted as exFAT or NTFS cannot keep files private, so anyone who can
+read such a drive can read the backups on it.
+
+### Servers
+
+This machine, the main server and the witness are there by themselves; add
+others with a name and an address. **Keep watch in the background** is off until you turn it on.
+Only private home addresses are contacted, and nothing is ever changed on the
+other machines. Processor, memory and disk can be shown from `node_exporter` or
+from another Kiosk Warden that shares its readings with a key. Sharing is off
+until you turn it on, and the key travels unencrypted on the home network.
+
+### What happened
+
+**Overview → Events** gathers restarts and power cuts, the main server and the
+standby, apps, drives, updates, screen repairs and blocked sign-ins in one list.
+A source that cannot be read is said to be unknown. **Help me find the fault**
+makes a text to copy to someone who helps you. Passwords, keys and outside
+addresses are taken out, but read it through before you send it.
 
 ### Apps that write in your files
 

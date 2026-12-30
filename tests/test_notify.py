@@ -219,7 +219,7 @@ class EngineTests(Base):
         self.wrong, self.unknown = {}, {"apps"}
         self.tick(times=30)
         self.assertEqual(len(self.sent), 1)
-        self.assertEqual(self.m.notify_status(self.conf())["kinds"][3]["state"], "bad")
+        self.assertEqual(self.m.notify_status(self.conf())["kinds"][4]["state"], "bad")
 
     def test_still_wrong_is_reminded_rarely(self):
         self.wrong = {"disks.d": ("disks", 0)}
@@ -308,7 +308,7 @@ class EngineTests(Base):
         self.wrong = {"apps.app.x": ("apps", 0)}
         self.tick(times=3)
         self.assertEqual(self.sent, [])
-        self.assertEqual(self.m.notify_status(self.conf())["kinds"][3]["state"], None)
+        self.assertEqual(self.m.notify_status(self.conf())["kinds"][4]["state"], None)
         self.set(kinds={"apps": True})
         self.tick()
         self.assertEqual(len(self.sent), 1)

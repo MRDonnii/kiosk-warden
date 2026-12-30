@@ -1353,6 +1353,7 @@ def overview_data():
         "stats": {"cpu": live.get("cpu"), "ram": read_ram_percent(), "disk": read_disk_percent(), "temp": read_cpu_temp(),
                   "uptime_s": uptime_seconds(), "disk_free": disk_free, "disk_total": disk_total, "ip": read_ip()},
         "update": _update_available(), "version": current_version(), "day": day, "events": events,
+        **api_areas.attention(),
     }
 
 

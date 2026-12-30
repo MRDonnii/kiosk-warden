@@ -24,6 +24,7 @@ import zipfile
 
 import history
 import machine
+import servers
 
 KIOSK_DIR = None  # ~/kiosk, or the folder the server names
 RETENTION = 90 * 86400
@@ -31,7 +32,7 @@ MAX_EVENTS = 1500
 MAX_LOGIN = 60
 WATCH_SECONDS = 300
 CACHE_SECONDS = 30
-AREAS = {"power": ("Strøm og genstart", "Power and restarts"), "server": ("Hovedserver og reserve", "Main server and standby"),
+AREAS = {"power": ("Strøm og genstart", "Power and restarts"), "server": ("Servere og reserve", "Servers and standby"),
          "apps": ("Apps", "Apps"), "drives": ("Drev og plads", "Drives and space"), "update": ("Opdateringer", "Updates"),
          "screen": ("Skærm", "Screen"), "services": ("Tjenester", "Services"), "login": ("Login", "Sign-in")}
 LEVELS = ("ok", "info", "warn", "bad", "unk")
@@ -59,6 +60,13 @@ TEXT = {
     "vm_made": ("Den virtuelle maskine {0} blev lavet", "The virtual machine {0} was made"),
     "formatted": ("Et drev blev formateret", "A drive was formatted"),
     "feature": ("En ekstra programpakke blev installeret", "An extra package was installed"),
+    "care_updated": ("{0} blev opdateret om natten, efter en backup", "{0} was updated at night, after a backup"),
+    "care_new": ("Der er en ny udgave af {0}", "There is a new version of {0}"),
+    "care_backup": ("Den automatiske backup af {0} lykkedes ikke: {1}", "The automatic backup of {0} did not succeed: {1}"),
+    "care_update": ("{0} blev ikke opdateret automatisk: {1}", "{0} was not updated automatically: {1}"),
+    "care_proof": ("Backuppen af {0} kunne ikke læses: {1}", "The backup of {0} could not be read: {1}"),
+    "server_down": ("{0} holdt op med at svare", "{0} stopped answering"),
+    "server_up": ("{0} svarer igen", "{0} is answering again"),
     "job_failed": ("{0} mislykkedes for {1}: {2}", "{0} failed for {1}: {2}"),
     "app_restarts": ("{0} har genstartet sig selv {1} gange", "{0} has restarted itself {1} times"),
     "unit_failed": ("Tjenesten {0} gik ned", "The service {0} failed"),
@@ -90,13 +98,15 @@ WORDS = {"resize": ("skærmstørrelsen", "screen size"), "resume": ("siden blev 
          "install": ("Installationen", "The installation"), "edit": ("Ændringen", "The change"), "update": ("Opdateringen", "The update"),
          "backup": ("Backuppen", "The backup"), "restore": ("Gendannelsen", "The restore"), "disk-format": ("Formateringen", "The format"),
          "feature-install": ("Installationen af en pakke", "Installing a package"), "vm": ("Opgaven med maskinen", "The machine task"),
-         "job": ("Opgaven", "The task"), "outside": ("en adresse uden for hjemmenettet", "an address outside the home network"),
+         "job": ("Opgaven", "The task"), "care-night": ("Den automatiske pleje", "Automatic care"),
+         "care": ("apps", "apps"), "outside": ("en adresse uden for hjemmenettet", "an address outside the home network"),
          "main": ("Hovedserveren", "The main server"), "unknown": ("ukendt årsag", "unknown reason")}
 SOURCES = {"helper": ("maskinens egne oplysninger", "the machine's own records"), "boots": ("genstarter og strømsvigt", "restarts and power cuts"),
            "units": ("tjenester, der gik ned", "failed services"), "drives": ("drev sat i og taget ud", "drives in and out"),
            "jobs": ("installationer og opdateringer", "installs and updates"), "standby": ("reserven", "the standby"),
            "containers": ("apps, der genstarter", "apps that restart"), "main": ("hovedserveren", "the main server"),
            "places": ("ledig plads", "free space"),
+           "care": ("den automatiske pleje", "the automatic care"), "servers": ("siden Servere", "the Servers page"),
            "system": ("styresystemets opdateringer", "operating system updates"), "update": ("opdateringer", "updates"),
            "screen": ("skærmen", "the screen")}
 
@@ -221,7 +231,7 @@ def from_boots(reply):
 
 
 JOB_DONE = {"install": "installed", "stack-install": "installed", "update": "updated", "stack-update": "updated",
-            "restore": "restored", "stack-restore": "restored", "vm-create": "vm_made", "disk-format": "formatted",
+            "restore": "restored", "stack-restore": "restored", "care-restore": "restored", "vm-create": "vm_made", "disk-format": "formatted",
             "feature-install": "feature"}
 
 
@@ -239,7 +249,9 @@ def from_jobs(reply):
             values = () if code in ("formatted", "feature") else (name,)
             out.append(event(f"job:{job.get('id')}", at, area, "ok", code, *values))
         elif state == "failed":
-            kind = what.replace("stack-", "")
+            kind = "restore" if what == "care-restore" else what.replace("stack-", "")
+            if what in ("care-night", "care-check"):  # its lock name is no app
+                kind, name = "care-night", "=care"
             kind = kind if kind in WORDS else "vm" if what.startswith("vm-") else "job"
             out.append(event(f"job:{job.get('id')}", at, area, "bad", "job_failed", "=" + kind, name, job.get("error") or "=unknown"))
     return out
@@ -312,6 +324,39 @@ def from_main(reply, now):
     if any(r["code"] == "main_down" and r["t"] <= since for r in stored()):
         return [event(f"main:up:{since}", since, "server", "ok", "main_up", name)]
     return []
+
+
+CARE = {("update", True): ("care_updated", "ok"), ("new-version", True): ("care_new", "info"), ("backup", False): ("care_backup", "warn"),
+        ("update", False): ("care_update", "warn"), ("proof", False): ("care_proof", "bad")}
+
+
+def from_care(reply):
+    out = []
+    for row in rows_of(reply.get("care")):
+        at, found = when(row.get("at")), CARE.get((row.get("kind"), row.get("ok") is True))
+        if at and found:
+            code, level = found
+            values = (row.get("name") or row.get("app") or "?", row.get("text") or "=unknown")
+            out.append(event(f"care:{row['kind']}:{row.get('app')}:{at}", at, "apps", level, code, *values[:1 if row.get("ok") is True else 2]))
+    return out
+
+
+def from_servers():
+    """The machines on the page Servere that went away or came back. The main server has its own source."""
+    out, gone = [], {}
+    for row in stored():
+        if row["code"] in ("server_down", "server_up"):
+            mid = row["id"].split(":")[2]
+            gone[mid] = max(gone.get(mid, (0, "")), (row["t"], row["code"]))
+    for row in servers.store().status()["machines"]:
+        since, last = when(row["since"]), gone.get(row["id"], (0, ""))
+        if not since or since <= last[0]:
+            continue
+        if row["state"] == "down" and last[1] != "server_down":
+            out.append(event(f"server:down:{row['id']}:{since}", since, "server", "bad", "server_down", row["name"]))
+        elif row["state"] == "up" and last[1] == "server_down":  # "up since" is only news after a time away
+            out.append(event(f"server:up:{row['id']}:{since}", since, "server", "ok", "server_up", row["name"]))
+    return out
 
 
 def from_places(reply, now):
@@ -416,6 +461,8 @@ def collect(now=None, force=False):
     take("containers", lambda: from_containers(reply, now))
     take("main", lambda: from_main(reply, now))
     take("places", places)
+    take("care", lambda: from_care(reply))
+    take("servers", from_servers)
     take("screen", from_screen)
     take("update", lambda: from_updates(reply))
     standby = reply.get("standby") if isinstance(reply.get("standby"), dict) else {}
@@ -427,11 +474,19 @@ def collect(now=None, force=False):
 
 # ---------------------------------------------------------------- words and what belongs together
 
+def pieces(text):
+    """A reason with names and numbers in it: the known pieces around them become English."""
+    for danish in sorted((k for k in TRANSLATE if len(k) >= 12), key=len, reverse=True):
+        if danish in text:
+            text = text.replace(danish, TRANSLATE[danish])
+    return text
+
+
 def word(value, language):
     if isinstance(value, str) and value.startswith("=") and value[1:] in WORDS:
         return WORDS[value[1:]][language]
     if language and isinstance(value, str):
-        return TRANSLATE.get(value, value)
+        return TRANSLATE.get(value) or pieces(value)
     return value
 
 
@@ -477,6 +532,16 @@ def together(rows):
         if row["code"] == "warden_updated":
             group(row, [m for m in rows if 0 <= m["t"] - row["t"] <= 600 and m["area"] in ("screen", "services")], "update")
     return of, groups
+
+
+def latest(count=4, max_age=300):
+    """The newest few, for the card on the home screen. The machine is only asked when nobody has for five minutes."""
+    now = time.time()
+    fresh = _cache["dir"] == folder_() and 0 <= now - _cache["at"] < max_age
+    found = {"events": stored()[::-1], "missing": _cache["missing"]} if fresh else collect(now)
+    rows = found["events"][:count]
+    return {"ok": True, "events": [{"t": r["t"], "level": r["level"], "da": text_of(r), "en": text_of(r, 1)} for r in rows],
+            "missing": bool(found["missing"])}
 
 
 def listing(force=False):
@@ -554,7 +619,7 @@ def tick(now=None, folder=None):
 # ---------------------------------------------------------------- the help report
 
 SECRET_PAIR = re.compile(r"""(?ix)(["']?[\w.-]*(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|auth(?:orization)?|cookie|
-    credential|private[_-]?key|webhook|hash|psk)[\w.-]*["']?\s*(?:[:=]|\bis\b)\s*)("[^"]*"|'[^']*'|(?:(?:Bearer|Basic)\s+)?[^\s,;"'}]+)""")
+    credential|private[_-]?key|webhook|hash|psk)[\w.-]*["']?\s*(?:[:=]|\bis\b)\s*)("[^"]*"?|'[^']*'?|(?:(?:Bearer|Basic)\s+)?[^\s,;"'}]+)""")
 BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}")
 LONG_TOKEN = re.compile(r"(?<![A-Za-z0-9])(?=[A-Za-z_+=-]*[0-9])[A-Za-z0-9_+=-]{32,}(?![A-Za-z0-9])")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[A-Za-z]{2,}")
@@ -599,7 +664,7 @@ def redact(text, secrets_=()):
         text = text.replace(value, "[fjernet]")
     lines = []
     for line in text.splitlines():
-        line = history.clean_text(line, 2000) if "://" in line else line
+        line = history.clean_text(line, 2000) if "://" in line else line[:2000]  # the patterns are slow on endless lines
         line = BEARER.sub(r"\1 [fjernet]", line)
         line = SECRET_PAIR.sub(r"\1[fjernet]", line)
         line = LONG_TOKEN.sub("[fjernet]", line)

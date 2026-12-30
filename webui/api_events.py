@@ -20,6 +20,11 @@ def get_list(_query):
     return events.listing(), 200
 
 
+def get_latest(_query):
+    _translations()
+    return events.latest(), 200
+
+
 def report(req):
     _translations()
     return {"ok": True, "report": {"text": events.report(_language(req.get("name")))}}, 200
@@ -35,7 +40,7 @@ def watch(req):
     return {"ok": True, "watch": req["name"] == "on"}, 200
 
 
-GET = {"/api/events/list": get_list}
+GET = {"/api/events/list": get_list, "/api/events/latest": get_latest}
 ACTIONS = {("events", "report"): report, ("events", "watch"): watch}
 
 EN = {

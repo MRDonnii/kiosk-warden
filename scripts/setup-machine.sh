@@ -34,9 +34,9 @@ user="${SUDO_USER:-}"
 
 if [[ "${1:-}" == "--remove" ]]; then
   if [[ -f "$UNIT" ]]; then systemctl disable kiosk-warden-machine-recover.service >/dev/null 2>&1 || true; rm -f "$UNIT"; systemctl daemon-reload || true; fi
-  # The timer for phone messages, if it was turned on, calls the helper that goes away.
-  systemctl disable --now kiosk-warden-notify.timer >/dev/null 2>&1 || true
-  rm -f /etc/systemd/system/kiosk-warden-notify.{timer,service}
+  # The timers for phone messages and the care of apps, if they were turned on, call the helper that goes away.
+  systemctl disable --now kiosk-warden-notify.timer kiosk-warden-care.timer >/dev/null 2>&1 || true
+  rm -f /etc/systemd/system/kiosk-warden-{notify,care}.{timer,service}
   rm -f "$RULE" "$HELPER"
   echo "Fjernet: $RULE og $HELPER. Apps, data (/srv/kiosk-apps) og $CONF er bevaret."
   exit 0
@@ -51,13 +51,29 @@ for candidate in "$here/catalog/apps.json" "$here/../catalog/apps.json"; do
   [[ -f "$candidate" ]] && { catalog="$candidate"; break; }
 done
 
+# Write and sync the replacement in the same directory before publishing it.
+# The dot in the temporary name also keeps sudo and systemd from reading it.
+put() (
+  local mode="$1" source="$2" target="$3" stage
+  stage="$(mktemp -- "$target.new.XXXXXXXX")" || return
+  trap 'rm -f -- "$stage"' EXIT
+  install -o root -g root -m "$mode" -- "$source" "$stage" || return
+  sync -- "$stage" || return
+  mv -fT -- "$stage" "$target" || return
+  sync -- "$(dirname -- "$target")"
+)
+
+work="$(mktemp -d)"
+trap 'rm -rf -- "$work"' EXIT
+
 install -d -o root -g root -m 0755 /etc/kiosk-warden "$SHARE"
 install -d -o root -g root -m 0700 /etc/kiosk-warden/apps /var/lib/kiosk-warden /var/lib/kiosk-warden/jobs \
   /var/lib/kiosk-warden/locks /var/lib/kiosk-warden/tmp /srv/kiosk-apps /srv/kiosk-apps/.backup /srv/kiosk-apps/.removed
 
-if [[ ! -e "$CONF" ]]; then
+if [[ ! -e "$CONF" && ! -L "$CONF" ]]; then
+  made="$work/machine.json"
   user_units="$(getent passwd "$user" | cut -d: -f6)/.config/systemd/user"
-  python3 -I - "$CONF" "$user_units" <<'PY'
+  python3 -I - "$made" "$user_units" <<'PY'
 import json, os, subprocess, sys
 
 def there(unit):
@@ -79,30 +95,29 @@ data = {"services": rows(k for k in known if there(k[0])),
         "user_services": rows(u for u in user if os.path.isfile(os.path.join(sys.argv[2], u[0]))),
         "locked_containers": ["aihub-reserve"], "keep_images": ["aihub-reserve:*"], "min_free_gb": 5,
         "allow_custom": True, "host_paths": [], "main_down_file": "", "standby_services": []}
-with open(sys.argv[1], "x", encoding="utf-8") as fh:
+with open(sys.argv[1], "w", encoding="utf-8") as fh:
     json.dump(data, fh, ensure_ascii=False, indent=2)
     fh.write("\n")
 PY
+  put 0644 "$made" "$CONF"
 fi
 chown root:root "$CONF"
 chmod 0644 "$CONF"
 
 if [[ -n "$catalog" ]] && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert isinstance(d.get("apps"), list)' "$catalog"; then
-  install -o root -g root -m 0644 "$catalog" "$SHARE/apps.json"
+  put 0644 "$catalog" "$SHARE/apps.json"
 else
   echo "Advarsel: kataloget over apps mangler; egne apps kan stadig installeres." >&2
 fi
 
-install -o root -g root -m 0755 "$src" "$HELPER.new"  # then swapped in one step, also while the old one runs
-mv -f "$HELPER.new" "$HELPER"
-tmp="$(mktemp)"
+tmp="$work/sudoers"
 printf '%s ALL=(root) NOPASSWD: %s\n' "$user" "$HELPER" >"$tmp"
-if ! visudo -cf "$tmp" >/dev/null; then rm -f "$tmp"; echo "sudoers-reglen blev afvist af visudo" >&2; exit 1; fi
-install -o root -g root -m 0440 "$tmp" "$RULE"
-rm -f "$tmp"
+if ! visudo -cf "$tmp" >/dev/null; then echo "sudoers-reglen blev afvist af visudo" >&2; exit 1; fi
+put 0440 "$tmp" "$RULE"
 
 if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
-  cat >"$UNIT" <<EOF
+  made="$work/recover.service"
+  cat >"$made" <<EOF
 [Unit]
 Description=Kiosk Warden: roll back app jobs a power cut interrupted
 # After only: virtual machines and shared folders are optional, and the unit must run without them.
@@ -118,9 +133,12 @@ ExecStart=$HELPER recover --boot
 [Install]
 WantedBy=multi-user.target
 EOF
-  chmod 0644 "$UNIT"
+  put 0644 "$made" "$UNIT"
   systemctl daemon-reload
   systemctl enable kiosk-warden-machine-recover.service >/dev/null 2>&1 || true
 fi
+
+# Publish the new helper version last so an interrupted update can be retried.
+put 0755 "$src" "$HELPER"
 
 echo "OK: siden Server kan nu styre apps, containere og tjenester. Indstillingerne ligger i $CONF."

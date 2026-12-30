@@ -17,6 +17,12 @@ EVENTS_OFF = ("Reached target poweroff.target", "Reached target System Power Off
 EVENTS_CLEAN = ("Journal stopped", "Shutting down.", "Reached target shutdown.target", "Reached target System Shutdown")
 
 
+EVENTS_SECRET = re.compile(r"""(?ix)(["']?[\w.-]*(?:pass(?:word|wd|phrase)?|pwd|secret|token|api[_-]?key|authorization|cookie|credential|private[_-]?key|psk)
+    [\w.-]*["']?\s*(?:[:=]|\bis\b)\s*)("[^"]*"?|'[^']*'?|(?:(?:bearer|basic)\s+)?[^\s,;"'}]+)""")
+EVENTS_BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}")
+EVENTS_LOGIN = re.compile(r"([a-z][a-z0-9+.-]*://)[^\s/@]+@", re.I)
+
+
 def events_text(value, limit=200):
     if isinstance(value, list):  # journalctl gives bytes that are not UTF-8 as a list of numbers
         value = ""
@@ -58,13 +64,13 @@ def events_ending(rows):
     return "unplanned"
 
 
-def events_boots():
+def events_boots(newest=EVENTS_BOOTS):
     code, out = run(["journalctl", "--list-boots", "--no-pager", "-q", "-o", "json"], timeout=15, merge=False)
     if code:
         return None
     try:
         found = sorted(((int(r["first_entry"]) // 1_000_000, int(r["last_entry"]) // 1_000_000, str(r["boot_id"]))
-                        for r in json.loads(out)))[-EVENTS_BOOTS:]
+                        for r in json.loads(out)))[-newest:]
     except (ValueError, TypeError, KeyError, RecursionError):
         return None
     boots, before = [], None
@@ -160,12 +166,24 @@ def events_system():
     return {"state": events_text(last.get("state"), 20), "finished": events_text(last.get("finished"), 40)}
 
 
+def events_care():
+    """What the automatic care of apps did: what went wrong, updates and new versions. A backup that worked is no event."""
+    return [{"kind": events_text(r.get("kind"), 20), "app": events_text(r.get("app"), 40), "name": notify_app_name(r.get("app")),
+             "ok": r.get("ok") is True, "text": events_text(r.get("text")), "at": int(r["at"])}
+            for r in care_results()[-120:] if number(r.get("at")) and r.get("app") and not (r.get("ok") is True and r.get("kind") in ("backup", "proof"))]
+
+
+def events_hide(line):
+    """Whatever a program wrote as a password or key does not leave the helper; the page takes out more (events.redact)."""
+    return EVENTS_LOGIN.sub(r"\1[fjernet]@", EVENTS_BEARER.sub(r"\1 [fjernet]", EVENTS_SECRET.sub(r"\1[fjernet]", line)))
+
+
 def events_errors():
     rows = events_journal("--since", "-3 days", "-n", "80", "-p", "err")
     if rows is None:
         raise Refused("Systemets log kan ikke læses")
     return {"lines": [f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(r['_t']))} "
-                      f"{events_text(r.get('SYSLOG_IDENTIFIER'), 60)}: {events_text(r.get('MESSAGE'), 300)}" for r in rows]}
+                      f"{events_text(r.get('SYSLOG_IDENTIFIER'), 60)}: {events_hide(events_text(r.get('MESSAGE'), 1000))[:300]}" for r in rows]}
 
 
 def events_command(conf, args):
@@ -179,7 +197,7 @@ def events_command(conf, args):
     for key, read in (("boots", events_boots), ("units", events_units), ("drives", events_drives), ("jobs", events_jobs),
                       ("standby", lambda: events_standby(conf)), ("containers", events_containers),
                       ("main", lambda: main_info(conf)), ("places", lambda: events_places(conf)),
-                      ("system", events_system)):
+                      ("care", events_care), ("system", events_system)):
         try:
             value = read()
         except Exception:  # one broken source must not hide the others

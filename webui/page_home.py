@@ -10,7 +10,7 @@ import ui_arrange
 from ui_base import esc, icon
 
 # Tile adresses of the parts that are not there on every machine, filled in by render().
-APPS_API, BUDGET_API = "/api/apps", "/api/budget"
+APPS_API, BUDGET_API = "/api/apps", "/api/apps/budget"
 
 
 def _apis():
@@ -19,7 +19,7 @@ def _apis():
         import api_areas
     except ImportError:
         return {}
-    return {name: path for name, path in (("apps", APPS_API), ("budget", BUDGET_API), ("vms", "/api/vms"))
+    return {name: path for name, path in (("apps", APPS_API), ("budget", BUDGET_API), ("vms", "/api/vms"), ("events", "/api/events/latest"))
             if path in api_areas.GET}
 
 
@@ -46,6 +46,9 @@ def render(ctx):
     if crowded:  # what the phone's dock has no room for
         tiles += "".join(_tile(page["path"], picture(page["square"]), page["label"], " hm-phone hm-page", f' data-key="page:{page["key"]}"')
                          for page in pages if page["dock"] is not None and not page["phone"])
+    # a page that is not in the dock has its icon here on every screen (home and the overview are always at hand)
+    tiles += "".join(_tile(page["path"], picture(page["square"]), page["label"], " hm-page", f' data-key="page:{page["key"]}"')
+                     for page in pages if page["dock"] is None and page["key"] not in ("home", "overview"))
     tiles += _tile("/store", f'<span class="hm-plus">{icon("plus")}</span>', "Hent flere")
     apis = "".join(f' data-{name}="{path}"' for name, path in _apis().items())
     disk = "/disks" if "disks" in keys else "/machine"
@@ -71,7 +74,9 @@ def render(ctx):
         f'<a class="hm-w glass col" href="{disk}" id="hmDisk" hidden><b>Plads</b><span class="hm-bar" id="hmDiskBar" aria-hidden="true"></span><span id="hmDiskText"></span></a>'
         f'<a class="hm-w glass col" href="/machine" id="hmLoad"{off("load")}><b>Processor og temperatur</b><span id="hmLoadText">Henter…</span></a>'
         f'<a class="hm-w glass col" href="/vms" id="hmVms"{off("vms")}><b>Maskiner, der kører</b><span id="hmVmsText">Henter…</span></a>'
-        f'<a class="hm-w glass col" href="/overview" id="hmEvents"{off("events")}><b>Senest sket</b><span id="hmEventsText">Henter…</span></a>'
+        '<a class="hm-w glass col" href="/servers" id="hmServers" hidden><b>Servere</b><span id="hmServersText"></span></a>'
+        '<a class="hm-w glass col" href="/store#mine" id="hmCare" hidden><b>Automatisk pleje</b><span id="hmCareText"></span></a>'
+        f'<a class="hm-w glass col" href="/overview#haendelser" id="hmEvents"{off("events")}><b>Seneste hændelser</b><span id="hmEventsText">Henter…</span></a>'
         f'<button type="button" class="hm-custom glass" id="hmCustom">{icon("pencil")}<span>Tilpas hjemmeskærmen</span></button>'
         '</aside><p class="sr-only" id="hmLive" aria-live="polite"></p>'
         '<div class="hm-bar-edit" id="hmEdit" hidden><p id="hmHint">Træk ikonerne på plads. Slip et ikon oven på et andet for at lave en mappe. '
@@ -374,22 +379,41 @@ function machines(){
   if(!rows.length)rows=[vms.length?t('Ingen maskiner kører'):t('Der er ingen maskiner endnu')];
   lines('hmVmsText',rows);
 }
-var RECOVERY={resize:'Skærmstørrelsen blev rettet',resume:'Siden blev vækket',reload:'Siden blev genindlæst',restart:'Browseren blev genstartet',
-  'chrome-restart':'Browseren blev startet igen',fallback:'Offlinesiden blev vist',lightdm:'Skærmsystemet blev genstartet',failed:'Gendannelsen mislykkedes'};
-var STATE={'health:ON':'Skærmsiden virker igen','health:OFF':'Skærmsiden fejlede','chrome:up':'Browseren startede',
-  'chrome:down':'Browseren stoppede','screen:ON':'Skærmen tændte','screen:OFF':'Skærmen slukkede'};
-function latest(f){
-  if(!f||!f.ok||!Array.isArray(f.ov.events)){lines('hmEventsText',[t('Ukendt')]);return}
-  var all=f.ov.events.map(function(e){
-    var text=e.kind==='recovery'?RECOVERY[e.step]||'Skærmen blev gendannet':STATE[e.kind+':'+e.value];
-    return text?{at:e.t,text:t(text)}:null;
-  }).filter(Boolean);
-  list(f.res&&f.res.history).forEach(function(h){
-    var text={takeover:['Reserven tog over','Overtagelsen mislykkedes'],giveback:['Reserven gav tilbage','Tilbagegivelsen mislykkedes'],test:['Reserven blev afprøvet','Prøven af reserven mislykkedes']}[h.what];
-    if(text)all.push({at:h.finished||h.started,text:t(text[h.state==='ok'?0:1])});
-  });
-  all.sort(function(a,b){return b.at-a.at});
-  lines('hmEventsText',all.length?all.slice(0,3).map(function(e){return KW.clock(e.at)+'  '+e.text}):[t('Intet at melde det sidste døgn.')]);
+/* what the page Servere and the automatic care say, once they are turned on */
+function away(f){
+  var s=f&&f.ov.servers,on=!!(L.cards.servers&&s&&s.watching&&s.total);
+  $('hmServers').hidden=!on;
+  if(!on)return;
+  var down=list(s.down),rows=down.slice(0,3).map(function(n){return t('{0} svarer ikke',n)});
+  if(down.length>3)rows.push(t('og {0} mere',down.length-3));
+  if(s.trouble)rows.push(t('{0} svarer kun på noget',s.trouble));
+  rows.push(s.up===s.total?t('Alle {0} svarer',s.total):t('{0} af {1} svarer',s.up,s.total));
+  if(s.unknown)rows.push(t('{0} ved vi ikke noget om',s.unknown));
+  lines('hmServersText',rows);
+}
+function cared(f){
+  var c=f&&f.ov.care,on=!!(L.cards.care&&c&&c.enabled);
+  $('hmCare').hidden=!on;
+  if(!on)return;
+  var rows=list(c.wrong).slice(0,3).map(function(n){return t('Noget lykkedes ikke for {0}',n)});
+  if(c.backups&&!rows.length)rows.push(c.none_yet?t('Den første backup er ikke taget endnu'):t('Ældste backup {0}',KW.ago(c.oldest)));
+  if(c.late)rows.push(t('En nat mangler og tages, så snart der er ro'));
+  if(list(c.new).length)rows.push(t('Ny udgave klar: {0}',c.new.join(', ')));
+  if(!rows.length)rows.push(c.unsure?t('Det vides ikke, om der er nye udgaver'):t('Ingen nye udgaver'));
+  lines('hmCareText',rows);
+}
+var news=null,newsAt=0,newsBusy=false;
+function latest(){
+  if(box.dataset.events&&!newsBusy&&!document.hidden&&Date.now()-newsAt>60000){
+    newsBusy=true;
+    KW.get(box.dataset.events).then(function(d){news=d&&d.ok&&Array.isArray(d.events)?d:null},function(){news=null}).then(function(){newsBusy=false;newsAt=Date.now();latest()});
+  }
+  if(!newsAt)return;
+  if(!news){lines('hmEventsText',[t('Ukendt')]);return}
+  var rows=news.events.slice(0,3).map(function(e){return KW.clock(e.t)+'  '+(KW.lang==='en'?e.en:e.da)});
+  if(!rows.length)rows=[t('Der er ikke registreret noget endnu.')];
+  if(news.missing)rows.push(t('Ikke alt kunne læses.'));
+  lines('hmEventsText',rows);
 }
 function cards(){
   $('hmScreenBox').hidden=!L.cards.screen;
@@ -398,7 +422,8 @@ function cards(){
   $('hmVms').hidden=!L.cards.vms||!box.dataset.vms;
   $('hmEvents').hidden=!L.cards.events;
   var f=lastState&&lastState.facts;
-  if(f){screen(f);disk(f);if(L.cards.load)load(f);if(L.cards.events)latest(f)}
+  if(f){screen(f);disk(f);away(f);cared(f);if(L.cards.load)load(f)}
+  if(L.cards.events)latest();
   memory();
   if(L.cards.vms){machines();if(!vmsAsked)extras()}
 }
@@ -431,7 +456,8 @@ KW.store.on(function(d){
   tiles(d.server);
   screen(f);reserve(state);disk(f);
   if(L.cards.load)load(f);
-  if(L.cards.events)latest(f);
+  away(f);cared(f);
+  if(L.cards.events)latest();
   var update=f.ov.update,u=$('hmUpdate');
   u.hidden=!update;
   if(update)KW.region(u,update,function(){return [KW.shape('act'),el('span',null,t('Kiosk Warden {0} er klar',update)),KW.icon('chevron-right')]});
@@ -467,6 +493,14 @@ EN.update(ui_arrange.EN)
 EN.update({
     "Ukendt": "Unknown", "ukendt": "unknown", "Processor: {0}": "Processor: {0}", "Hukommelse: {0}": "Memory: {0}", "Temperatur: {0}": "Temperature: {0}",
     "og {0} mere": "and {0} more", "{0} med ukendt tilstand": "{0} in an unknown state", "Ingen maskiner kører": "No machines are running",
-    "Der er ingen maskiner endnu": "There are no machines yet", "Senest sket": "Latest events",
+    "Der er ingen maskiner endnu": "There are no machines yet", "Seneste hændelser": "Latest events",
+    "{0} svarer ikke": "{0} does not answer", "{0} svarer kun på noget": "{0} only partly", "Alle {0} svarer": "All {0} answer",
+    "{0} af {1} svarer": "{0} of {1} answer", "{0} ved vi ikke noget om": "{0} we know nothing about",
+    "Noget lykkedes ikke for {0}": "Something did not succeed for {0}", "Den første backup er ikke taget endnu": "The first backup has not been made yet",
+    "Ældste backup {0}": "Oldest backup {0}", "En nat mangler og tages, så snart der er ro": "A night is missing and is made up when it is quiet",
+    "Ny udgave klar: {0}": "New version ready: {0}", "Ingen nye udgaver": "No new versions", "Det vides ikke, om der er nye udgaver": "It is not known whether there are new versions", "Ikke alt kunne læses.": "Not everything could be read.",
+    "Der er ikke registreret noget endnu.": "Nothing has been recorded yet.", "Servere": "Servers", "Automatisk pleje": "Automatic care",
+    "Vises, når der bliver holdt øje på siden Servere.": "Shown when watching is on on the Servers page.",
+    "Vises, når mindst én app passes automatisk.": "Shown when at least one app is cared for automatically.",
     "Skærm": "Screen", "Reserve": "Standby",
 })

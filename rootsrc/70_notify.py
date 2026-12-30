@@ -23,14 +23,19 @@ NOTIFY_OUTBOX_SECONDS = 7 * 86400
 NOTIFY_DAY_LIMIT = 40  # messages a day; after that only the important ones, so the service's quota is never used up
 NOTIFY_TEST_GAP = 10
 NOTIFY_FULL_PERCENT = 95
+NOTIFY_LOOK_SECONDS = 90  # what has not been looked at by then waits for the next look, so the rest still gets told
+NOTIFY_SERVERS_STALE = 900
+NOTIFY_LOGIN_GAP = 6 * 3600  # one message about refused sign-ins, however long somebody keeps trying
+NOTIFY_CARE_LATE = 2  # days
 # kind -> important (sent in the quiet hours too)
-NOTIFY_KINDS = {"main": True, "standby": True, "ready": False, "apps": False, "disks": True, "full": False,
-                "drive": True, "screen": False, "jobs": False}
+NOTIFY_KINDS = {"main": True, "standby": True, "ready": False, "servers": False, "apps": False, "care": False, "disks": True,
+                "full": False, "drive": True, "power": False, "screen": False, "jobs": False, "login": False}
 NOTIFY_PUSHOVER_KEY = re.compile(r"[A-Za-z0-9]{30}")
 NOTIFY_TOPIC = re.compile(r"[A-Za-z0-9_-]{1,64}")
 NOTIFY_TOKEN = re.compile(r"[A-Za-z0-9_]{8,80}")
 NOTIFY_HOST = re.compile(r"(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*")
 NOTIFY_CLOCK = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
+NOTIFY_SERVER = re.compile(r"m[0-9a-f]{8}")  # a machine's id on the page Servere
 NOTIFY_USER = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 NOTIFY_PRIVATE_NAMES = (".local", ".home", ".lan", ".internal", ".home.arpa", ".localdomain")
 
@@ -89,8 +94,8 @@ NOTIFY_WORDS = {
                      "AI-reserven er klar igen", "The AI standby is ready again"),
     "not_ready": ("Reserven er ikke klar: {0}", "{1}", "The standby is not ready: {0}", "{1}",
                   "Reserven er klar igen: {0}", "The standby is ready again: {0}"),
-    "witness": ("Reservens ekstra vagt er i tvivl", "{0}", "The standby's extra watcher is in doubt", "{0}",
-                "Den ekstra vagt er enig igen", "The extra watcher agrees again"),
+    "witness": ("Dommeren er i tvivl om hovedserveren", "{0}", "The witness is in doubt about the main server", "{0}",
+                "Dommeren er enig igen", "The witness agrees again"),
     "config": ("Opsætningen kan ikke læses", "machine.json kan ikke læses, så reserven kendes ikke.",
                "The setup cannot be read", "machine.json cannot be read, so the standby is not known.",
                "Opsætningen kan læses igen", "The setup can be read again"),
@@ -109,10 +114,34 @@ NOTIFY_WORDS = {
     "screen": ("Skærmens side svarer ikke", "Siden, kiosk-skærmen viser, har ikke svaret i over 5 minutter.",
                "The screen's page does not answer", "The page the kiosk screen shows has not answered for more than 5 minutes.",
                "Skærmens side svarer igen", "The screen's page answers again"),
+    "server_down": ("{0} svarer ikke", "Den har ikke svaret siden kl. {1}. Se siden Servere.", "{0} does not answer",
+                    "It has not answered since {1}. See the Servers page.", "{0} svarer igen", "{0} answers again"),
+    "care_backup": ("Der kom ingen ny backup af {0}", "{1}", "There is no new backup of {0}", "See Automatic care under My apps.",
+                    "Backuppen af {0} lykkes igen", "The backup of {0} works again"),
+    "care_update": ("{0} blev ikke opdateret", "{1}", "{0} was not updated", "See Automatic care under My apps.", "", ""),
+    "care_proof": ("Backuppen af {0} kan ikke læses", "{1}", "The backup of {0} cannot be read", "See Automatic care under My apps.",
+                   "Backuppen af {0} kan læses igen", "The backup of {0} can be read again"),
+    "care_late": ("Den automatiske pleje har ikke kørt i over to døgn", "Der er derfor ingen nye backups. Se Mine apps.",
+                  "Automatic care has not run for more than two days", "So there are no new backups. See My apps.",
+                  "Den automatiske pleje kører igen", "Automatic care is running again"),
+    "care_updated": ("{0} er opdateret", "Der blev taget en backup først.", "{0} has been updated", "A backup was made first.", "", ""),
+    "care_new": ("Ny udgave klar: {0}", "Opdatér under Mine apps, når det passer dig.", "New version ready: {0}",
+                 "Update it under My apps when it suits you.", "", ""),
+    "power": ("Maskinen har været uden strøm", "Den stoppede uden at lukke ned og er startet igen.",
+              "The machine lost power", "It stopped without shutting down and has started again.", "", ""),
+    "login": ("Mange forkerte forsøg på at logge ind", "Fra {0}. Adgangen blev spærret i 5 minutter. Var det ikke dig, så se Hændelser.",
+              "Many wrong attempts to sign in", "From {0}. Sign-in was blocked for 5 minutes. If it was not you, see Events.", "", ""),
     "job": ("En opgave mislykkedes", "{0}", "A task failed", "{1}", "", ""),
     "unit": ("En fast opgave fejlede: {0}", "Se den på siden Ydelse.", "A scheduled task failed: {0}", "See it on the Performance page.",
              "Opgaven kører igen: {0}", "The task works again: {0}"),
 }
+NOTIFY_JOBS = {  # what a job is called: (Danish, English)
+    "install": ("Installationen af {0}", "Installing {0}"), "update": ("Opdateringen af {0}", "Updating {0}"),
+    "edit": ("Ændringen af {0}", "Changing {0}"), "backup": ("Backuppen af {0}", "The backup of {0}"),
+    "restore": ("Gendannelsen af {0}", "Restoring {0}"), "disk-format": ("Formateringen af et drev", "Formatting a drive"),
+    "feature-install": ("Installationen af en pakke", "Installing a package"), "vm": ("Opgaven med maskinen {0}", "The task for the machine {0}"),
+    "care-night": ("Den automatiske pleje", "Automatic care"), "care-check": ("Eftersynet for nye udgaver", "Looking for new versions"),
+    "": ("Opgaven", "The task")}
 NOTIFY_PROBLEMS = {  # the reserve's problem codes: (Danish, English)
     "config": ("Opsætningen er ikke gyldig.", "The setup is not valid."),
     "missing": ("Den er ikke sat op, eller et drev mangler.", "It is not set up, or a drive is missing."),
@@ -181,9 +210,12 @@ def notify_load(cfg):
     data = data if data.get("epoch") == cfg["epoch"] else {}  # turned on again: nothing old is sent
     kinds = {"problems": dict, "outbox": list, "recent": dict, "seen_jobs": list, "smart": dict, "send": dict, "kinds": dict,
              "sent": list}
+    since = lambda key: data[key] if number(data.get(key)) else cfg["epoch"] / 1000  # nothing from before it was turned on
     return {**{key: data[key] if isinstance(data.get(key), kind) else kind() for key, kind in kinds.items()},
             "epoch": cfg["epoch"], "checked": data.get("checked") if number(data.get("checked")) else 0,
-            "boot": str(data.get("boot") or ""), "smart_at": data.get("smart_at") if number(data.get("smart_at")) else 0}
+            "boot": str(data.get("boot") or ""), "boot_seen": str(data.get("boot_seen") or ""),
+            "care_at": since("care_at"), "login_at": since("login_at"), "login_told": number(data.get("login_told")) and data["login_told"] or 0,
+            "smart_at": data.get("smart_at") if number(data.get("smart_at")) else 0}
 
 
 def notify_save(state):
@@ -197,24 +229,31 @@ def notify_save(state):
 
 # ------------------------------------------------------------ what the kiosk screen shows
 
-def notify_kiosk_conf(user):
-    """KIOSK_NAME, KIOSK_URL and UI_LANGUAGE from the kiosk user's own kiosk.conf, or None. The file is that user's, so no
-    link is followed, only a plain file of that user is read, and nothing else in it (it holds passwords) is looked at."""
+def notify_user_file(user, name, limit=65536):
+    """The text of a file in the kiosk user's own ~/kiosk, or None. That user decides what is in it, so no link is followed,
+    only a plain file of that user is read, and whoever uses it checks every value."""
     try:
         who = pwd.getpwnam(user) if user else None
         if not who:
             return None
         folder = open_dir(who.pw_dir, "kiosk")
         try:
-            fd = os.open("kiosk.conf", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
         finally:
             os.close(folder)
         with os.fdopen(fd, "rb") as fh:
             info = os.fstat(fh.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != who.pw_uid or info.st_size > 65536:
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != who.pw_uid or info.st_size > limit:
                 return None
-            text = fh.read(65536).decode("utf-8", "replace")
+            return fh.read(limit).decode("utf-8", "replace")
     except (KeyError, OSError, Refused, ValueError):
+        return None
+
+
+def notify_kiosk_conf(user):
+    """KIOSK_NAME, KIOSK_URL and UI_LANGUAGE from kiosk.conf, or None. Nothing else in it (it holds passwords) is looked at."""
+    text = notify_user_file(user, "kiosk.conf")
+    if text is None:
         return None
     found = {}
     for line in text.splitlines():
@@ -276,6 +315,12 @@ class NotifySeen:
         pair = lambda da, en: [notify_fill(da, args, False), notify_fill(en, args, True)]
         self.found[key] = {"kind": kind, "important": NOTIFY_KINDS[kind] if important is None else important, "grace": grace,
                            "title": pair(words[0], words[2]), "text": pair(words[1], words[3]), "good": pair(words[4], words[5])}
+
+    def tell(self, kind, code, *args):
+        """Something that happened, told once."""
+        words = NOTIFY_WORDS[code]
+        self.events.append({"kind": kind, "title": [notify_fill(words[0], args, False), notify_fill(words[2], args, True)],
+                            "text": [notify_fill(words[1], args, False), notify_fill(words[3], args, True)]})
 
     def cannot(self, key):
         self.unknown.add(key)
@@ -424,6 +469,113 @@ def notify_see_apps(conf, seen):
                     seen.add("apps.vm." + record["id"], "apps", "app_down", clean(record["name"], 60), grace=300)
 
 
+def notify_app_name(app):
+    app = str(app or "")
+    if app.startswith("vm-"):
+        return next((clean(r["name"], 60) for r in vm_records() if "vm-" + r["id"] == app), app[3:])
+    record = (read_spec(app) or stack_read(app) or {}) if APP_ID.fullmatch(app) else {}
+    return clean(record.get("name"), 60) or clean(app, 40)
+
+
+def notify_see_care(seen, state):
+    """How the automatic care of apps went. The newest word about each app counts."""
+    settings = care_settings()
+    if not care_enabled(settings):
+        seen.drop.update(k for k in state["problems"] if k.startswith("care."))
+        seen.none["care"] = ["Ingen apps passes automatisk", "No apps are cared for automatically"]
+        return
+    now_, newest = notify_clock(), {}
+    for row in care_results():
+        kind, app, at = row.get("kind"), row.get("app"), row.get("at")
+        if app not in settings["apps"] or not number(at):
+            continue
+        if kind in ("backup", "update", "proof"):
+            newest[(kind, app)] = row
+        if at > state["care_at"] and (kind == "new-version" or kind == "update" and row.get("ok") is True):
+            seen.tell("care", "care_new" if kind == "new-version" else "care_updated", notify_app_name(app))
+            state["care_at"] = at
+    for (kind, app), row in newest.items():
+        # an update that was not made is only news while the nights keep saying so; the user may have done it by hand
+        if row.get("ok") is not True and (kind != "update" or now_ - row["at"] < 3 * 86400):
+            seen.add(f"care.{kind}.{app}", "care", "care_" + kind, notify_app_name(app), clean(row.get("text"), 300))
+    seen.drop.update(k for k in state["problems"] if k.startswith("care.") and k != "care.late" and k.split(".", 2)[2] not in settings["apps"])
+    last = care_state().get("last_night")
+    try:
+        late = (datetime.date.fromisoformat(care_due(settings["hour"])[1]) - datetime.date.fromisoformat(last)).days
+    except (TypeError, ValueError):
+        seen.cannot("care.late")
+        return
+    if late > NOTIFY_CARE_LATE:
+        seen.add("care.late", "care", "care_late", grace=3600)
+
+
+def notify_see_servers(seen, state, user):
+    """The machines on the page Servere, as the web part last saw them. The main server and the witness have their own."""
+    try:
+        data = json.loads(notify_user_file(user, "servers-status.json") or "{}")
+        rows = data["machines"] if data["watching"] is True else None
+        at = data["at"]
+    except (ValueError, TypeError, KeyError, RecursionError):
+        rows = at = None
+    if not isinstance(rows, list) or not number(at):
+        seen.drop.update(k for k in state["problems"] if k.startswith("servers."))
+        seen.none["servers"] = ["Der bliver ikke holdt øje på siden Servere", "Watching is off on the Servers page"]
+        return
+    known = [r for r in rows[:40] if isinstance(r, dict) and isinstance(r.get("id"), str) and NOTIFY_SERVER.fullmatch(r["id"])]
+    seen.drop.update(k for k in state["problems"] if k.startswith("servers.") and k[8:] not in {r["id"] for r in known})
+    if not -60 <= notify_clock() - at <= NOTIFY_SERVERS_STALE:
+        seen.cannot("servers")
+        seen.why["servers"] = ["Siden Servere har ikke set efter for nylig", "The Servers page has not looked recently"]
+        return
+    for row in known:
+        key = "servers." + row["id"]
+        if row.get("state") == "down":
+            since = row["since"] if number(row.get("since")) and 0 < row["since"] <= notify_clock() else at
+            seen.add(key, "servers", "server_down", clean(row.get("name"), 40) or "?", notify_hour(since), grace=60)
+        elif row.get("state") not in ("up", "trouble"):
+            seen.cannot(key)
+
+
+def notify_see_power(seen, state):
+    """A start after a stop nobody asked for, told once per start."""
+    boot = read_text(BOOT_ID).strip().replace("-", "")
+    before, state["boot_seen"] = state["boot_seen"], boot
+    if not before or before == boot:
+        return
+    boots = events_boots(2)
+    if not boots or boots[-1]["boot"] != boot or boots[-1]["ending"] == "unknown":
+        seen.why["power"] = ["Det kan ikke læses, hvordan maskinen sidst blev slukket", "It cannot be read how the machine was last switched off"]
+        seen.cannot("power")
+    elif boots[-1]["ending"] == "unplanned":
+        seen.tell("power", "power")
+
+
+def notify_see_logins(seen, state, user):
+    """Refused sign-ins, from the web part's own list of events."""
+    text = notify_user_file(user, "timeline.jsonl", 2_000_000)
+    if text is None:
+        return  # no list yet: nobody has been refused
+    now_, found, newest = notify_clock(), [], state["login_at"]
+    for line in text.splitlines():
+        if '"login_blocked"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+            at, who = row["t"], row["a"][0]
+            who = str(ipaddress.ip_address(who)) if who != "=outside" else ""
+        except (ValueError, TypeError, KeyError, IndexError, RecursionError):
+            continue
+        if number(at) and state["login_at"] < at <= now_ + 60:
+            newest = max(newest, at)
+            found.append(who)
+    if found and now_ - state["login_told"] >= NOTIFY_LOGIN_GAP:
+        homes = list(dict.fromkeys(w for w in found if w))[:3]
+        outside = "" in found
+        seen.tell("login", "login", [", ".join(homes + ["en adresse udefra"] * outside), ", ".join(homes + ["an outside address"] * outside)])
+        state["login_told"] = now_
+    state["login_at"] = newest
+
+
 def notify_see_disks(seen, state):
     """SMART, at most every half hour, and a sleeping disk is left asleep."""
     now_ = notify_clock()
@@ -439,11 +591,13 @@ def notify_see_disks(seen, state):
         if DISK_BYID.fullmatch(link):
             by_id.setdefault(os.path.basename(os.path.realpath(os.path.join(folder, link))), link)
     ask = now_ - state["smart_at"] >= NOTIFY_SMART_SECONDS or now_ < state["smart_at"]
-    kept = {}
+    kept, until = {}, time.monotonic() + NOTIFY_LOOK_SECONDS / 2
     for kname in names:
         ident = by_id.get(kname, kname)
         row = state["smart"].get(ident)
-        if ask or not isinstance(row, dict):
+        if time.monotonic() > until:  # one that hangs must not keep the look from ever ending
+            row = row if isinstance(row, dict) else {"state": "unknown", "notes": [], "name": kname}
+        elif ask or not isinstance(row, dict):
             health = disk_health(kname)
             if "smartmontools er ikke installeret" in health["notes"]:
                 seen.cannot("disks")
@@ -557,10 +711,11 @@ def notify_see_jobs(conf, seen, state):
             continue
         done.add(jid)
         if number(job.get("t")) and job["t"] * 1000 >= state["epoch"] and notify_clock() - job["t"] < 2 * 86400:
-            what = f"{clean(str(job.get('app') or ''), 40)} ({clean(str(job.get('what') or ''), 30)})"
-            words = NOTIFY_WORDS["job"]
-            seen.events.append({"kind": "jobs", "title": [words[0], words[2]],
-                                "text": [f"{what}: {clean(job.get('error')) or 'ukendt fejl'}", f"{what}: see Kiosk Warden."]})
+            what = str(job.get("what") or "").removeprefix("stack-")
+            words = NOTIFY_JOBS.get("restore" if what == "care-restore" else "vm" if what.startswith("vm-") else what) or NOTIFY_JOBS[""]
+            name = notify_app_name(job.get("app"))
+            seen.tell("jobs", "job", notify_fill(words[0], [name], False) + ": " + (clean(job.get("error")) or "ukendt fejl"),
+                      notify_fill(words[1], [name], True) + ": see Kiosk Warden.")
     state["seen_jobs"] = sorted(done & {j.get("id") for j in rows})
     code, out = run(["systemctl", "list-units", "--state=failed", "--plain", "--no-legend", "--no-pager"], merge=False)
     if code:
@@ -581,9 +736,10 @@ def notify_look(conf, cfg, state, kiosk):
     kinds = cfg["kinds"]
     record = reserve_record()
     moving = run_active(record) or queued(record["run"])
+    until = time.monotonic() + NOTIFY_LOOK_SECONDS
 
     def part(prefixes, work, *args, always=False):
-        if moving and not always:
+        if (moving or time.monotonic() > until) and not always:
             for prefix in prefixes:
                 seen.cannot(prefix)
             return None
@@ -600,11 +756,21 @@ def notify_look(conf, cfg, state, kiosk):
     if not conf["broken"] and not reserve_rows(conf) and not ai:
         for kind in ("standby", "ready"):
             seen.none[kind] = ["Ingen reserve sat op", "No standby is set up"]
-    for kind, work, args in (("apps", notify_see_apps, (conf, seen)), ("disks", notify_see_disks, (seen, state)),
+    for kind, work, args in (("servers", notify_see_servers, (seen, state, cfg["user"])), ("apps", notify_see_apps, (conf, seen)),
+                             ("care", notify_see_care, (seen, state)), ("power", notify_see_power, (seen, state)),
+                             ("login", notify_see_logins, (seen, state, cfg["user"])),
                              ("full", notify_see_full, (conf, seen, state)), ("drive", notify_see_drives, (conf, seen)),
-                             ("screen", notify_see_screen, (seen, kiosk)), ("jobs", notify_see_jobs, (conf, seen, state))):
+                             ("screen", notify_see_screen, (seen, kiosk)), ("jobs", notify_see_jobs, (conf, seen, state)),
+                             ("disks", notify_see_disks, (seen, state))):  # last: asking slow disks may take the longest
         if kinds[kind]:
             part([kind], work, *args)
+    # what happens while a kind is off is not told when it is turned on again
+    if not kinds["care"]:
+        state["care_at"] = notify_clock()
+    if not kinds["login"]:
+        state["login_at"] = notify_clock()
+    if not kinds["power"]:
+        state["boot_seen"] = read_text(BOOT_ID).strip().replace("-", "")
     return seen
 
 

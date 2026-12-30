@@ -56,7 +56,7 @@ var top_=document.getElementById('svTop'),list=document.getElementById('svList')
 if(!top_)return;
 var D=null,failed='',busy=false;
 var WHY={never:'Ikke tjekket endnu',stale:'Ikke tjekket for nylig',noname:'Navnet kan ikke slås op',public:'Adressen er ikke på hjemmenetværket',
-  noping:'Ping kan ikke bruges herfra',standby:'Reserven kører, så svaret kan komme fra den',refused:'Porten er lukket',noweb:'Svarer, men ikke som en webside',weberror:'Websiden melder fejl'};
+  noping:'Ping kan ikke bruges herfra',standby:'Reserven kører, så svaret kan komme fra den',standby_unknown:'Det vides ikke, om reserven kører',refused:'Porten er lukket',noweb:'Svarer, men ikke som en webside',weberror:'Websiden melder fejl'};
 var SHAPE={up:'ok',trouble:'warn',down:'bad',unknown:'unk'};
 function word(m){
   if(m.state==='up')return t('Svarer');

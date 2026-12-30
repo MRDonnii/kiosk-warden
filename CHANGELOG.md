@@ -1,5 +1,17 @@
 # Changelog
 
+## v3.1.0 — 2026-12-30
+
+- **After this update, press "Update the server part" once** under Settings → Updates. Messages to your phone, automatic care of apps and most of the new events need it. Until you press, everything from 3.0.0 keeps working. Everything new that acts by itself is off until you turn it on.
+- **Messages to your phone.** With Pushover or ntfy you hear when the main server or an app is down, the standby has taken over or is not ready, a disk is failing or nearly full, automatic care failed, a machine on the Servers page stopped answering, the power was cut or somebody was blocked at sign-in, and again when it is good. Quiet hours, limits on repeats, and one summary when several things go wrong at once. Your keys are kept by the server part and never shown again. Turn it on under Settings → Messages.
+- **Automatic care of apps.** Choose under Store → My apps which apps get a backup every night: seven days and four weeks are kept, free space is checked first, and a second drive can hold an extra backup. It can also tell you about new versions, or update at night, always after a backup, and go back if the new version does not keep running. Nothing starts while the standby runs, and the standby's own apps are never touched.
+- **A home screen you arrange yourself.** Move icons with mouse, finger or keyboard, put them in folders, hide them, give them your own names, and add shortcuts with your own picture. Choose which cards are shown. The search also finds folders and shortcuts. The arrangement is kept on the machine, so it is the same on every device.
+- **Servers.** A new page with every machine at home: does it answer, since when, how fast, and how the last day went. It only looks. Find it as an icon on Home.
+- **Events.** A new tab on Overview tells what happened and when: restarts and power cuts, the main server and the standby, apps, drives, updates and blocked sign-ins. "Help me find the fault" makes a text you can send to someone, with passwords, keys and outside addresses taken out.
+- **One status line that covers it all.** It now also counts apps made of several containers where only some run, silent machines and automatic care that failed, and says so when something cannot be read.
+- **Fixes:** the memory card on Home was never shown; long names wrap; service names are in English when the page is; pages are sent compressed; removing the server part also removes its new timers.
+- Change by Claude AI.
+
 ## v3.0.0 — 2026-12-30
 
 - **After this update, press "Update the server part" once** under Settings → Updates. The part with full rights on the machine is no longer replaced by itself. Until you press, everything from 2.1.0 keeps working, but the store, Files, Drives and Machines wait, and the pages say so. If the server part was never set up, run `sudo ~/kiosk/setup-machine.sh` as before.
@@ -10,7 +22,7 @@
 - **Machines.** Virtual machines with Ubuntu, Debian, Windows or your own ISO file, with the screen in the browser, snapshots and start with the machine. The host's own network settings are left alone.
 - **The standby comes first.** Memory is kept free for it, and Kiosk Warden's own virtual machines are closed when it needs the room. The standby can be held running, and it says so when the main server answers but its services are dead.
 - **Nothing extra is installed until you ask.** Docker Compose, Samba and the programs for virtual machines are each fetched with one press.
-- **Safer updates.** A release is checked before it is used, and a web page that does not answer afterwards is rolled back.
+- **Safer updates.** The server part is written so that a power cut leaves the old or the new one, never half of it. A release is checked before it is used, and a web page that does not answer afterwards is rolled back.
 - Change by Claude AI.
 
 ## v2.1.0 — 2026-12-26
