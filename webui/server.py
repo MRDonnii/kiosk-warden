@@ -1651,6 +1651,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if parsed.path == "/logout":
             return self._redirect("/login", self._session_cookie("", 0))
 
+        if parsed.path == "/api/servers/peer":  # another Kiosk Warden, with its own key instead of a login
+            return self._send_json(*api_areas.peer(self.client_address[0], self.headers.get("X-Warden-Peer")))
+
         if not self._authenticated(conf):
             return self._login_redirect(self.path)
 
@@ -1692,7 +1695,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send_html(render_reserve(conf))
         if parsed.path == "/overview":
             return self._send_html(render_overview(conf))
-        if parsed.path in ("/store", "/files", "/disks", "/vms") and ui_shell.page_for(parsed.path):
+        if parsed.path in ("/store", "/files", "/disks", "/vms", "/servers") and ui_shell.page_for(parsed.path):
             return self._send_html(render_page(parsed.path, conf))
         if parsed.path == "/machine":
             return self._send_html(render_machine(conf, chart_range=self._chart_range(parsed)))
@@ -2222,6 +2225,7 @@ def main():
     os.makedirs(KIOSK_DIR, exist_ok=True)
     threading.Thread(target=background_update_checker, daemon=True).start()
     threading.Thread(target=collect_telemetry, daemon=True).start()
+    api_areas.start_servers(KIOSK_DIR)
     server = ThreadingHTTPServer((BIND_HOST, BIND_PORT), Handler)
     server.serve_forever()
 

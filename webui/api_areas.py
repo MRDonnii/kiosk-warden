@@ -15,7 +15,7 @@ import sys
 import traceback
 
 
-AREAS = ("api_apps", "api_disks", "api_shares", "api_files", "api_vms")
+AREAS = ("api_apps", "api_disks", "api_shares", "api_files", "api_vms", "api_servers")
 TABLES = ("GET", "DOWNLOADS", "UPLOADS", "SOCKETS", "ACTIONS", "EN")
 GET, ACTIONS, DOWNLOADS, UPLOADS, SOCKETS, EN, BROKEN = {}, {}, {}, {}, {}, {}, {}
 FAILED = "Der skete en uventet fejl. Prøv igen, og se systemets log, hvis det bliver ved."
@@ -195,3 +195,21 @@ def action(do, verb, req):
 
 
 load()
+
+
+def peer(client, key):
+    """Another Kiosk Warden reading this one (api_servers)."""
+    module = sys.modules.get("api_servers")
+    if module is None or "api_servers" in BROKEN:
+        return {"ok": False, "error": UNKNOWN}, 404
+    return call(module.peer, client, key)
+
+
+def start_servers(directory):
+    """The watcher of the page "Servere"; it does nothing until the user has turned it on."""
+    try:
+        import servers
+        servers.DIR = directory
+        servers.store().start()
+    except Exception as exc:  # noqa: BLE001 - the web UI starts whatever this does
+        _broken("servers", exc)
