@@ -2,6 +2,8 @@
 # Fail closed: whenever it cannot be told what a disk is used for, nothing is written to it.
 DISK_UNITS = "/etc/systemd/system"
 DISK_BACK_UNIT = "kiosk-warden-drive"
+DISK_BLOCK = "/sys/class/block"
+DISK_MOUNTINFO = "/proc/self/mountinfo"
 DISK_SAMBA = "/etc/samba"
 DISK_LIBVIRT = "/etc/libvirt/qemu"
 DISK_MARK = "# Made by Kiosk Warden (disks page). drive="
@@ -723,15 +725,23 @@ def disk_mountpoint(name):
     return mountpoint
 
 
+def disk_device_unit(uuid_):
+    return "dev-disk-by\\x2duuid-" + uuid_.replace("-", "\\x2d") + ".device"
+
+
+def disk_gone_unit(name):
+    return f"{DISK_BACK_UNIT}-gone-{name}.service"
+
+
 def disk_unit_text(name, uuid_, fstype):
     """Nothing waits for it at start-up: it is mounted when the disk shows up (also when plugged in later)."""
-    device = "dev-disk-by\\x2duuid-" + uuid_.replace("-", "\\x2d") + ".device"
+    device = disk_device_unit(uuid_)
     options = DISK_FS_OPTIONS.get(fstype, "")
     if options:
         options = options.format(gid=share_gid())
     return (f"{DISK_MARK}{name}\n"
             f"[Unit]\nDescription=Kiosk Warden drive {name}\nDefaultDependencies=no\nBindsTo={device}\n"
-            f"After=local-fs-pre.target {device}\nWants={DISK_BACK_UNIT}@{name}.service\n"
+            f"After=local-fs-pre.target {device}\nWants={DISK_BACK_UNIT}@{name}.service\nWants={disk_gone_unit(name)}\n"
             f"Conflicts=umount.target\nBefore=umount.target docker.service {DISK_BACK_UNIT}@{name}.service\n\n"
             f"[Mount]\nWhat=/dev/disk/by-uuid/{uuid_}\nWhere={os.path.join(DRIVES, name)}\nType={fstype}\n"
             f"Options=nofail,nosuid,nodev{options}\nTimeoutSec=30\n\n"
@@ -743,6 +753,41 @@ def disk_back_text():
     return (f"{DISK_MARK}\n[Unit]\nDescription=Kiosk Warden: start what is on drive %i\n"
             "After=docker.service smbd.service kiosk-warden-machine-recover.service\n\n"
             f"[Service]\nType=oneshot\nExecStart={HELPER} disks back %i\n")
+
+
+def disk_gone_text(name, uuid_):
+    """Lives as long as the disk is plugged in. A drive that is taken out while something has a file open on it cannot be
+    unmounted, and then it could not be mounted again when it comes back."""
+    device = disk_device_unit(uuid_)
+    return (f"{DISK_MARK}{name}\n[Unit]\nDescription=Kiosk Warden: let go of drive {name} when it is taken out\n"
+            f"BindsTo={device}\nAfter={device}\n\n"
+            f"[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/true\nExecStop={HELPER} disks gone {name}\n"
+            "TimeoutStopSec=150\n")
+
+
+def disk_dead(mountpoint):
+    """True when what is mounted there was a disk that is no longer in the machine."""
+    source = ""
+    for line in read_text(DISK_MOUNTINFO).splitlines():
+        left, _, right = line.partition(" - ")
+        row, tail = left.split(), right.split()
+        if len(row) > 4 and row[4] == mountpoint and len(tail) > 1:
+            source = tail[1]
+    return source.startswith("/dev/") and not os.path.exists(os.path.join(DISK_BLOCK, os.path.basename(source)))
+
+
+def disk_gone(conf, name):
+    """The drive was taken out (also run at every shutdown, where the disk is still there and nothing happens)."""
+    mountpoint, unit = os.path.join(DRIVES, disk_name(name)), disk_unit_name(name)
+    uuid_ = disk_units()[0].get(name)
+    if not uuid_ or not os.path.ismount(mountpoint) or not disk_dead(mountpoint):
+        return {}
+    run_hooks(DRIVE_GONE, conf, mountpoint, together=True)
+    if disk_dead(mountpoint):
+        run(["umount", "--lazy", "--", mountpoint], timeout=60)
+    if os.path.exists(os.path.join("/dev/disk/by-uuid", uuid_)):  # it is back already: only a loose cable
+        run(["systemctl", "start", "--no-block", unit], timeout=30)
+    return {}
 
 
 def disk_back(conf, name):
@@ -778,6 +823,11 @@ def disk_drop_unit(name):
     if read_text(path).startswith(DISK_MARK):
         with contextlib.suppress(OSError):
             os.unlink(path)
+    gone = os.path.join(DISK_UNITS, disk_gone_unit(name))
+    if read_text(gone).startswith(DISK_MARK):
+        run(["systemctl", "stop", disk_gone_unit(name)], timeout=160)
+        with contextlib.suppress(OSError):
+            os.unlink(gone)
     back = os.path.join(DISK_UNITS, DISK_BACK_UNIT + "@.service")
     with contextlib.suppress(OSError, Refused):
         if not disk_units()[0] and read_text(back).startswith(DISK_MARK):  # that was the last drive
@@ -850,6 +900,8 @@ def disk_take(conf, uuid_, name, title, min_free):
         run(["chattr", "+i", "--", mountpoint], timeout=10)
     try:
         disk_save(os.path.join(DISK_UNITS, DISK_BACK_UNIT + "@.service"), disk_back_text(),
+                  "Monteringen kunne ikke gemmes (er systemdisken fuld?)")
+        disk_save(os.path.join(DISK_UNITS, disk_gone_unit(name)), disk_gone_text(name, node["uuid"]),
                   "Monteringen kunne ikke gemmes (er systemdisken fuld?)")
         disk_save(os.path.join(DISK_UNITS, disk_unit_name(name)), disk_unit_text(name, node["uuid"], fstype),
                   "Monteringen kunne ikke gemmes (er systemdisken fuld?)")
@@ -1249,6 +1301,8 @@ def disk_recover_format(conf, job):
 def disk_command(conf, args):
     if len(args) == 3 and args[:2] == ["disks", "back"]:
         return disk_back(conf, args[2])
+    if len(args) == 3 and args[:2] == ["disks", "gone"]:
+        return disk_gone(conf, args[2])
     if args == ["disks", "list"]:
         return disk_list(conf)
     actions = {"adopt": disk_adopt, "release": disk_release, "format": disk_format}

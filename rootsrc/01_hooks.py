@@ -8,12 +8,15 @@
 # AFTER_FEATURE: func(conf, name). The feature installer calls run_hooks(AFTER_FEATURE, conf, name) when the packages of
 #   the feature "compose", "shares" or "vms" are in place.
 # DRIVE_BACK: func(conf, mountpoint), when one of our drives was mounted: at boot, and after somebody put it in again.
+# DRIVE_GONE: func(conf, mountpoint), when one of our drives was taken out while it was mounted. Whatever still holds it open
+#   must let go; the dead mount is taken away afterwards.
 HANDLERS = {}
 RECOVER = {}
 BEFORE_TAKEOVER = []
 AT_BOOT = []
 AFTER_FEATURE = []
 DRIVE_BACK = []
+DRIVE_GONE = []
 APP_JOBS = ("install", "edit", "update", "backup", "restore")
 HOOK_SECONDS = 90  # the longest wait for a hook, and for all of BEFORE_TAKEOVER's together
 # The "app" of a job is its lock name: <id> (also "share", "store", "feature"), vm-<id> or disk-<something>.

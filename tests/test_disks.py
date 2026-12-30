@@ -232,7 +232,7 @@ class Pretend(unittest.TestCase):
                 os.chmod(values["Where"], 0o775)
                 with open(self.t / "mounts", "a") as fh:
                     fh.write(f"/dev/{found['kname']} {values['Where']} {values['Type']} rw 0 0\n")
-        if verb == "stop" and path.exists():
+        if verb == "stop" and path.exists() and path.suffix == ".mount":
             where = dict(line.split("=", 1) for line in path.read_text().splitlines() if "=" in line)["Where"]
             self.mounts.pop(where, None)
             if os.path.isdir(where):
@@ -1200,6 +1200,29 @@ class ReleaseTest(Pretend):
                 self.m.disk_command(self.m.load_conf(), ["disks", "back", name])
         self.release()
         self.assertFalse(back.exists())
+
+    def test_a_drive_that_is_taken_out_is_let_go(self):
+        gone = self.t / "units/kiosk-warden-drive-gone-usb.service"
+        text = gone.read_text()
+        self.assertRegex(text, r"BindsTo=(dev-disk-by\\x2duuid-\S+\.device)\nAfter=\1\n")
+        self.assertIn("disks gone usb\n", text)
+        self.assertIn("kiosk-warden-drive-gone-usb.service", next((self.t / "units").glob("*.mount")).read_text())
+        info, block = self.t / "mountinfo", self.t / "block"
+        info.write_text(f"30 1 8:17 / {self.path} rw,nosuid shared:1 - ext4 /dev/sdb1 rw\n")
+        (block / "sdb1").mkdir(parents=True)
+        self.m.DISK_MOUNTINFO, self.m.DISK_BLOCK = str(info), str(block)
+        seen = []
+        self.m.DRIVE_GONE[:] = [lambda conf, path: 1 / 0, lambda conf, path: seen.append(path)]
+        go = lambda: self.m.disk_command(self.m.load_conf(), ["disks", "gone", "usb"])
+        go()  # a shutdown or a release: the disk is there, and nothing is touched
+        self.assertEqual((seen, self.ran("umount", "--lazy")), ([], self.ran("no-such")))
+        (block / "sdb1").rmdir()
+        with mock.patch("sys.stderr"):
+            go()
+        self.assertEqual(seen, [self.path])
+        self.assertTrue(self.ran("umount", "--lazy"))
+        self.release()
+        self.assertFalse(gone.exists())
 
     def test_still_used(self):
         cases = [("etc/apps/plex.json", json.dumps({"id": "plex", "name": "Plex", "folders": [{"host": self.path + "/film"}]}),

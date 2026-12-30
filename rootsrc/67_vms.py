@@ -16,6 +16,7 @@ VM_SYSNET = "/sys/class/net"
 VM_MOUNTS = "/proc/self/mounts"
 VM_NO_OWNERS = ("exfat", "vfat", "msdos", "ntfs", "ntfs3", "fuseblk", "cifs", "smb3")  # qemu cannot be given the disk there
 VM_GUESTS = "/etc/default/libvirt-guests"
+VM_FIRMWARE = "/usr/share/qemu/firmware"
 VM_RETRY_SECONDS = 300
 VM_RETRIES = 12
 VM_RESERVE_MB = 12288
@@ -55,8 +56,11 @@ VM_DRIVERS = {"file": "virtio-win-0.1.302.iso", "size": 877373440,
               "sha256": "303f7ae40dad495d6ae474fdc571df58958a4dbc5c37a522d80f9a203867949d"}
 VM_OFF = "Sluk maskinen først."
 VM_NO_LIBVIRT = "Maskinstyringen (libvirt) svarer ikke. Vent et øjeblik, eller genstart Kiosk."
+VM_NO_FIRMWARE = "Maskinens firmware (UEFI) blev ikke fundet. Installér virtuelle maskiner igen under funktioner."
 VM_GONE = "Maskinen findes ikke."
 VM_WORKING = "Maskinen er i gang med noget andet. Vent til det er færdigt."
+VM_COLD_ONLY = "Maskinen skal være slukket: denne udgave af Ubuntu kan ikke tage øjebliksbilleder, mens den kører. Luk den ned, og prøv igen."
+VM_PULLED = "Drevet blev taget ud, mens maskinen kørte, så den blev slukket."
 VM_FULL = "Disken er ved at være fuld, så hentningen er stoppet. Frigør plads, og prøv igen."
 VM_CUT = "Overførslen blev afbrudt, før hele filen var modtaget. Prøv igen."
 VM_INSECURE = "Hentningen blev sendt til en usikker adresse og er stoppet."
@@ -79,6 +83,29 @@ def vm_virsh_ok(*args, timeout=60, fallback="Det lykkedes ikke"):
     if code:
         raise Refused(vm_error(out, fallback))
     return out
+
+
+def vm_modern():
+    """libvirt 10.10 and newer take UEFI variables as qcow2 by themselves and snapshot a machine that runs. Ubuntu 24.04 has 10.0."""
+    found = re.search(r"(\d+)\.(\d+)\.\d+", run(["virsh", "--version"], timeout=10)[1])
+    return not found or (int(found[1]), int(found[2])) >= (10, 10)
+
+
+def vm_firmware(secure):
+    """(code, template for the variables): what an older libvirt would have picked, from the descriptions the firmware brings."""
+    for name in sorted(os.listdir(VM_FIRMWARE)) if os.path.isdir(VM_FIRMWARE) else []:
+        data = read_json(os.path.join(VM_FIRMWARE, name))
+        try:
+            have = set(data["features"])
+            code, variables = data["mapping"]["executable"], data["mapping"]["nvram-template"]
+            fits = any(t["architecture"] == "x86_64" and "pc-q35-*" in t["machines"] for t in data["targets"])
+            if fits and "uefi" in data["interface-types"] and code["format"] == variables["format"] == "raw" and \
+                    all((feature in have) is secure for feature in ("secure-boot", "enrolled-keys")) and \
+                    os.path.isfile(code["filename"]) and os.path.isfile(variables["filename"]):
+                return code["filename"], variables["filename"]
+        except (KeyError, TypeError):
+            continue  # another kind of firmware
+    raise Refused(VM_NO_FIRMWARE)
 
 
 def vm_domain(vid):
@@ -454,15 +481,21 @@ def vm_xml(conf, rec):
     sub(sub(sub(dom, "metadata"), f"{{{VM_XMLNS}}}vm"), f"{{{VM_XMLNS}}}id").text = rec["id"]
     sub(dom, "memory", unit="MiB").text = str(rec["memory_mb"])
     sub(dom, "vcpu").text = str(rec["cpus"])
-    system = sub(dom, "os", firmware="efi")
+    nvram, modern = os.path.join(folder, "nvram.qcow2"), vm_modern()
+    system = sub(dom, "os", **({"firmware": "efi"} if modern else {}))
     sub(system, "type", arch="x86_64", machine="q35").text = "hvm"
-    firmware = sub(system, "firmware")
-    for feature in ("enrolled-keys", "secure-boot"):
-        sub(firmware, "feature", enabled="yes" if secure else "no", name=feature)
-    if secure:
-        sub(system, "loader", secure="yes")
-    # qcow2, so internal snapshots work with UEFI. libvirt 12 only finds a firmware when the template's format is told too.
-    sub(system, "nvram", templateFormat="raw", format="qcow2").text = os.path.join(folder, "nvram.qcow2")
+    # The variables are qcow2, so internal snapshots work with UEFI. libvirt 12 only finds a firmware when the template's
+    # format is told too; one from before 10.10 does not know that word, so there the firmware is named.
+    if modern:
+        firmware = sub(system, "firmware")
+        for feature in ("enrolled-keys", "secure-boot"):
+            sub(firmware, "feature", enabled="yes" if secure else "no", name=feature)
+        if secure:
+            sub(system, "loader", secure="yes")
+        sub(system, "nvram", templateFormat="raw", format="qcow2").text = nvram
+    else:
+        sub(system, "loader", readonly="yes", type="pflash", **({"secure": "yes"} if secure else {})).text = vm_firmware(secure)[0]
+        sub(system, "nvram", format="qcow2").text = nvram
     features = sub(dom, "features")
     sub(features, "acpi")
     sub(features, "apic")
@@ -540,12 +573,15 @@ def vm_nvram(conf, rec):
     path = os.path.join(vm_folder(conf, rec), "nvram.qcow2")
     if os.path.isfile(path):
         return
-    out = vm_virsh_ok("dumpxml", vm_domain(rec["id"]), "--inactive", timeout=20, fallback="Maskinen kunne ikke sættes op")
-    tree = vm_parse(out)
-    node = tree.find("os/nvram") if tree is not None else None
-    template = node.get("template") if node is not None else None
+    if vm_modern():
+        out = vm_virsh_ok("dumpxml", vm_domain(rec["id"]), "--inactive", timeout=20, fallback="Maskinen kunne ikke sættes op")
+        tree = vm_parse(out)
+        node = tree.find("os/nvram") if tree is not None else None
+        template = node.get("template") if node is not None else None
+    else:
+        template = vm_firmware(bool(VM_OS[rec["os"]].get("secure")))[1]
     if not template or not os.path.isfile(template):
-        raise Refused("Maskinens firmware (UEFI) blev ikke fundet. Installér virtuelle maskiner igen under funktioner.")
+        raise Refused(VM_NO_FIRMWARE)
     part = path + ".part"
     with contextlib.suppress(FileNotFoundError):
         os.unlink(part)
@@ -843,6 +879,11 @@ def vm_seed(path, rec, login):
     data = {"hostname": rec["id"], "users": [user], "ssh_pwauth": bool(login.get("password_hash")) and not login.get("ssh_key"),
             "timezone": timezone(), "keyboard": {"layout": login.get("keyboard", "dk")}, "package_update": True,
             "packages": ["qemu-guest-agent"], "runcmd": [["systemctl", "start", "qemu-guest-agent"]]}
+    if rec["os"].startswith("debian"):  # its image has nothing that sets the text screen's keyboard, and cloud-init then fails
+        data["write_files"] = [{"path": "/etc/default/keyboard", "content":
+                                f'XKBMODEL="pc105"\nXKBLAYOUT="{data.pop("keyboard")["layout"]}"\nXKBVARIANT=""\nXKBOPTIONS=""\nBACKSPACE="guess"\n'}]
+        data["packages"].append("console-setup")
+        data["runcmd"].append(["systemctl", "restart", "keyboard-setup", "console-setup"])
     vm_iso_write(path, "cidata", {
         "user-data": ("#cloud-config\n" + json.dumps(data, ensure_ascii=False, indent=1) + "\n").encode("utf-8"),
         "meta-data": json.dumps({"instance-id": rec["uuid"], "local-hostname": rec["id"]}).encode("utf-8")})
@@ -1311,6 +1352,8 @@ def vm_snapshot_job(conf, what, vid, name="", raw=None):
         label = raw.get("label", "") if isinstance(raw, dict) else ""
         spec = {"snapshot": f"kw-{stamp()}-{secrets.token_hex(2)}", "label": plain_text(label, "Beskrivelsen", 80).strip()}
         live = not vm_is_off(vm_state(rec))
+        if live and not vm_modern():
+            raise Refused(VM_COLD_ONLY)
         vm_room_on_disk(conf, os.path.dirname(folder), (rec["memory_mb"] * 2 ** 20 if live else 0) + 2 ** 30)
     elif name not in have:
         raise Refused("Øjebliksbilledet findes ikke.")
@@ -1756,6 +1799,19 @@ def vm_drive_back(conf, mountpoint):
         vm_schedule(5)
 
 
+def vm_drive_gone(conf, mountpoint):
+    """The drive was taken out: a machine that runs from it can save nothing any more, and holds on to the dead drive."""
+    # as written down: a place on a dead drive may be left out of conf["places"]
+    paths = {str(p.get("id")): str(p.get("path")) for p in conf["raw"].get("places") or [] if isinstance(p, dict)}
+    ids = [r["id"] for r in vm_records() if (paths.get(r["place"], "") + "/").startswith(mountpoint + "/")]
+    states = (vm_states(timeout=8) or {}) if ids else {}
+    ids = [i for i in ids if not vm_is_off(states.get(vm_domain(i), "shut off"))]
+    for vid in ids:
+        vm_virsh("destroy", vm_domain(vid), timeout=20)
+    if ids:
+        vm_notes_change(lambda notes: notes["failed"].update(dict.fromkeys(ids, VM_PULLED)))
+
+
 def vm_pids(ids):
     """{id: pid} of our machines' qemu processes, read from /proc for when libvirt does not answer."""
     found = {}
@@ -1848,5 +1904,6 @@ WORK.update({"vm-create": work_vm_create, "vm-snapshot": work_vm_snapshot, "vm-s
 RECOVER["vm-create"] = recover_vm_create
 RECOVER["vm-revert"] = recover_vm_revert
 DRIVE_BACK.append(vm_drive_back)
+DRIVE_GONE.append(vm_drive_gone)
 BEFORE_TAKEOVER.insert(0, vm_take_over)  # before budget_make_room closes anything
 AT_BOOT.append(vm_boot)

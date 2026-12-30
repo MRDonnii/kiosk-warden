@@ -1019,8 +1019,9 @@ var LETTERS='abcdefghijklmnopqrstuvwxyz'.split('').map(function(c){return 'Key'+
 [US,DK].forEach(function(map){layout(map,LETTERS,'abcdefghijklmnopqrstuvwxyz','ABCDEFGHIJKLMNOPQRSTUVWXYZ');map[' ']=['Space',0,0]});
 layout(US,DIGITS,'1234567890','!@#$%^&*()');
 layout(US,['Backquote','Minus','Equal','BracketLeft','BracketRight','Backslash','Semicolon','Quote','Comma','Period','Slash'],"`-=[]\\;',./",'~_+{}|:"<>?');
-layout(DK,DIGITS,'1234567890','!"#¤%&/()=',' @£$€ {[]}');
+layout(DK,DIGITS,'1234567890','!"#¤%&/()=',' @£$  {[]}');
 layout(DK,['Backquote','Minus','Equal','BracketLeft','BracketRight','Semicolon','Quote','Backslash','IntlBackslash','Comma','Period','Slash'],"½+ å æø'<,.-",'§? Å ÆØ*>;:_','  |     \\   ');
+DK['€']=['KeyE',0,1];  /* AltGr+5 is ½ on Linux */
 var DEAD={'´':['Equal',0,0],'`':['Equal',1,0],'¨':['BracketRight',0,0],'^':['BracketRight',1,0],'~':['BracketRight',0,1]};
 var SPECIAL={'\n':[0xff0d,'Enter'],'\t':[0xff09,'Tab'],'\b':[0xff08,'Backspace']};
 function keysym(ch){var c=ch.codePointAt(0);return c<256?c:0x01000000+c}

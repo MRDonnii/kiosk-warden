@@ -50,10 +50,13 @@ class FakeLibvirt:
         self.screen = b"P6\n800 600\n255\n" + bytes([10, 20, 30]) * (800 * 600)
         self.vnc = ""
         self.template = ""
+        self.version = "12.0.0"
 
     def __call__(self, args, timeout=20, merge=True, log=None):
         self.calls.append(list(args))
         program = args[0]
+        if args[1:] == ["--version"]:
+            return 0, self.version + "\n"
         if program == "virsh":
             code, out = self.virsh(args[3:])
             # a warning on the same stream, before the answer, as real virsh can give
@@ -841,6 +844,44 @@ class ReserveTest(Base):
             self.takeover()
         self.assertEqual(killed, [(4242, signal.SIGTERM), (4242, signal.SIGKILL)])
 
+    def test_an_older_libvirt_gets_the_firmware_by_name_and_snapshots_only_a_machine_that_is_off(self):
+        self.fake.version = "10.0.0"  # Ubuntu 24.04
+        code, variables = self.t / "CODE.fd", self.t / "VARS.fd"
+        code.write_bytes(b"code")
+        variables.write_bytes(b"firmware variables")
+        folder = self.t / "firmware"
+        folder.mkdir()
+        self.m.VM_FIRMWARE = str(folder)
+        kind = lambda *features, **more: json.dumps({
+            "interface-types": ["uefi"], "features": list(features), "targets": [{"architecture": "x86_64", "machines": ["pc-q35-*"]}],
+            "mapping": {"device": "flash", "executable": {"filename": str(code) + more.get("end", ""), "format": "raw"},
+                        "nvram-template": {"filename": str(variables), "format": "raw"}}})
+        (folder / "40-enrolled.json").write_text(kind("enrolled-keys", "secure-boot"))
+        (folder / "50-secure.json").write_text(kind("secure-boot"))
+        (folder / "55-stateless.json").write_text('{"interface-types": ["uefi"], "features": [], "mapping": {"device": "memory"}}')
+        with self.assertRaises(self.m.Refused):
+            self.m.vm_firmware(False)
+        (folder / "60-plain.json").write_text(kind("acpi-s3"))
+        self.create()
+        tree = ET.fromstring(self.domain()["xml"])
+        self.assertIsNone(tree.find("os").get("firmware"))
+        self.assertEqual(tree.findtext("os/loader"), str(code))
+        self.assertNotIn("templateFormat", tree.find("os/nvram").attrib)
+        made = pathlib.Path(tree.findtext("os/nvram"))
+        self.assertEqual(made.read_bytes(), b"firmware variables")
+        with self.assertRaisesRegex(self.m.Refused, "slukket"):
+            self.m.vm_snapshot_job(self.conf, "vm-snapshot", "web", raw={})
+        self.assertEqual(self.m.vm_firmware(True)[0], str(code))
+
+    def test_debian_sets_the_keyboard_of_its_text_screen_itself(self):
+        rec = {"id": "web", "uuid": "11111111-1111-1111-1111-111111111111", "user": "john", "os": "debian-13"}
+        for os_key, own in (("debian-13", True), ("ubuntu-26.04", False)):
+            path = self.t / (os_key + ".iso")
+            self.m.vm_seed(str(path), {**rec, "os": os_key}, {"ssh_key": KEY, "keyboard": "dk"})
+            data = path.read_bytes()
+            self.assertEqual((b"console-setup" in data, b'"keyboard"' in data), (own, not own))
+            self.assertIn(b'XKBLAYOUT=\\"dk\\"' if own else b'"layout": "dk"', data)
+
     def test_a_drive_that_comes_back_starts_only_its_own_machines_that_start_by_themselves(self):
         self.create(autostart=True, start=False)
         self.create("two", start=False)
@@ -850,6 +891,17 @@ class ReserveTest(Base):
         self.m.vm_drive_back(self.conf, place["path"])
         self.assertEqual(self.m.vm_notes()["pending"], ["web"])
         self.assertEqual(len(self.fake.timers), 1)
+
+    def test_a_drive_that_is_taken_out_ends_only_the_machines_that_ran_from_it(self):
+        self.create(autostart=True)
+        self.create("two", start=False)
+        place = next(p for p in self.conf["places"] if p["id"] == self.m.vm_read("web")["place"])
+        self.m.vm_drive_gone(self.conf, place["path"] + "-another")
+        self.assertEqual(self.domain()["state"], "running")
+        self.conf["places"] = [p for p in self.conf["places"] if p is not place]  # a dead drive is no longer a place
+        self.m.vm_drive_gone(self.conf, place["path"])
+        self.assertEqual(self.domain()["state"], "shut off")
+        self.assertEqual(self.m.vm_notes()["failed"], {"web": self.m.VM_PULLED})
 
     def test_after_a_boot_machines_wait_for_the_reserve(self):
         self.create(autostart=True, start=False)
