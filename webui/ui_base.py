@@ -638,15 +638,15 @@ KW.log=function(kind,name,title){
 
 /* KW.job(job, name, {dismiss:function(){}}) -> the box for an install/update/backup job that is queued, running or failed.
    KW.jobTitle(job, name) -> "Opdatering af X" for lists of jobs. */
-var JOB_DOING={install:'Installerer {0}',edit:'Gemmer ændringer i {0}',update:'Opdaterer {0}',backup:'Tager backup af {0}',restore:'Gendanner {0}',
+var JOB_DOING={'care-night':'Passer dine apps','care-check':'Ser efter nye udgaver','care-restore':'Gendanner {0}',install:'Installerer {0}',edit:'Gemmer ændringer i {0}',update:'Opdaterer {0}',backup:'Tager backup af {0}',restore:'Gendanner {0}',
   'disk-format':'Formaterer en disk','disk-smart':'Henter helbredstjek',
   'stack-install':'Installerer {0}','stack-edit':'Gemmer ændringer i {0}','stack-update':'Opdaterer {0}','stack-backup':'Tager backup af {0}','stack-restore':'Gendanner {0}','store-refresh':'Henter appbutikken','feature-install':'Installerer pakken','file-copy':'Kopierer filer','file-move':'Flytter filer','file-delete':'Sletter filer','share-rights':'Retter rettigheder','share-empty':'Tømmer papirkurven',
   'vm-create':'Laver {0}','vm-snapshot':'Tager øjebliksbillede af {0}','vm-snapshot-delete':'Sletter et øjebliksbillede af {0}','vm-revert':'Går tilbage i {0}'};
-var JOB_FAILED={install:'Installationen mislykkedes',edit:'Ændringen mislykkedes',update:'Opdateringen mislykkedes',backup:'Backuppen mislykkedes',restore:'Gendannelsen mislykkedes',
+var JOB_FAILED={'care-night':'Plejen blev ikke færdig','care-check':'Der blev ikke set efter nye udgaver','care-restore':'Gendannelsen mislykkedes',install:'Installationen mislykkedes',edit:'Ændringen mislykkedes',update:'Opdateringen mislykkedes',backup:'Backuppen mislykkedes',restore:'Gendannelsen mislykkedes',
   'disk-format':'Formateringen mislykkedes','disk-smart':'Helbredstjekket blev ikke hentet',
   'stack-install':'Installationen mislykkedes','stack-edit':'Ændringen mislykkedes','stack-update':'Opdateringen mislykkedes','stack-backup':'Backuppen mislykkedes','stack-restore':'Gendannelsen mislykkedes','store-refresh':'Appbutikken blev ikke hentet','feature-install':'Pakken blev ikke installeret','file-copy':'Kopieringen mislykkedes','file-move':'Flytningen mislykkedes','file-delete':'Sletningen mislykkedes','share-rights':'Rettighederne blev ikke rettet','share-empty':'Papirkurven blev ikke tømt',
   'vm-create':'Maskinen blev ikke lavet','vm-snapshot':'Øjebliksbilledet blev ikke taget','vm-snapshot-delete':'Øjebliksbilledet blev ikke slettet','vm-revert':'Det lykkedes ikke at gå tilbage'};
-var JOB_TITLE={install:'Installation af {0}',edit:'Ændring af {0}',update:'Opdatering af {0}',backup:'Backup af {0}',restore:'Gendannelse af {0}',
+var JOB_TITLE={'care-night':'Automatisk pleje','care-check':'Søgning efter nye udgaver','care-restore':'Gendannelse af {0}',install:'Installation af {0}',edit:'Ændring af {0}',update:'Opdatering af {0}',backup:'Backup af {0}',restore:'Gendannelse af {0}',
   'disk-format':'Formatering af en disk','disk-smart':'Installation af helbredstjek',
   'stack-install':'Installation af {0}','stack-edit':'Ændring af {0}','stack-update':'Opdatering af {0}','stack-backup':'Backup af {0}','stack-restore':'Gendannelse af {0}','store-refresh':'Hentning af appbutikken','feature-install':'Installation af en pakke','file-copy':'Kopiering af filer','file-move':'Flytning af filer','file-delete':'Sletning af filer','share-rights':'Rettigheder på en delt mappe','share-empty':'Tømning af papirkurven',
   'vm-create':'Ny maskine: {0}','vm-snapshot':'Øjebliksbillede af {0}','vm-snapshot-delete':'Sletning af et øjebliksbillede af {0}','vm-revert':'{0} sættes tilbage'};
@@ -841,6 +841,9 @@ EN = {
     "Gendannelsen mislykkedes": "The restore failed", "Opgaven mislykkedes": "The task failed",
     "Installation af {0}": "Installation of {0}", "Ændring af {0}": "Change to {0}", "Opdatering af {0}": "Update of {0}",
     "Backup af {0}": "Backup of {0}", "Gendannelse af {0}": "Restore of {0}",
+    "Passer dine apps": "Caring for your apps", "Ser efter nye udgaver": "Looking for new versions",
+    "Plejen blev ikke færdig": "Automatic care did not finish", "Der blev ikke set efter nye udgaver": "New versions were not looked for",
+    "Automatisk pleje": "Automatic care", "Søgning efter nye udgaver": "Search for new versions",
     "Formaterer en disk": "Formatting a disk",
     "Henter helbredstjek": "Fetching the health check",
     "Kopierer filer": "Copying files",
