@@ -50,6 +50,16 @@ def budget_vm_processes():
     return out
 
 
+def budget_registered(vms):
+    """Only the machines this program made: a stranger's machine may also be called kw-something. The files' names are
+    enough, so a damaged one still counts; with no list at all the name decides, because the standby must get its room."""
+    try:
+        made = {BUDGET_VM_PREFIX + name[:-5] for name in os.listdir(globals().get("VM_SPECS", "")) if name.endswith(".json")}
+    except OSError:
+        made = set()
+    return [vm for vm in vms if vm["name"] in made] if made else vms
+
+
 def budget_vm_rss():
     """{name: resident MB} of our own machines."""
     return {name: sum(pids.values()) for name, pids in budget_vm_processes().items()}
@@ -145,7 +155,7 @@ def budget_make_room(conf, run_):
     reserve, held, _ = budget_reserve(conf, items)
     if reserve <= 0:
         return
-    vms = budget_vms()
+    vms = budget_registered(budget_vms())
     if not vms:
         return
     memory = budget_meminfo()

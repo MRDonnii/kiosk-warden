@@ -929,7 +929,7 @@ EN = {
     "Overtagelsen blev afbrudt. Se, hvad der kører, og prøv igen.": "The takeover was interrupted. See what is running and try again.",
     "Tilbageleveringen blev afbrudt. Se, hvad der kører, og prøv igen.": "The handback was interrupted. See what is running and try again.",
     "Appen findes ikke": "The app does not exist", "Appens container findes ikke": "The app's container does not exist",
-    "Containeren er låst": "The container is locked", "Docker svarer ikke": "Docker is not answering", "Docker er ikke installeret": "Docker is not installed",
+    "Containeren er låst": "The container is locked", "Docker svarer ikke": "Docker does not answer", "Docker er ikke installeret": "Docker is not installed",
     "Docker kunne ikke udføre det": "Docker could not do it", "Tjenesten kunne ikke udføre det": "The service could not do it",
     "Tjenesten er låst, fordi en anden tjeneste styrer den": "The service is locked because another service controls it",
     "Maskinen svarede ikke i tide. Prøv igen om lidt.": "The machine did not answer in time. Try again in a moment.",

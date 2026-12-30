@@ -352,6 +352,21 @@ class ListTest(Pretend):
         self.assertIn("free", parts)
         self.assertEqual(rows["data"]["free"], parts["free"])
 
+    def test_the_system_disks_machines_count_under_the_system_place(self):
+        # their folder lies beside the apps folder, so it is not found by looking through the place
+        (self.t / "srv/kiosk-apps").mkdir(parents=True, exist_ok=True)
+        self.write("srv/kiosk-vm/web/disk.qcow2", "").write_bytes(b"x" * 300_000)
+        self.m.DISK_VM_SYSTEM = str(self.t / "srv/kiosk-vm")
+        rows = {r["id"]: r for r in self.listing()["places"]}
+        parts = {p["what"]: p["bytes"] for p in rows["system"]["parts"]}
+        self.assertTrue(300_000 <= parts["vms"] < 400_000, parts)
+        data = {p["what"]: p["bytes"] for p in rows["data"]["parts"]}
+        self.assertNotIn("vms", data)
+
+    def test_the_machine_folder_is_the_one_the_machines_use(self):
+        both = root_build.load(only=["64_disks.py", "67_vms.py"])
+        self.assertEqual(both.DISK_VM_SYSTEM, both.VM_SYSTEM)
+
     def test_counting_stops_at_its_time_limit(self):
         self.write("srv/reserve/kiosk/filer/a", "x")
         self.m.DISK_SIZE_SECONDS = -1

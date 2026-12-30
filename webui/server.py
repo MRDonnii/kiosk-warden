@@ -352,7 +352,9 @@ _login_failures = {}
 
 # Form values, links and textarea contents carry the user's own data (profile
 # names, URLs, the kiosk name) and are never translated.
-_KEEP_UNTRANSLATED = re.compile(r'\b(?:value|href)="[^"]*"|(?<=>)[^<]*(?=</textarea>)')
+# Attribute values, typed text, and what a page itself marks as Danish (the offline page shows both languages).
+_KEEP_UNTRANSLATED = re.compile(r'<(?!html\b)(?P<tag>\w+)\b[^>]*\blang="da"[^>]*>.*?</(?P=tag)>|'
+                                r'\b(?:value|href)="[^"]*"|(?<=>)[^<]*(?=</textarea>)', re.S)
 _english_rules = {"size": -1, "rules": []}
 
 

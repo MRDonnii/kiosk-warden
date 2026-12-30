@@ -640,13 +640,16 @@ KW.log=function(kind,name,title){
    KW.jobTitle(job, name) -> "Opdatering af X" for lists of jobs. */
 var JOB_DOING={install:'Installerer {0}',edit:'Gemmer ændringer i {0}',update:'Opdaterer {0}',backup:'Tager backup af {0}',restore:'Gendanner {0}',
   'disk-format':'Formaterer en disk','disk-smart':'Henter helbredstjek',
-  'stack-install':'Installerer {0}','stack-edit':'Gemmer ændringer i {0}','stack-update':'Opdaterer {0}','stack-backup':'Tager backup af {0}','stack-restore':'Gendanner {0}','store-refresh':'Henter appbutikken','feature-install':'Installerer pakken','file-copy':'Kopierer filer','file-move':'Flytter filer','file-delete':'Sletter filer','share-rights':'Retter rettigheder','share-empty':'Tømmer papirkurven'};
+  'stack-install':'Installerer {0}','stack-edit':'Gemmer ændringer i {0}','stack-update':'Opdaterer {0}','stack-backup':'Tager backup af {0}','stack-restore':'Gendanner {0}','store-refresh':'Henter appbutikken','feature-install':'Installerer pakken','file-copy':'Kopierer filer','file-move':'Flytter filer','file-delete':'Sletter filer','share-rights':'Retter rettigheder','share-empty':'Tømmer papirkurven',
+  'vm-create':'Laver {0}','vm-snapshot':'Tager øjebliksbillede af {0}','vm-snapshot-delete':'Sletter et øjebliksbillede af {0}','vm-revert':'Går tilbage i {0}'};
 var JOB_FAILED={install:'Installationen mislykkedes',edit:'Ændringen mislykkedes',update:'Opdateringen mislykkedes',backup:'Backuppen mislykkedes',restore:'Gendannelsen mislykkedes',
   'disk-format':'Formateringen mislykkedes','disk-smart':'Helbredstjekket blev ikke hentet',
-  'stack-install':'Installationen mislykkedes','stack-edit':'Ændringen mislykkedes','stack-update':'Opdateringen mislykkedes','stack-backup':'Backuppen mislykkedes','stack-restore':'Gendannelsen mislykkedes','store-refresh':'Appbutikken blev ikke hentet','feature-install':'Pakken blev ikke installeret','file-copy':'Kopieringen mislykkedes','file-move':'Flytningen mislykkedes','file-delete':'Sletningen mislykkedes','share-rights':'Rettighederne blev ikke rettet','share-empty':'Papirkurven blev ikke tømt'};
+  'stack-install':'Installationen mislykkedes','stack-edit':'Ændringen mislykkedes','stack-update':'Opdateringen mislykkedes','stack-backup':'Backuppen mislykkedes','stack-restore':'Gendannelsen mislykkedes','store-refresh':'Appbutikken blev ikke hentet','feature-install':'Pakken blev ikke installeret','file-copy':'Kopieringen mislykkedes','file-move':'Flytningen mislykkedes','file-delete':'Sletningen mislykkedes','share-rights':'Rettighederne blev ikke rettet','share-empty':'Papirkurven blev ikke tømt',
+  'vm-create':'Maskinen blev ikke lavet','vm-snapshot':'Øjebliksbilledet blev ikke taget','vm-snapshot-delete':'Øjebliksbilledet blev ikke slettet','vm-revert':'Det lykkedes ikke at gå tilbage'};
 var JOB_TITLE={install:'Installation af {0}',edit:'Ændring af {0}',update:'Opdatering af {0}',backup:'Backup af {0}',restore:'Gendannelse af {0}',
   'disk-format':'Formatering af en disk','disk-smart':'Installation af helbredstjek',
-  'stack-install':'Installation af {0}','stack-edit':'Ændring af {0}','stack-update':'Opdatering af {0}','stack-backup':'Backup af {0}','stack-restore':'Gendannelse af {0}','store-refresh':'Hentning af appbutikken','feature-install':'Installation af en pakke','file-copy':'Kopiering af filer','file-move':'Flytning af filer','file-delete':'Sletning af filer','share-rights':'Rettigheder på en delt mappe','share-empty':'Tømning af papirkurven'};
+  'stack-install':'Installation af {0}','stack-edit':'Ændring af {0}','stack-update':'Opdatering af {0}','stack-backup':'Backup af {0}','stack-restore':'Gendannelse af {0}','store-refresh':'Hentning af appbutikken','feature-install':'Installation af en pakke','file-copy':'Kopiering af filer','file-move':'Flytning af filer','file-delete':'Sletning af filer','share-rights':'Rettigheder på en delt mappe','share-empty':'Tømning af papirkurven',
+  'vm-create':'Ny maskine: {0}','vm-snapshot':'Øjebliksbillede af {0}','vm-snapshot-delete':'Sletning af et øjebliksbillede af {0}','vm-revert':'{0} sættes tilbage'};
 KW.jobTitle=function(job,name){return JOB_TITLE[job.what]?t(JOB_TITLE[job.what],name):name};
 KW.job=function(job,name,o){
   o=o||{};
@@ -793,6 +796,12 @@ KW.tabs();
 """
 
 EN = {
+    "Laver {0}": "Making {0}", "Tager øjebliksbillede af {0}": "Taking a snapshot of {0}",
+    "Sletter et øjebliksbillede af {0}": "Deleting a snapshot of {0}", "Går tilbage i {0}": "Going back in {0}",
+    "Maskinen blev ikke lavet": "The machine was not made", "Øjebliksbilledet blev ikke taget": "The snapshot was not taken",
+    "Øjebliksbilledet blev ikke slettet": "The snapshot was not deleted", "Det lykkedes ikke at gå tilbage": "Going back did not succeed",
+    "Ny maskine: {0}": "New machine: {0}", "Øjebliksbillede af {0}": "Snapshot of {0}",
+    "Sletning af et øjebliksbillede af {0}": "Deleting a snapshot of {0}", "{0} sættes tilbage": "{0} is put back",
     "ukendt tidspunkt": "unknown time", "lige nu": "just now", "for {0} sek. siden": "{0} s ago",
     "for {0} min. siden": "{0} min ago", "for {0} timer siden": "{0} hours ago", "for {0} dage siden": "{0} days ago",
     "Færdig": "Done", "I gang": "Working", "Stoppet her": "Stopped here", "Kopieret": "Copied", "Luk": "Close",
