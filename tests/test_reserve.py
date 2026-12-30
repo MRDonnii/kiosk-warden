@@ -674,7 +674,8 @@ class GivebackTest(Reserve):
         self.assertEqual(self.codes("a-app")["unreadable"], "block")
         listed = self.ok("list")  # the page still gets the rest
         self.assertEqual((listed["docker"]["ok"], {a["state"] for a in listed["apps"]}), (False, {"unknown"}))
-        self.assertEqual(listed["reserve"]["items"], got["items"])
+        plain = lambda items: [{**i, "free_gb": None} for i in items]  # the room on this computer's own disk changes meanwhile
+        self.assertEqual(plain(listed["reserve"]["items"]), plain(got["items"]))
         self.assertEqual(self.unit("vm.service"), "inactive")
 
 
@@ -891,7 +892,7 @@ class TestTest(Reserve):
         self.refused("reserve", "test", "vm.service", contains="oneshot")
 
     def test_a_takeover_does_not_wait_for_a_test(self):
-        self.set_unit("vm-test.service", Takes=1)
+        self.set_unit("vm-test.service", Takes=20)  # the takeover ends it long before that
         self.background()
         self.ok("reserve", "test", "vm.service")
         self.until(lambda: any(c[:3] == ["systemctl", "restart", "vm-test.service"] for c in self.calls()))
