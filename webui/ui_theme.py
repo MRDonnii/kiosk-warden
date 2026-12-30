@@ -95,6 +95,7 @@ function apply(){
  now.theme=now.theme||theme();now.mode=now.mode||mode();now.scene=now.scene||scene();
  var tid=now.scene==='auto'?clock():now.scene;
  var r=now.mode==='day'?(tid==='morgen'||tid==='dag'?'light':'dark'):now.mode==='device'?(media&&media.matches?'dark':'light'):now.mode;
+ if(now.scene==='auto'){if(r==='dark'&&(tid==='morgen'||tid==='dag'))tid='nat';else if(r==='light'&&(tid==='aften'||tid==='nat'))tid='dag'}
  now.resolved=r;
  d.setAttribute('data-theme',now.theme);d.setAttribute('data-mode',r);d.setAttribute('data-tid',tid);
  document.querySelectorAll('[data-swatch]').forEach(function(e){e.setAttribute('data-mode',r)});
@@ -105,7 +106,9 @@ function apply(){
 }
 window.KWTheme={apply:apply,current:function(){return{theme:now.theme,mode:now.mode,scene:now.scene,resolved:now.resolved}},
  set:function(t){if(T.indexOf(t)<0)return;now.theme=t;set('kw-theme2',t);apply()},
- setMode:function(m){if(M.indexOf(m)<0)return;now.mode=m;set('kw-look',m);apply()},
+ setMode:function(m){if(M.indexOf(m)<0)return;now.mode=m;set('kw-look',m);
+  if((m==='dark'&&(now.scene==='morgen'||now.scene==='dag'))||(m==='light'&&(now.scene==='aften'||now.scene==='nat'))){now.scene='auto';set('kw-scene','auto')}
+  apply()},
  setScene:function(s){if(S.indexOf(s)<0)return;now.scene=s;set('kw-scene',s);apply()},
  toggle:function(){this.setMode(now.resolved==='dark'?'light':'dark')}};
 apply();

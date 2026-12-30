@@ -483,6 +483,7 @@ EN = {
     "Kopi mangler": "A copy is missing", "Ældste kopi {0}": "Oldest copy {0}", "Reserven kører": "The standby is running",
     "Reserven er klar": "The standby is ready", "Reserven: ukendt": "Standby: unknown", "Reserven er ikke sat op": "The standby is not set up",
     "Valgfrit": "Optional",
+    "{0} ledig af {1}": "{0} free of {1}",
     "{0} brugt nu · {1} sat af til reserven · {2} fri": "{0} used now · {1} set aside for the standby · {2} free",
     "{0} brugt nu · {1} fri af {2}": "{0} used now · {1} free of {2}",
     "Reserven bruger først hukommelse, når den starter. Pladsen holdes blot fri til den.": "The standby only uses memory when it starts. This space is simply kept free for it.",

@@ -1,5 +1,9 @@
 # Changelog
 
+## v3.2.3 — 2026-12-30
+
+- **Dark and light mode switch the full background too.** Switching to dark mode (or using the sun/moon toggle) during the day now also switches the background and frosted cards to the dark night scene, and switching to light mode at night switches them to the light day scene.
+
 ## v3.2.2 — 2026-12-30
 
 - **Clearer memory wording.** The Home and Machines memory bars now show actual memory used right now alongside what is set aside for the standby and what is free, and explain that the standby only uses memory when it starts.
