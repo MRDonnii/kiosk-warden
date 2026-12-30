@@ -11,6 +11,7 @@ import re
 import subprocess
 import time
 
+import settings_notify
 import ui_theme
 from ui_base import esc, icon, message_html, state_shape, subnav, verdict
 
@@ -21,7 +22,8 @@ BACKENDS = (("auto", "Automatisk (anbefalet)"), ("gnome-x11", "GNOME (X11)"), ("
             ("raspberry-pi", "Raspberry Pi"), ("ddc", "DDC (gennem skærmkablet)"), ("cec", "CEC (tv over HDMI)"))
 
 SECTIONS = [("/settings#udseende", "Udseende"), ("/settings#maskine", "Denne maskine"), ("/mqtt", "Forbindelser"),
-            ("/updates", "Opdateringer"), ("/settings#adgang", "Adgang")]
+            ("/updates", "Opdateringer"), ("/settings#adgang", "Adgang"),
+            ("/settings#besked", "Beskeder")]
 
 SEARCH = [("/settings#maskine", "Denne maskine", "navn sprog porte skærm lysstyrke log ud"),
           ("/mqtt", "Forbindelser", "mqtt home assistant adgangsnøgle måler"),
@@ -114,6 +116,7 @@ def render_settings(conf, message=None, error=None):
              + _section("Udseende", ui_theme.picker(), "Temaet ændrer kun farver", "udseende") + '</div>')
     body += f'<div class="set-panel narrow" data-panel="maskine" id="maskine">{_machine_form(conf)}</div>'
     body += f'<div class="set-panel narrow" data-panel="adgang" id="adgang">{_access(conf)}</div>'
+    body += f'<div class="set-panel" data-panel="besked" id="besked">{settings_notify.render()}</div>'
     return body + "</div>"
 
 
@@ -696,7 +699,7 @@ if(flash){keep('kw-flash',null);if(flash.path===location.pathname)note(msgBox,fl
 /* Sub pages on /settings: the address decides which one shows. */
 var panels=Array.prototype.slice.call(document.querySelectorAll('[data-panel]'));
 if(panels.length){
-  var homes={udseende:'udseende',maskine:'maskine',porte:'maskine',mqttnavne:'maskine',adgang:'adgang',kontrolrum:'adgang'};
+  var homes={udseende:'udseende',maskine:'maskine',porte:'maskine',mqttnavne:'maskine',adgang:'adgang',kontrolrum:'adgang',besked:'besked'};
   var show=function(first){
     var id=location.hash.slice(1),name=homes[id]||'udseende';
     panels.forEach(function(p){p.hidden=p.getAttribute('data-panel')!==name});
@@ -885,3 +888,9 @@ if(bar){
   });
 }
 """
+
+# Phone messages bring their own texts, rules and script.
+SEARCH += settings_notify.SEARCH
+EN.update({k: v for k, v in settings_notify.EN.items() if k not in EN})
+CSS += settings_notify.CSS
+JS += settings_notify.JS
