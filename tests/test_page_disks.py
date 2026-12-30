@@ -13,6 +13,8 @@ SPEC = importlib.util.spec_from_file_location("warden_server_disks", WEBUI / "se
 SERVER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(SERVER)
 import api_disks  # noqa: E402
+import api_folderbackup  # noqa: E402
+import api_netdrives  # noqa: E402
 import api_shares  # noqa: E402
 import page_disks  # noqa: E402
 
@@ -58,6 +60,7 @@ class DisksPageTests(unittest.TestCase):
 
     def test_every_action_it_posts_is_known(self):
         known = set(api_disks.ACTIONS) | set(api_shares.ACTIONS) | {("feature", "install")}
+        known |= set(api_netdrives.ACTIONS) | set(api_folderbackup.ACTIONS)
         posted = set()
         for do, verb in re.findall(r"do:'([a-z-]+)',verb:([^,}]+)", CODE):
             posted |= {(do, name) for name in re.findall(r"'([a-z-]+)'", verb)}
@@ -70,6 +73,8 @@ class DisksPageTests(unittest.TestCase):
 
     def test_every_address_it_reads_is_known(self):
         known = set(api_disks.GET) | set(api_shares.GET) | {"/api/apps/features"}
+        # network drives and folder copies are put into this page; the folder picker reads the files page's addresses
+        known |= set(api_netdrives.GET) | set(api_folderbackup.GET) | {"/api/files/roots", "/api/files/list"}
         read = {url.split("?")[0] for url in re.findall(r"(?:once|KW\.get)\('(/api/[^']+)'", CODE)}
         self.assertEqual(read - known, set())
 

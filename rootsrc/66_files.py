@@ -211,7 +211,8 @@ def file_roots(conf):
         rows.append({"id": "place:" + place["id"], "name": place["name"], "path": os.path.join(place["path"], FILE_FOLDER),
                      "kind": "place", "place": place["id"], "spare": place["min_free_gb"], "deny": set(),
                      "time_machine": False})
-    return rows
+    extra = globals().get("net_file_roots")  # network drives (72_netdrives)
+    return rows + (extra(conf) if callable(extra) else [])
 
 
 def file_make_folder(conf, row):
@@ -251,6 +252,8 @@ def file_root(conf, rid, make=True, rows=None):
         raise Refused(FILE_NO_ROOT)
     path = row["path"]
     with file_errors():
+        if row.get("gate"):  # a network drive: refused within seconds when the other machine does not answer
+            row["gate"]()
         if protected_path(path):
             raise Refused(FILE_NO_ROOT)
         if row["kind"] == "place" and make:
@@ -512,6 +515,8 @@ def file_boot(conf):
     except KeyError:  # files were never used here
         return
     for row in file_roots(conf):
+        if row.get("gate"):  # a network drive is not woken at start-up
+            continue
         try:
             _row, fd = file_root(conf, row["id"], make=False)
         except (Refused, OSError):

@@ -5,6 +5,8 @@ serial number has been typed again, and the helper checks it once more.
 """
 import api_disks
 import api_shares
+import drives_copies
+import drives_net
 from ui_base import icon
 
 
@@ -1049,10 +1051,19 @@ SEARCH = [("/disks#delt", "Delt på netværket", "del mappe samba smb netværk t
           ("/disks#personer", "Personer til delte mapper", "bruger person adgangskode login samba")]
 
 
+# Network drives and folder copies live in their own files and are put in here.
+for _part in (drives_net, drives_copies):
+    CSS += _part.CSS
+    JS += _part.JS
+    EN.update(_part.EN)
+    SEARCH += _part.SEARCH
+
+
 def render(ctx):
     files = int(any(page["key"] == "files" for page in ctx.extra.get("pages", [])))
     return (f'<div id="dk" data-files="{files}"><h1 class="sr-only">Drev</h1><div id="dkTop" aria-live="polite"></div>'
             '<div id="dkPlaces"></div><div id="dkNew"></div><div id="dkOther" class="dk-sec"></div>'
+            f'{drives_net.HTML}{drives_copies.HTML}'
             '<section class="dk-sec" id="delt"><div class="dk-h" id="dkShareHead"></div><div id="dkShares"></div></section>'
             '<section class="dk-sec" id="personer" hidden><div class="dk-h" id="dkPeopleHead"></div><div id="dkPeople"></div></section>'
             f'<noscript><p class="msg error">{icon("alert-triangle")}Siden kræver JavaScript.</p></noscript></div>')
