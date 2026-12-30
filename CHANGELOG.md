@@ -1,5 +1,18 @@
 # Changelog
 
+## v3.0.0 — 2026-12-30
+
+- **After this update, press "Update the server part" once** under Settings → Updates. The part with full rights on the machine is no longer replaced by itself. Until you press, everything from 2.1.0 keeps working, but the store, Files, Drives and Machines wait, and the pages say so. If the server part was never set up, run `sudo ~/kiosk/setup-machine.sh` as before.
+- **A home screen.** Your apps are icons with a dock underneath, and every page opens as a window on top. The status line leads to the Overview, which works as before.
+- **Store.** Find an app, see what it asks for, and install it with one press, also apps made of several containers and your own compose file. Update, back up, restore and remove from the same place. An update or change that does not keep running is taken back. The old Apps page is now **My apps** in the store, and apps you already have are not touched.
+- **Files.** Browse, upload, download, move, copy and search in shared folders and drives, with a recycle bin.
+- **Drives.** See the disks, their health and what fills them, take a USB drive into use, format an empty one, and share folders with Windows, Mac and Time Machine for the people you choose.
+- **Machines.** Virtual machines with Ubuntu, Debian, Windows or your own ISO file, with the screen in the browser, snapshots and start with the machine. The host's own network settings are left alone.
+- **The standby comes first.** Memory is kept free for it, and Kiosk Warden's own virtual machines are closed when it needs the room. The standby can be held running, and it says so when the main server answers but its services are dead.
+- **Nothing extra is installed until you ask.** Docker Compose, Samba and the programs for virtual machines are each fetched with one press.
+- **Safer updates.** A release is checked before it is used, and a web page that does not answer afterwards is rolled back.
+- Change by Claude AI.
+
 ## v2.1.0 — 2026-12-26
 
 - **A witness for the standby.** A second small machine, such as a Raspberry Pi, can watch the main server too. The Overview and Standby pages draw it next to the main server and this machine, and say in words whether they agree. A silent or disagreeing witness asks for your attention but never blocks anything, and Kiosk Warden still never takes over by itself. Set it up with `reserve_witness` in `/etc/kiosk-warden/machine.json`; without it nothing changes.

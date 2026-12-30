@@ -54,6 +54,13 @@ class ShellTest(unittest.TestCase):
         self.assertIn('href="/store"', home)
         self.assertIn('href="/overview"', home)
 
+    def test_the_readme_and_the_changelog_belong_to_this_version(self):
+        text = lambda name: (ROOT / name).read_text(encoding="utf-8")
+        newest = re.search(r"^## v(\S+) ", text("CHANGELOG.md"), re.M)[1]
+        self.assertEqual(text("VERSION").strip(), newest)
+        table = set(re.findall(r"^\| \*\*(.+?)\*\* \|", text("README.md"), re.M))
+        self.assertEqual(table, {SHELL.EN[page["label"]] for page in SHELL.PAGES})
+
     def test_every_dock_icon_is_served(self):
         for page in SHELL.PAGES:
             address = SHELL.square(page["square"]).split("?")[0] if page["key"] != "home" else None

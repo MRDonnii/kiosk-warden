@@ -159,16 +159,26 @@ the administrator password invalidates existing sessions. Every page remains
 protected. Because the port is reachable from your whole LAN,
 don't leave that first-run window open longer than necessary.
 
-The interface has one menu on every screen size:
+The front page is a home screen: your apps as icons, a dock underneath, and
+every page as a window on top. On a phone the dock holds the most used pages
+and the rest are icons.
 
 | Page | What is there |
 |---|---|
-| **Overview** | How things are right now, a picture of the screen and the most used controls |
+| **Home** | Your apps, how things are in one line, the screen, the standby, memory and disk |
+| **Overview** | How things are right now, a picture of the screen and the most used controls. The status line on Home leads here |
+| **Store** | Apps to install, also from your own compose file, and **My apps**: everything that runs, with start, stop, settings, backup and log |
+| **Files** | Shared folders and drives: browse, upload, download, move, search and a recycle bin |
+| **Drives** | Disks and their health, take a drive into use, format, shared folders and who may use them |
+| **Machines** | Virtual machines: Ubuntu, Debian, Windows or an ISO file, with screen and snapshots |
 | **Screen** | On/off, brightness, volume, keyboard, zoom, temporary page, profiles, remote control and troubleshooting. Works without MQTT and Home Assistant |
-| **Apps** | Docker apps and containers, when the server part is set up |
 | **Standby** | Take over for a main server and give back, when a standby is set up |
-| **Machine** | Measurements and graphs, services, disks, USB, ports, tasks, power profile, restart and shut down |
+| **Performance** | Measurements and graphs, services, USB, ports, tasks, power profile, restart and shut down |
 | **Settings** | Appearance, this machine, connections, updates and access |
+
+Store, Files, Drives, Machines and Standby need the server part, which is set
+up once with `sudo ~/kiosk/setup-machine.sh`. The packages behind apps, sharing
+and virtual machines are only installed when you press for them.
 
 Five colour themes (Nattevagt, Søkort, Lyng, Kridt and Glød) come in light,
 dark or like the device; the choice is kept in the browser. English is the
@@ -180,6 +190,22 @@ protected by a session-bound CSRF token and oversized requests are rejected.
 If you'd rather keep it off the network entirely, set `KIOSK_WEBUI_HOST=127.0.0.1`
 as an `Environment=` line in `~/.config/systemd/user/kiosk-webui.service`
 and run `systemctl --user restart kiosk-webui.service`.
+
+### Apps that write in your files
+
+An app can be given a folder below `filer/` on a drive or another place. To
+write there, the place must be mounted `nosuid` and `nodev`; otherwise a
+program the app leaves behind could become root on the machine. Drives taken
+into use on the Drives page already are, and the system disk's own `filer/` is
+closed to other accounts. For any other place in
+`/etc/kiosk-warden/machine.json`, mount its `filer` folder on top of itself
+with one line in `/etc/fstab`, and restart the machine:
+
+```
+/srv/data/filer  /srv/data/filer  none  bind,nosuid,nodev,nofail  0  0
+```
+
+Without it an app can still be given the folder read-only.
 
 ### A witness for the standby (optional)
 
@@ -239,6 +265,11 @@ installs, with a choice between stable and test releases. The progress stays
 visible while the web page restarts, and afterwards it offers to restart Kiosk
 Warden or the machine. Earlier versions can be restored from the local
 snapshots, and the changelog is on the same page.
+
+The server part has full rights on the machine, so it is never replaced by
+itself: when a release brings a new one, the page shows **Update the server
+part**. Press it once. Until then the old one keeps running, and what needs the
+new one says that it is waiting.
 
 It also shows up in Home Assistant: a `update.kiosk_..._update` entity
 reports `installed_version`/`latest_version` (checked every 30 minutes) and
@@ -334,6 +365,8 @@ someone restarts LightDM or reboots. Kiosk Warden fixes this on its own:
 
 ```
 scripts/    the kiosk scripts, installed to ~/kiosk/ (includes self-update.sh)
+rootsrc/    parts of the server part, put into scripts/machine-root.py by
+            tools/build_root.py (run it after a change, --check compares)
 webui/      the web UI (Python 3 stdlib, no pip installs), installed to ~/kiosk/webui/
 systemd/    user service units, installed to ~/.config/systemd/user/
 install.sh  the installer above
