@@ -300,14 +300,15 @@ function recent(j){var v=j.finished||j.started,d=Date.parse(v);return !d||Date.n
 function dismissed(id){return (kept('localStorage','kw-vms-dismissed')||[]).indexOf(id)>=0}
 function dismiss(id){kept('localStorage','kw-vms-dismissed',(kept('localStorage','kw-vms-dismissed')||[]).concat(id).slice(-40));draw()}
 var ENDED={'vm-create':'Maskinen {0} er lavet','vm-snapshot':'Øjebliksbilledet af {0} er taget','vm-snapshot-delete':'Øjebliksbilledet af {0} er slettet','vm-revert':'{0} er sat tilbage til øjebliksbilledet'};
-var seen={};
+var seen={},tracked=false;
 /* A machine still being made is only known by its id; the name typed for it is remembered here. */
 function nameOf(id){var m=((S.list&&S.list.machines)||[]).filter(function(x){return x.id===id})[0];return m?m.name:kept('sessionStorage','kw-vm-new:'+id)||id}
 function track(list){
   var done=false;
   list.jobs.forEach(function(j){
     var was=seen[j.id];seen[j.id]=j.state;
-    if((was==='queued'||was==='running')&&!running(j)){
+    /* one never seen before was over within a second: it began after the page's first look */
+    if((was==='queued'||was==='running'||was===undefined&&tracked)&&!running(j)){
       done=true;
       if(j.state==='ok'){
         if(j.warning)KW.toast(say(j.warning),'bad');
@@ -315,6 +316,7 @@ function track(list){
       }
     }
   });
+  tracked=true;
   if(done){S.listeners.slice().forEach(function(f){f()});loadBudget()}
   list.machines.forEach(function(m){if(m.state!=='running')delete S.asked[m.id]});
 }

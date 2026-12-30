@@ -1189,7 +1189,7 @@ class ReleaseTest(Pretend):
         self.assertIn("disks back %i\n", back.read_text())
         unit = next((self.t / "units").glob("*.mount")).read_text()
         self.assertIn("Wants=kiosk-warden-drive@usb.service\n", unit)
-        self.assertRegex(unit, r"Before=.*docker\.service kiosk-warden-drive@usb\.service\n")
+        self.assertRegex(unit, r"Before=.*docker\.service libvirt-guests\.service kiosk-warden-drive@usb\.service\n")
         seen = []
         self.m.DRIVE_BACK[:] = [lambda conf, path: 1 / 0, lambda conf, path: seen.append(path)]
         with mock.patch("sys.stderr"):

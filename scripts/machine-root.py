@@ -6749,7 +6749,7 @@ def disk_unit_text(name, uuid_, fstype):
     return (f"{DISK_MARK}{name}\n"
             f"[Unit]\nDescription=Kiosk Warden drive {name}\nDefaultDependencies=no\nBindsTo={device}\n"
             f"After=local-fs-pre.target {device}\nWants={DISK_BACK_UNIT}@{name}.service\nWants={disk_gone_unit(name)}\n"
-            f"Conflicts=umount.target\nBefore=umount.target docker.service {DISK_BACK_UNIT}@{name}.service\n\n"
+            f"Conflicts=umount.target\nBefore=umount.target docker.service libvirt-guests.service {DISK_BACK_UNIT}@{name}.service\n\n"
             f"[Mount]\nWhat=/dev/disk/by-uuid/{uuid_}\nWhere={os.path.join(DRIVES, name)}\nType={fstype}\n"
             f"Options=nofail,nosuid,nodev{options}\nTimeoutSec=30\n\n"
             f"[Install]\nWantedBy={device}\n")
@@ -10369,14 +10369,15 @@ def vm_firewall():
 
 
 def vm_guests_off():
-    """libvirt-guests would start machines again at boot, past the check for the reserve. Keep its file, add our lines."""
+    """libvirt-guests would start machines again at boot, past the check for the reserve. Keep its file, add our lines.
+    At a restart the house has no name server until the last machine is closed: 60 seconds at most, as before a takeover."""
     old = read_text(VM_GUESTS)
     if not os.path.isfile(VM_GUESTS) or "# Kiosk Warden" in old:
         return
     if not os.path.lexists(VM_GUESTS + ".kw-orig"):
         atomic_write(VM_GUESTS + ".kw-orig", old, 0o644)
     atomic_write(VM_GUESTS, old.rstrip("\n") + "\n\n# Kiosk Warden starts machines itself, after the reserve.\n"
-                 "ON_BOOT=ignore\nON_SHUTDOWN=shutdown\nSHUTDOWN_TIMEOUT=90\n", 0o644)
+                 "ON_BOOT=ignore\nON_SHUTDOWN=shutdown\nSHUTDOWN_TIMEOUT=60\n", 0o644)
 
 
 # ------------------------------------------------------------ the domain

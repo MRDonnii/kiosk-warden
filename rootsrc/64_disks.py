@@ -742,7 +742,7 @@ def disk_unit_text(name, uuid_, fstype):
     return (f"{DISK_MARK}{name}\n"
             f"[Unit]\nDescription=Kiosk Warden drive {name}\nDefaultDependencies=no\nBindsTo={device}\n"
             f"After=local-fs-pre.target {device}\nWants={DISK_BACK_UNIT}@{name}.service\nWants={disk_gone_unit(name)}\n"
-            f"Conflicts=umount.target\nBefore=umount.target docker.service {DISK_BACK_UNIT}@{name}.service\n\n"
+            f"Conflicts=umount.target\nBefore=umount.target docker.service libvirt-guests.service {DISK_BACK_UNIT}@{name}.service\n\n"
             f"[Mount]\nWhat=/dev/disk/by-uuid/{uuid_}\nWhere={os.path.join(DRIVES, name)}\nType={fstype}\n"
             f"Options=nofail,nosuid,nodev{options}\nTimeoutSec=30\n\n"
             f"[Install]\nWantedBy={device}\n")

@@ -457,14 +457,15 @@ def vm_firewall():
 
 
 def vm_guests_off():
-    """libvirt-guests would start machines again at boot, past the check for the reserve. Keep its file, add our lines."""
+    """libvirt-guests would start machines again at boot, past the check for the reserve. Keep its file, add our lines.
+    At a restart the house has no name server until the last machine is closed: 60 seconds at most, as before a takeover."""
     old = read_text(VM_GUESTS)
     if not os.path.isfile(VM_GUESTS) or "# Kiosk Warden" in old:
         return
     if not os.path.lexists(VM_GUESTS + ".kw-orig"):
         atomic_write(VM_GUESTS + ".kw-orig", old, 0o644)
     atomic_write(VM_GUESTS, old.rstrip("\n") + "\n\n# Kiosk Warden starts machines itself, after the reserve.\n"
-                 "ON_BOOT=ignore\nON_SHUTDOWN=shutdown\nSHUTDOWN_TIMEOUT=90\n", 0o644)
+                 "ON_BOOT=ignore\nON_SHUTDOWN=shutdown\nSHUTDOWN_TIMEOUT=60\n", 0o644)
 
 
 # ------------------------------------------------------------ the domain
