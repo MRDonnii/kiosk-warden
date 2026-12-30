@@ -11,6 +11,7 @@ import re
 import subprocess
 import time
 
+import page_hass
 import ui_theme
 from ui_base import esc, icon, message_html, state_shape, subnav, verdict
 
@@ -21,6 +22,7 @@ BACKENDS = (("auto", "Automatisk (anbefalet)"), ("gnome-x11", "GNOME (X11)"), ("
             ("raspberry-pi", "Raspberry Pi"), ("ddc", "DDC (gennem skærmkablet)"), ("cec", "CEC (tv over HDMI)"))
 
 SECTIONS = [("/settings#udseende", "Udseende"), ("/settings#maskine", "Denne maskine"), ("/mqtt", "Forbindelser"),
+            ("/homeassistant", "Home Assistant"),
             ("/updates", "Opdateringer"), ("/settings#adgang", "Adgang")]
 
 SEARCH = [("/settings#maskine", "Denne maskine", "navn sprog porte skærm lysstyrke log ud"),
@@ -49,6 +51,8 @@ def bind(namespace):
 
 def render(ctx):
     bind(ctx.sv)
+    if ctx.path == "/homeassistant":
+        return page_hass.render(ctx)
     if ctx.path == "/mqtt":
         return render_mqtt(ctx.conf, ctx.message, ctx.error)
     if ctx.path in ("/updates", "/changelog"):
@@ -885,3 +889,9 @@ if(bar){
   });
 }
 """
+
+# "The server in Home Assistant" is its own module and part of this window.
+CSS += page_hass.CSS
+JS += page_hass.JS
+EN.update(page_hass.EN)
+SEARCH += page_hass.SEARCH

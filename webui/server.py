@@ -1692,7 +1692,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send_html(render_reserve(conf))
         if parsed.path == "/overview":
             return self._send_html(render_overview(conf))
-        if parsed.path in ("/store", "/files", "/disks", "/vms") and ui_shell.page_for(parsed.path):
+        if parsed.path in ("/store", "/files", "/disks", "/vms", "/homeassistant") and ui_shell.page_for(parsed.path):
             return self._send_html(render_page(parsed.path, conf))
         if parsed.path == "/machine":
             return self._send_html(render_machine(conf, chart_range=self._chart_range(parsed)))

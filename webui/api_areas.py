@@ -15,7 +15,7 @@ import sys
 import traceback
 
 
-AREAS = ("api_apps", "api_disks", "api_shares", "api_files", "api_vms")
+AREAS = ("api_apps", "api_disks", "api_shares", "api_files", "api_vms", "api_hass")
 TABLES = ("GET", "DOWNLOADS", "UPLOADS", "SOCKETS", "ACTIONS", "EN")
 GET, ACTIONS, DOWNLOADS, UPLOADS, SOCKETS, EN, BROKEN = {}, {}, {}, {}, {}, {}, {}
 FAILED = "Der skete en uventet fejl. Prøv igen, og se systemets log, hvis det bliver ved."
@@ -126,6 +126,15 @@ EN.update({
     "Beskrivelsen er for stor": "The description is too large",
     "--boot kan kun bruges, når maskinen starter": "--boot can only be used while the machine starts",
     "--uanset kan kun bruges af root direkte, ikke gennem sudo": "--uanset can only be used by root directly, not through sudo",
+})
+
+
+# Home Assistant: what the helper's "hass" part refuses with.
+EN.update({
+    "Det er en reserve, og den kan ikke styres herfra.": "It is a standby and cannot be controlled from here.",
+    "Den er låst og kan ikke styres herfra.": "It is locked and cannot be controlled from here.",
+    "Reserven kører eller er på vej. Intet kan styres imens.": "The standby is running or on its way. Nothing can be controlled meanwhile.",
+    "Ukendt app eller maskine.": "Unknown app or machine.",
 })
 
 
