@@ -223,6 +223,15 @@ class Input(unittest.TestCase):
                 self.assertRaises(m.Refused, m.read_stdin)
 
 
+class FullDisk(AppsCase):
+    def test_a_file_that_cannot_be_written_leaves_the_old_one_and_nothing_else(self):
+        path = self.t / "etc" / "x.json"
+        self.m.atomic_write(str(path), "old")
+        with mock.patch.object(self.m.os, "fsync", side_effect=OSError(28, "No space left on device")):
+            self.assertRaises(OSError, self.m.atomic_write, str(path), "new")
+        self.assertEqual((path.read_text(), [p.name for p in path.parent.glob(".x.json*")]), ("old", []))
+
+
 class Jobs(AppsCase):
     def test_what_an_interrupted_job_says_is_true(self):
         says = self.m.interrupted
