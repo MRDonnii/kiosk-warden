@@ -30,6 +30,7 @@ import urllib.request
 
 import api_areas
 import charts
+import events as timeline
 import ha_client
 import history
 import machine
@@ -571,9 +572,13 @@ def login_blocked(client_ip):
         attempts = [stamp for stamp in _login_failures.get(client_ip, []) if now - stamp < 300]
         if len(attempts) >= 5:
             _login_failures[client_ip] = attempts
-            return True
-        _login_failures[client_ip] = attempts + [now]
-    return False
+            blocked = True
+        else:
+            blocked = False
+            _login_failures[client_ip] = attempts + [now]
+    if blocked:  # written down for the list of events, outside the lock
+        timeline.note_blocked(client_ip, KIOSK_DIR)
+    return blocked
 
 
 def clear_login_failures(client_ip):
@@ -1060,6 +1065,7 @@ def collect_telemetry():
         try:
             store.add_sample(sample)
             observe_states(events)
+            timeline.tick(folder=KIOSK_DIR)  # does nothing unless the user turned the watch on
             if sample_count % 360 == 0:  # hourly
                 events.trim()
         except Exception as exc:  # the history must never stop the live telemetry
