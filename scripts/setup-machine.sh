@@ -34,6 +34,9 @@ user="${SUDO_USER:-}"
 
 if [[ "${1:-}" == "--remove" ]]; then
   if [[ -f "$UNIT" ]]; then systemctl disable kiosk-warden-machine-recover.service >/dev/null 2>&1 || true; rm -f "$UNIT"; systemctl daemon-reload || true; fi
+  # The timer for phone messages, if it was turned on, calls the helper that goes away.
+  systemctl disable --now kiosk-warden-notify.timer >/dev/null 2>&1 || true
+  rm -f /etc/systemd/system/kiosk-warden-notify.{timer,service}
   rm -f "$RULE" "$HELPER"
   echo "Fjernet: $RULE og $HELPER. Apps, data (/srv/kiosk-apps) og $CONF er bevaret."
   exit 0
