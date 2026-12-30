@@ -348,6 +348,10 @@ EN = {
     "Loggen findes ikke": "The log does not exist",
     "Appen kunne ikke startes": "The app could not be started",
     "Appens mapper er ikke, hvor de skal være. Appen startes ikke.": "The app's folders are not where they should be. The app is not started.",
+    ", fordi stedet ikke er monteret med nosuid og nodev. Appen startes ikke. Ret monteringen, eller vælg en anden mappe.":
+        ", because the place is not mounted with nosuid and nodev. The app is not started. Change the mount, or choose another folder.",
+    ", fordi stedet ikke er monteret med nosuid og nodev. Vælg en mappe på et drev, der er taget i brug under Drev, eller se README om apps, der skriver i dine filer.":
+        ", because the place is not mounted with nosuid and nodev. Choose a folder on a drive taken into use under Drives, or see the README about apps that write in your files.",
     ". Intet er installeret.": ". Nothing has been installed.",
     "Disken er fuld. Intet er installeret.": "The disk is full. Nothing has been installed.",
     ". Den gamle version kører videre.": ". The old version keeps running.",

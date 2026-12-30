@@ -13,7 +13,9 @@ import re
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
@@ -331,6 +333,11 @@ class AppsCase(unittest.TestCase):
         self.busy = set()
         m.port_busy = lambda port, proto: port in self.busy
         m.timezone = lambda: "Europe/Copenhagen"
+        self.filer_flags, statvfs = os.ST_NOSUID | os.ST_NODEV, os.statvfs  # how the "big" place's shared files are mounted
+        fake = mock.patch.object(os, "statvfs", lambda path: types.SimpleNamespace(f_flag=self.filer_flags)
+                                 if str(path).startswith(str(self.big / "filer")) else statvfs(path))
+        fake.start()
+        self.addCleanup(fake.stop)
         self.stdin = None
         m.read_stdin = lambda: self.stdin
         self.memory(32000, 24000)

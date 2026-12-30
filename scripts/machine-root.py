@@ -4117,6 +4117,17 @@ def stack_shared_path(conf, value):
     return place, parts
 
 
+def stack_may_write(path):
+    """A program in a container is often root. Where other accounts of the machine can reach what it writes, a set-uid
+    program from it must not work: the drive has to be mounted nosuid and nodev, as for the single apps (check_mount).
+    Below DATA nobody but root gets in (data_root keeps it closed)."""
+    if path_inside(path, DATA):
+        data_root()
+        return True
+    need = os.ST_NOSUID | os.ST_NODEV
+    return os.statvfs(path).f_flag & need == need
+
+
 def stack_under_places(conf, source, sid):
     """("own" or "shared", place, parts) when a written-out host path lies where this app may be, else None."""
     if not source.startswith("/") or os.path.normpath(source) != source:
@@ -4593,6 +4604,12 @@ def stack_layout(conf, asks, mounts, place, sid):
             mount["path"] = os.path.join(mount["place"]["path"], *mount["parts"])
             if protected_path(mount["path"]):
                 stack_ask(asks, "block", "protected", "Mappen rummer reservens data.", "The folder holds the standby's data.")
+            elif not mount["ro"] and os.path.isdir(mount["path"]) and not stack_may_write(mount["path"]):
+                stack_ask(asks, "block", f"nosuid:{mount['path']}",
+                          f"Appen må ikke skrive i {mount['path']}, fordi stedet ikke er monteret med nosuid og nodev. Vælg en mappe på "
+                          "et drev, der er taget i brug under Drev, eller se README om apps, der skriver i dine filer.",
+                          f"The app may not write in {mount['path']}, because the place is not mounted with nosuid and nodev. Choose a "
+                          "folder on a drive taken into use under Drives, or see the README about apps that write in your files.")
             stack_ask(asks, "warn", f"shared:{mount['path']}",
                       f"Appen får adgang til dine filer i {mount['path']}" + (" (kun læse)." if mount["ro"] else "."),
                       f"The app gets access to your files in {mount['path']}" + (" (read only)." if mount["ro"] else "."))
@@ -4865,6 +4882,9 @@ def stack_verify_folders(conf, record):
             if protected_path(row["path"]) or not path_inside(row["path"], os.path.join(owner["path"], STACK_SHARED)):
                 raise Refused("Appens mapper er ikke, hvor de skal være. Appen startes ikke.")
             os.close(open_dir(owner["path"], *row["path"][len(owner["path"]) + 1:].split("/")))
+            if not row["ro"] and not stack_may_write(row["path"]):
+                raise Refused(f"Appen må ikke skrive i {row['path']}, fordi stedet ikke er monteret med nosuid og nodev. "
+                              "Appen startes ikke. Ret monteringen, eller vælg en anden mappe.")
     except FileNotFoundError:
         raise Refused(f"En af appens mapper mangler på {place['name']}. Er drevet sat i?") from None
     for row in record.get("devices", []):
@@ -5181,7 +5201,9 @@ def stack_pull(conf, project, job):
     return images
 
 
-def stack_up(record, job, start):
+def stack_up(conf, record, job, start):
+    """The folders are checked here, when the old containers have stopped: until then one could swap a folder for a link."""
+    stack_verify_folders(conf, record)
     job.step("Starter appen" if start else "Gør appen klar")
     stack_compose_ok(record["id"], "up", "-d" if start else "--no-start", "--remove-orphans", "--pull", "never",
                      timeout=STACK_UP_SECONDS, log=job.log, fallback="Appen kunne ikke startes")
@@ -5232,7 +5254,7 @@ def stack_work_install(conf, job, spec):
         stack_room(place)
         stack_own_folders(record, project, fresh)
         stack_remove_volumes(sid, job)  # names left by an earlier app must not decide where the data goes
-        stack_up(record, job, True)
+        stack_up(conf, record, job, True)
         stack_verify(record, job)
     except BaseException as exc:
         job.step("Rydder op efter fejlen")
@@ -5279,8 +5301,7 @@ def stack_restore_old(conf, sid, job, was, images):
     for ext, old in ((".compose.json", ".old.compose.json"), (".json", ".old.json")):
         atomic_write(stack_file(sid, ext), read_text(stack_file(sid, old)))
     record = stack_need(sid)
-    stack_verify_folders(conf, record)
-    stack_up(record, job or Quiet(), was)
+    stack_up(conf, record, job or Quiet(), was)
     for ext in (".old.json", ".old.compose.json"):
         os.unlink(stack_file(sid, ext))
 
@@ -5321,7 +5342,7 @@ def stack_change(conf, job, record, spec, source, meta, env, ports, accept, pull
             job.step("Stopper den gamle version")
         stack_down(sid, job)
         stack_save(new, project)
-        stack_up(new, job, was)
+        stack_up(conf, new, job, was)
         if was:
             stack_verify(new, job)
     except BaseException as exc:
@@ -5454,7 +5475,7 @@ def stack_work_backup(conf, job, _spec):
             os.unlink(tmp)
         if was:
             job.step("Starter appen igen")
-            stack_up(record, job, True)
+            stack_up(conf, record, job, True)
     for old in stack_backups(record)[KEEP_BACKUPS:]:
         os.unlink(os.path.join(folder, old["file"]))
     job.say(f"Sikkerhedskopi gemt: {name}" + (". Dine egne filer i delte mapper er ikke med." if record.get("shared") else ""))
@@ -5524,7 +5545,7 @@ def stack_work_restore(conf, job, _spec):
     stack_verify_folders(conf, record)
     if was:
         job.step("Starter appen igen")
-        stack_up(record, job, True)
+        stack_up(conf, record, job, True)
 
 
 # ---------------------------------------------------------------- recovery
@@ -5567,8 +5588,7 @@ def stack_recover(conf, job):
         if job.get("restore_dir"):
             shutil.rmtree(os.path.join(path, job["restore_dir"]), ignore_errors=True)
     if job.get("was_running"):
-        stack_verify_folders(conf, record)
-        stack_up(record, Quiet(), True)
+        stack_up(conf, record, Quiet(), True)
 
 
 def stack_at_boot(conf):
@@ -5594,7 +5614,9 @@ def stack_asleep(record, items):
         c["stack"] == record["id"] and not c["running"] and c["service"] not in record.get("once", []) for c in items)
 
 
-def stack_begin(sid, timeout):
+def stack_begin(conf, record, timeout):
+    sid = record["id"]
+    stack_verify_folders(conf, record)  # also after a stop: a container may change its folders while it stops
     idle = not any(c["running"] for c in stack_containers(sid))
     try:
         stack_compose_ok(sid, "up", "-d", "--remove-orphans", "--pull", "never", timeout=timeout, fallback="Appen kunne ikke startes")
@@ -5625,7 +5647,7 @@ def stack_wake(conf, mountpoint=None):
                 if dead:
                     stack_compose_ok(sid, "stop", "--timeout", "30", timeout=170)
                 if dead or stack_asleep(record, items):
-                    stack_begin(sid, STACK_UP_SECONDS)
+                    stack_begin(conf, record, STACK_UP_SECONDS)
             except (Refused, OSError) as exc:  # the next app may still come up
                 print(f"kiosk-warden: {sid}: {exc}", file=sys.stderr)
     return {}
@@ -5821,7 +5843,7 @@ def stack_simple(conf, verb, sid):
         stack_verify_folders(conf, record)
         if verb == "restart":
             stack_compose_ok(sid, "stop", "--timeout", "60", timeout=170)
-        stack_begin(sid, 170)
+        stack_begin(conf, record, 170)
         with contextlib.suppress(FileNotFoundError):
             os.unlink(stack_file(sid, ".off"))
         return {}
@@ -11148,7 +11170,9 @@ def vm_remove(conf, vid, raw):
             saved = [vm_virsh_ok("snapshot-dumpxml", vm_domain(vid), n, "--security-info", timeout=20,
                                  fallback="Øjebliksbillederne kan ikke læses") for n in vm_snapshot_names(rec)]
             saved = [text[max(0, text.find("<")):] for text in saved]
-            atomic_write(os.path.join(folder, "snapshots.json"), json.dumps(saved))
+            text = json.dumps(saved)
+            atomic_write(os.path.join(folder, "snapshots.json"), text)
+            atomic_write(vm_kept_mark(rec["uuid"]), hashlib.sha256(text.encode()).hexdigest() + "\n")
         if state:
             flags = ["--nvram"] if delete else ["--keep-nvram", "--keep-tpm"]
             vm_virsh_ok("undefine", vm_domain(vid), *flags, "--snapshots-metadata", fallback="Maskinen kunne ikke fjernes")
@@ -11175,8 +11199,42 @@ def vm_removed_folder(conf, raw):
     return place, folder
 
 
+def vm_kept_mark(uid):
+    """Our own note, on the machine itself, of the snapshots that were put beside a removed machine's disk."""
+    return os.path.join(state_dir("vm-removed"), uid)
+
+
+def vm_check_kept(folder):
+    """A drive can have been prepared on another computer. Nothing in the folder may lead to a file outside it, for the
+    guest would then read that file: no links, and no disk that is built on top of, or keeps its data in, another file."""
+    root, name = os.path.split(folder)
+    try:
+        fd = open_dir(os.path.dirname(root), os.path.basename(root), name)
+    except OSError:
+        raise Refused("Den fjernede maskine findes ikke.") from None
+    try:
+        for entry in os.listdir(fd):
+            if not stat.S_ISREG(os.stat(entry, dir_fd=fd, follow_symlinks=False).st_mode):
+                raise Refused("Den gemte maskines mappe rummer en genvej eller noget andet, der ikke er en fil. Den hentes ikke tilbage.")
+        for disk in ("disk.qcow2", "nvram.qcow2"):
+            try:
+                with os.fdopen(os.open(disk, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd), "rb") as fh:
+                    head = fh.read(80).ljust(80, b"\0")
+            except FileNotFoundError:
+                continue
+            number_ = lambda start, size: int.from_bytes(head[start:start + size], "big")
+            # qcow2: the magic, the version, where the name of a backing file is, and (from version 3) features: 4 = data elsewhere
+            if head[:4] != b"QFI\xfb" or number_(4, 4) not in (2, 3):
+                raise Refused("Den gemte maskines disk kan ikke læses.")
+            if number_(8, 8) or number_(4, 4) == 3 and number_(72, 8) & 4:
+                raise Refused("Den gemte maskines disk bygger på en anden fil. Den hentes ikke tilbage.")
+    finally:
+        os.close(fd)
+
+
 def vm_restore(conf, raw):
     place, source = vm_removed_folder(conf, raw)
+    vm_check_kept(source)
     rec = trusted_json(os.path.join(source, "vm.json"))
     if not vm_valid(rec):
         raise Refused("Den gemte maskines oplysninger kan ikke læses.")
@@ -11220,18 +11278,22 @@ def vm_restore_snapshots(rec, folder):
     path = os.path.join(folder, "snapshots.json")
     try:
         with open(path, encoding="utf-8") as fh:
-            saved = json.load(fh)
+            whole = fh.read()
+            saved = json.loads(whole)
     except (OSError, ValueError):
         return ""
-    lost = False
-    for text in saved if isinstance(saved, list) else []:
+    # A snapshot holds a whole machine, with any file or device of the host in it. Only what we wrote ourselves is used.
+    known = read_text(vm_kept_mark(rec["uuid"])).strip() == hashlib.sha256(whole.encode()).hexdigest()
+    lost = bool(saved) and not known
+    for text in saved if known and isinstance(saved, list) else []:
         temp = vm_temp_xml(str(text))
         try:
             lost = bool(vm_virsh("snapshot-create", vm_domain(rec["id"]), temp, "--redefine", timeout=60)[0]) or lost
         finally:
             os.unlink(temp)
-    with contextlib.suppress(OSError):
-        os.unlink(path)
+    for done in (path, vm_kept_mark(rec["uuid"])):
+        with contextlib.suppress(OSError):
+            os.unlink(done)
     return " Et eller flere øjebliksbilleder kunne ikke hentes tilbage." if lost else ""
 
 
@@ -11245,6 +11307,8 @@ def vm_purge(conf, raw):
     # its kept TPM state is of no use any more, unless a machine has the same uuid again
     if isinstance(uid, str) and VM_UUID.fullmatch(uid) and uid not in {r["uuid"] for r in vm_records()}:
         shutil.rmtree(os.path.join("/var/lib/libvirt/swtpm", uid), ignore_errors=True)
+        with contextlib.suppress(OSError):
+            os.unlink(vm_kept_mark(uid))
     return {"note": "Den fjernede maskine er slettet for altid."}
 
 

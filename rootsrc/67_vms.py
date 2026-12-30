@@ -1236,7 +1236,9 @@ def vm_remove(conf, vid, raw):
             saved = [vm_virsh_ok("snapshot-dumpxml", vm_domain(vid), n, "--security-info", timeout=20,
                                  fallback="Øjebliksbillederne kan ikke læses") for n in vm_snapshot_names(rec)]
             saved = [text[max(0, text.find("<")):] for text in saved]
-            atomic_write(os.path.join(folder, "snapshots.json"), json.dumps(saved))
+            text = json.dumps(saved)
+            atomic_write(os.path.join(folder, "snapshots.json"), text)
+            atomic_write(vm_kept_mark(rec["uuid"]), hashlib.sha256(text.encode()).hexdigest() + "\n")
         if state:
             flags = ["--nvram"] if delete else ["--keep-nvram", "--keep-tpm"]
             vm_virsh_ok("undefine", vm_domain(vid), *flags, "--snapshots-metadata", fallback="Maskinen kunne ikke fjernes")
@@ -1263,8 +1265,42 @@ def vm_removed_folder(conf, raw):
     return place, folder
 
 
+def vm_kept_mark(uid):
+    """Our own note, on the machine itself, of the snapshots that were put beside a removed machine's disk."""
+    return os.path.join(state_dir("vm-removed"), uid)
+
+
+def vm_check_kept(folder):
+    """A drive can have been prepared on another computer. Nothing in the folder may lead to a file outside it, for the
+    guest would then read that file: no links, and no disk that is built on top of, or keeps its data in, another file."""
+    root, name = os.path.split(folder)
+    try:
+        fd = open_dir(os.path.dirname(root), os.path.basename(root), name)
+    except OSError:
+        raise Refused("Den fjernede maskine findes ikke.") from None
+    try:
+        for entry in os.listdir(fd):
+            if not stat.S_ISREG(os.stat(entry, dir_fd=fd, follow_symlinks=False).st_mode):
+                raise Refused("Den gemte maskines mappe rummer en genvej eller noget andet, der ikke er en fil. Den hentes ikke tilbage.")
+        for disk in ("disk.qcow2", "nvram.qcow2"):
+            try:
+                with os.fdopen(os.open(disk, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd), "rb") as fh:
+                    head = fh.read(80).ljust(80, b"\0")
+            except FileNotFoundError:
+                continue
+            number_ = lambda start, size: int.from_bytes(head[start:start + size], "big")
+            # qcow2: the magic, the version, where the name of a backing file is, and (from version 3) features: 4 = data elsewhere
+            if head[:4] != b"QFI\xfb" or number_(4, 4) not in (2, 3):
+                raise Refused("Den gemte maskines disk kan ikke læses.")
+            if number_(8, 8) or number_(4, 4) == 3 and number_(72, 8) & 4:
+                raise Refused("Den gemte maskines disk bygger på en anden fil. Den hentes ikke tilbage.")
+    finally:
+        os.close(fd)
+
+
 def vm_restore(conf, raw):
     place, source = vm_removed_folder(conf, raw)
+    vm_check_kept(source)
     rec = trusted_json(os.path.join(source, "vm.json"))
     if not vm_valid(rec):
         raise Refused("Den gemte maskines oplysninger kan ikke læses.")
@@ -1308,18 +1344,22 @@ def vm_restore_snapshots(rec, folder):
     path = os.path.join(folder, "snapshots.json")
     try:
         with open(path, encoding="utf-8") as fh:
-            saved = json.load(fh)
+            whole = fh.read()
+            saved = json.loads(whole)
     except (OSError, ValueError):
         return ""
-    lost = False
-    for text in saved if isinstance(saved, list) else []:
+    # A snapshot holds a whole machine, with any file or device of the host in it. Only what we wrote ourselves is used.
+    known = read_text(vm_kept_mark(rec["uuid"])).strip() == hashlib.sha256(whole.encode()).hexdigest()
+    lost = bool(saved) and not known
+    for text in saved if known and isinstance(saved, list) else []:
         temp = vm_temp_xml(str(text))
         try:
             lost = bool(vm_virsh("snapshot-create", vm_domain(rec["id"]), temp, "--redefine", timeout=60)[0]) or lost
         finally:
             os.unlink(temp)
-    with contextlib.suppress(OSError):
-        os.unlink(path)
+    for done in (path, vm_kept_mark(rec["uuid"])):
+        with contextlib.suppress(OSError):
+            os.unlink(done)
     return " Et eller flere øjebliksbilleder kunne ikke hentes tilbage." if lost else ""
 
 
@@ -1333,6 +1373,8 @@ def vm_purge(conf, raw):
     # its kept TPM state is of no use any more, unless a machine has the same uuid again
     if isinstance(uid, str) and VM_UUID.fullmatch(uid) and uid not in {r["uuid"] for r in vm_records()}:
         shutil.rmtree(os.path.join("/var/lib/libvirt/swtpm", uid), ignore_errors=True)
+        with contextlib.suppress(OSError):
+            os.unlink(vm_kept_mark(uid))
     return {"note": "Den fjernede maskine er slettet for altid."}
 
 

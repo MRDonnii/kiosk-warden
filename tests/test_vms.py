@@ -33,7 +33,8 @@ import root_build  # noqa: E402
 # Point this at a folder with domain.rng and network.rng (libvirt's) to check the XML against them.
 SCHEMAS = os.environ.get("KW_LIBVIRT_SCHEMAS", "/usr/share/libvirt/schemas")
 XMLLINT = os.environ.get("KW_XMLLINT") or shutil.which("xmllint")
-IMAGE = b"QFI\xfb" + b"cloud image " * 5000
+QCOW = b"QFI\xfb\0\0\0\3" + bytes(96)  # the header of a disk that stands alone
+IMAGE = QCOW + b"cloud image " * 5000
 KEY = "ssh-ed25519 " + "A" * 68 + " john@mac"
 
 
@@ -185,9 +186,10 @@ class FakeLibvirt:
             pathlib.Path(args[-2] if args[0] in ("create", "resize") else args[-1]).write_bytes(b"half")
             return 1, f"qemu-img: {self.fail['qemu-img']}\n"
         if args[0] == "convert":
-            shutil.copyfile(args[-2], args[-1])
+            data = pathlib.Path(args[-2]).read_bytes()
+            pathlib.Path(args[-1]).write_bytes(QCOW + data if args[2] == "raw" else data)
         elif args[0] == "create":
-            pathlib.Path(args[-2]).write_bytes(b"QFI\xfb")
+            pathlib.Path(args[-2]).write_bytes(QCOW)
         return 0, ""
 
     def iptables(self, args):
@@ -341,7 +343,7 @@ class CreateTest(Base):
         self.assertEqual(stat_mode(folder / "seed.iso"), 0o600)
         self.assertIn(["qemu-img", "resize", "-f", "qcow2", str(folder / "disk.qcow2"), "20G"], self.fake.calls)
         # libvirt 12 will not convert the raw template itself: the qcow2 file is there before the first start
-        self.assertEqual((folder / "nvram.qcow2").read_bytes(), b"firmware variables")
+        self.assertEqual((folder / "nvram.qcow2").read_bytes(), QCOW + b"firmware variables")
         nvram = ET.fromstring(self.domain()["xml"]).find("os/nvram")
         self.assertEqual((nvram.get("templateFormat"), nvram.get("format")), ("raw", "qcow2"))
         self.assertIn("ON_BOOT=ignore", (self.t / "etc/libvirt-guests").read_text())
@@ -756,6 +758,39 @@ class RemoveTest(Base):
         self.assertTrue((self.t / "place/vm/removed" / folder / "disk.qcow2").exists())
         self.assertFalse((self.t / "etc/vms/web.json").exists())
 
+    def test_a_kept_machine_that_leads_to_other_files_is_not_brought_back(self):
+        secret = self.t / "other.qcow2"
+        secret.write_bytes(IMAGE)
+        backed = QCOW[:8] + (104).to_bytes(8, "big") + (5).to_bytes(4, "big") + QCOW[20:] + b"/etc/"
+        outside = QCOW[:72] + (4).to_bytes(8, "big") + QCOW[80:]
+        link = lambda path: (path.unlink(), path.symlink_to(secret))
+        for name, spoil in (("disk.qcow2", link), ("nvram.qcow2", link), ("seed.iso", link),
+                            ("disk.qcow2", lambda path: path.write_bytes(backed)), ("nvram.qcow2", lambda path: path.write_bytes(backed)),
+                            ("disk.qcow2", lambda path: path.write_bytes(outside)), ("disk.qcow2", lambda path: path.write_bytes(b"raw"))):
+            with self.subTest(name=name):
+                self.create(start=False)
+                self.call("remove", "web")
+                folder = self.call("list")["removed"][0]["folder"]
+                kept = self.t / "place/vm/removed" / folder
+                spoil(kept / name)
+                self.refused("Den gemte maskines", "restore", data={"place": "data", "folder": folder})
+                self.assertNotIn("kw-web", self.fake.domains)
+                self.assertFalse((self.t / "etc/vms/web.json").exists())
+                self.call("purge", data={"place": "data", "folder": folder})
+                self.assertTrue(secret.exists())
+
+    def test_snapshots_that_somebody_else_wrote_are_left_out(self):
+        self.create()
+        self.m.run_job(self.conf, self.call("snapshot", "web")["job"])
+        self.call("kill", "web")
+        self.call("remove", "web")
+        folder = self.call("list")["removed"][0]["folder"]
+        saved = self.t / "place/vm/removed" / folder / "snapshots.json"
+        saved.write_text(json.dumps([t.replace("<m>", "<disk>/dev/sda</disk><m>") for t in json.loads(saved.read_text())]))
+        note = self.call("restore", data={"place": "data", "folder": folder})["note"]
+        self.assertIn("øjebliksbilleder kunne ikke hentes", note)
+        self.assertEqual(self.domain()["snapshots"], {})
+
     def test_a_restore_never_overwrites_and_purge_is_for_good(self):
         self.create(start=False)
         self.call("remove", "web")
@@ -868,7 +903,7 @@ class ReserveTest(Base):
         self.assertEqual(tree.findtext("os/loader"), str(code))
         self.assertNotIn("templateFormat", tree.find("os/nvram").attrib)
         made = pathlib.Path(tree.findtext("os/nvram"))
-        self.assertEqual(made.read_bytes(), b"firmware variables")
+        self.assertEqual(made.read_bytes(), QCOW + b"firmware variables")
         with self.assertRaisesRegex(self.m.Refused, "slukket"):
             self.m.vm_snapshot_job(self.conf, "vm-snapshot", "web", raw={})
         self.assertEqual(self.m.vm_firmware(True)[0], str(code))

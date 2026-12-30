@@ -320,6 +320,11 @@ EN = {
     "Maskinen er fjernet. Disken er gemt og kan hentes tilbage.": "The machine is removed. The disk is kept and can be brought back.",
     "Den fjernede maskine findes ikke.": "The removed machine does not exist.",
     "Den gemte maskines oplysninger kan ikke læses.": "The details of the kept machine cannot be read.",
+    "Den gemte maskines mappe rummer en genvej eller noget andet, der ikke er en fil. Den hentes ikke tilbage.":
+        "The folder of the kept machine holds a link or something else that is not a file. It is not brought back.",
+    "Den gemte maskines disk kan ikke læses.": "The disk of the kept machine cannot be read.",
+    "Den gemte maskines disk bygger på en anden fil. Den hentes ikke tilbage.":
+        "The disk of the kept machine is built on another file. It is not brought back.",
     "Maskinen er hentet tilbage.": "The machine is back.",
     "Et eller flere øjebliksbilleder kunne ikke hentes tilbage.": "One or more snapshots could not be brought back.",
     "Den fjernede maskine er slettet for altid.": "The removed machine is deleted for good.",

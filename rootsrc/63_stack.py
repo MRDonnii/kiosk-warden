@@ -297,6 +297,17 @@ def stack_shared_path(conf, value):
     return place, parts
 
 
+def stack_may_write(path):
+    """A program in a container is often root. Where other accounts of the machine can reach what it writes, a set-uid
+    program from it must not work: the drive has to be mounted nosuid and nodev, as for the single apps (check_mount).
+    Below DATA nobody but root gets in (data_root keeps it closed)."""
+    if path_inside(path, DATA):
+        data_root()
+        return True
+    need = os.ST_NOSUID | os.ST_NODEV
+    return os.statvfs(path).f_flag & need == need
+
+
 def stack_under_places(conf, source, sid):
     """("own" or "shared", place, parts) when a written-out host path lies where this app may be, else None."""
     if not source.startswith("/") or os.path.normpath(source) != source:
@@ -773,6 +784,12 @@ def stack_layout(conf, asks, mounts, place, sid):
             mount["path"] = os.path.join(mount["place"]["path"], *mount["parts"])
             if protected_path(mount["path"]):
                 stack_ask(asks, "block", "protected", "Mappen rummer reservens data.", "The folder holds the standby's data.")
+            elif not mount["ro"] and os.path.isdir(mount["path"]) and not stack_may_write(mount["path"]):
+                stack_ask(asks, "block", f"nosuid:{mount['path']}",
+                          f"Appen må ikke skrive i {mount['path']}, fordi stedet ikke er monteret med nosuid og nodev. Vælg en mappe på "
+                          "et drev, der er taget i brug under Drev, eller se README om apps, der skriver i dine filer.",
+                          f"The app may not write in {mount['path']}, because the place is not mounted with nosuid and nodev. Choose a "
+                          "folder on a drive taken into use under Drives, or see the README about apps that write in your files.")
             stack_ask(asks, "warn", f"shared:{mount['path']}",
                       f"Appen får adgang til dine filer i {mount['path']}" + (" (kun læse)." if mount["ro"] else "."),
                       f"The app gets access to your files in {mount['path']}" + (" (read only)." if mount["ro"] else "."))
@@ -1045,6 +1062,9 @@ def stack_verify_folders(conf, record):
             if protected_path(row["path"]) or not path_inside(row["path"], os.path.join(owner["path"], STACK_SHARED)):
                 raise Refused("Appens mapper er ikke, hvor de skal være. Appen startes ikke.")
             os.close(open_dir(owner["path"], *row["path"][len(owner["path"]) + 1:].split("/")))
+            if not row["ro"] and not stack_may_write(row["path"]):
+                raise Refused(f"Appen må ikke skrive i {row['path']}, fordi stedet ikke er monteret med nosuid og nodev. "
+                              "Appen startes ikke. Ret monteringen, eller vælg en anden mappe.")
     except FileNotFoundError:
         raise Refused(f"En af appens mapper mangler på {place['name']}. Er drevet sat i?") from None
     for row in record.get("devices", []):
@@ -1361,7 +1381,9 @@ def stack_pull(conf, project, job):
     return images
 
 
-def stack_up(record, job, start):
+def stack_up(conf, record, job, start):
+    """The folders are checked here, when the old containers have stopped: until then one could swap a folder for a link."""
+    stack_verify_folders(conf, record)
     job.step("Starter appen" if start else "Gør appen klar")
     stack_compose_ok(record["id"], "up", "-d" if start else "--no-start", "--remove-orphans", "--pull", "never",
                      timeout=STACK_UP_SECONDS, log=job.log, fallback="Appen kunne ikke startes")
@@ -1412,7 +1434,7 @@ def stack_work_install(conf, job, spec):
         stack_room(place)
         stack_own_folders(record, project, fresh)
         stack_remove_volumes(sid, job)  # names left by an earlier app must not decide where the data goes
-        stack_up(record, job, True)
+        stack_up(conf, record, job, True)
         stack_verify(record, job)
     except BaseException as exc:
         job.step("Rydder op efter fejlen")
@@ -1459,8 +1481,7 @@ def stack_restore_old(conf, sid, job, was, images):
     for ext, old in ((".compose.json", ".old.compose.json"), (".json", ".old.json")):
         atomic_write(stack_file(sid, ext), read_text(stack_file(sid, old)))
     record = stack_need(sid)
-    stack_verify_folders(conf, record)
-    stack_up(record, job or Quiet(), was)
+    stack_up(conf, record, job or Quiet(), was)
     for ext in (".old.json", ".old.compose.json"):
         os.unlink(stack_file(sid, ext))
 
@@ -1501,7 +1522,7 @@ def stack_change(conf, job, record, spec, source, meta, env, ports, accept, pull
             job.step("Stopper den gamle version")
         stack_down(sid, job)
         stack_save(new, project)
-        stack_up(new, job, was)
+        stack_up(conf, new, job, was)
         if was:
             stack_verify(new, job)
     except BaseException as exc:
@@ -1634,7 +1655,7 @@ def stack_work_backup(conf, job, _spec):
             os.unlink(tmp)
         if was:
             job.step("Starter appen igen")
-            stack_up(record, job, True)
+            stack_up(conf, record, job, True)
     for old in stack_backups(record)[KEEP_BACKUPS:]:
         os.unlink(os.path.join(folder, old["file"]))
     job.say(f"Sikkerhedskopi gemt: {name}" + (". Dine egne filer i delte mapper er ikke med." if record.get("shared") else ""))
@@ -1704,7 +1725,7 @@ def stack_work_restore(conf, job, _spec):
     stack_verify_folders(conf, record)
     if was:
         job.step("Starter appen igen")
-        stack_up(record, job, True)
+        stack_up(conf, record, job, True)
 
 
 # ---------------------------------------------------------------- recovery
@@ -1747,8 +1768,7 @@ def stack_recover(conf, job):
         if job.get("restore_dir"):
             shutil.rmtree(os.path.join(path, job["restore_dir"]), ignore_errors=True)
     if job.get("was_running"):
-        stack_verify_folders(conf, record)
-        stack_up(record, Quiet(), True)
+        stack_up(conf, record, Quiet(), True)
 
 
 def stack_at_boot(conf):
@@ -1774,7 +1794,9 @@ def stack_asleep(record, items):
         c["stack"] == record["id"] and not c["running"] and c["service"] not in record.get("once", []) for c in items)
 
 
-def stack_begin(sid, timeout):
+def stack_begin(conf, record, timeout):
+    sid = record["id"]
+    stack_verify_folders(conf, record)  # also after a stop: a container may change its folders while it stops
     idle = not any(c["running"] for c in stack_containers(sid))
     try:
         stack_compose_ok(sid, "up", "-d", "--remove-orphans", "--pull", "never", timeout=timeout, fallback="Appen kunne ikke startes")
@@ -1805,7 +1827,7 @@ def stack_wake(conf, mountpoint=None):
                 if dead:
                     stack_compose_ok(sid, "stop", "--timeout", "30", timeout=170)
                 if dead or stack_asleep(record, items):
-                    stack_begin(sid, STACK_UP_SECONDS)
+                    stack_begin(conf, record, STACK_UP_SECONDS)
             except (Refused, OSError) as exc:  # the next app may still come up
                 print(f"kiosk-warden: {sid}: {exc}", file=sys.stderr)
     return {}
@@ -2001,7 +2023,7 @@ def stack_simple(conf, verb, sid):
         stack_verify_folders(conf, record)
         if verb == "restart":
             stack_compose_ok(sid, "stop", "--timeout", "60", timeout=170)
-        stack_begin(sid, 170)
+        stack_begin(conf, record, 170)
         with contextlib.suppress(FileNotFoundError):
             os.unlink(stack_file(sid, ".off"))
         return {}

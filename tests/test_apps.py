@@ -200,6 +200,62 @@ class Whitelist(AppsCase):
                        "accept": True}
                 self.assertIn("filer", self.refused("stack", "install", stdin=bad))
 
+    def test_an_app_only_writes_in_the_users_files_where_its_programs_cannot_become_root(self):
+        (self.big / "filer" / "Film").mkdir(parents=True)
+        spec = {"id": "demo", "compose": compose({"web": web()}), "accept": True,
+                "folders": {"/data": {"place": "big", "folder": "filer/Film"}}}
+        for flags in (0, os.ST_NOSUID, os.ST_NODEV):
+            self.filer_flags = flags
+            reply = self.cmd("stack", "check", stdin=spec)
+            self.assertEqual(reply["level"], "block", flags)
+            self.assertIn("nosuid og nodev", " ".join(a["text"] for a in reply["asks"]))
+            self.assertIn("nosuid og nodev", self.refused("stack", "install", stdin=spec))
+        written = str(self.big / "filer" / "Film")
+        self.install("reader", {"web": web(ports=[], volumes=[{"type": "bind", "source": written, "target": "/data", "read_only": True}])},
+                     accept=True)
+        inside = {"id": "inside", "compose": compose({"web": web(ports=[])}), "folders": {"/data": {"place": "system", "folder": "filer/a"}}}
+        (self.data / "filer" / "a").mkdir(parents=True)  # nobody but root gets into the system disk's place
+        self.assertEqual(self.cmd("stack", "check", stdin=inside)["level"], "warn")
+        self.filer_flags = os.ST_NOSUID | os.ST_NODEV
+        self.install(folders=spec["folders"], accept=True)
+        self.filer_flags = 0  # the mount was changed later: no start of any kind
+        for verb in ("start", "restart"):
+            self.assertIn("nosuid og nodev", self.refused("stack", verb, "demo"))
+        self.m.stack_at_boot(self.m.load_conf())
+        self.assertEqual((self.running(), self.running("reader")), ([], ["web"]))
+
+    def swapped_on_stop(self, words):
+        """The old container swaps a folder it can write in for a link to the machine's own files, while it stops."""
+        victim, inner = self.t / "hostroot", self.data / "demo" / "data" / "x"
+        victim.mkdir()
+
+        def swap(_args):
+            if inner.is_dir() and not inner.is_symlink():
+                inner.rmdir()
+                inner.symlink_to(victim)
+
+        self.host.hook[words] = swap
+        return inner
+
+    def test_an_edit_cannot_follow_a_link_the_old_version_makes_while_it_stops(self):
+        self.install()
+        before = self.project()
+        inner = self.swapped_on_stop(" down ")
+        services = {"web": web(volumes=[{"type": "bind", "source": "./data/x", "target": "/host"}])}
+        job = self.job(self.cmd("stack", "edit", "demo", stdin={"compose": compose(services), "accept": True}))
+        self.assertTrue(inner.is_symlink())
+        self.assertEqual(job["state"], "failed")
+        self.assertIn("genvej", job["error"])
+        self.assertEqual((self.project(), self.running()), (before, ["web"]))
+
+    def test_a_restart_checks_the_folders_after_the_stop(self):
+        self.install()
+        (self.data / "demo" / "data" / "x").mkdir()
+        inner, path = self.swapped_on_stop(" stop "), self.t / "etc" / "stacks" / "demo.json"
+        path.write_text(json.dumps({**self.record(), "paths": [str(inner)]}))
+        self.assertIn("genvej", self.refused("stack", "restart", "demo"))
+        self.assertEqual(self.running(), [])
+
     def test_a_link_in_the_users_files_is_refused(self):
         (self.big / "filer").mkdir()
         (self.big / "filer" / "Film").symlink_to("/etc")
