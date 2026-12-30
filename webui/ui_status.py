@@ -70,6 +70,7 @@ function sentence(f){
   if(f.failed.length)return ['warn',f.failed.length===1?t('1 ting kræver noget af dig'):t('{0} ting kræver noget af dig',f.failed.length),f.failed.join(', '),[f.failedServices===f.failed.length?link('/machine#srv-services',t('Se tjenester'),'primary'):link('/apps',t('Se apps'),'primary')]];
   if(!f.ov.health||(f.ov.health!=='ON'&&f.screen!=='off'))return ['unk',t('Vi ved ikke, om alt kører'),t('Der er ikke kommet en frisk melding fra skærmen endnu.'),[]];
   if(sv&&!sv.ok&&!sv.setup&&!sv.updating)return ['unk',t('Vi ved ikke, om alt kører'),t('Apps og tjenester svarer ikke lige nu: {0}',t(sv.error||'')),[link('/machine',t('Se maskinen'))]];
+  if(sv&&sv.ok&&sv.helper_old)return ['act',t('Serverdelen venter på en opdatering'),t('Alt kører videre imens, men nye funktioner virker først, når den er opdateret.'),[link('/updates',t('Gå til Opdateringer'),'primary')]];
   var parts=[f.screen==='off'?t('Skærmen er slukket'):f.screen==='on'?t('Skærmen er tændt'):t('Skærmsiden virker')];
   if(main&&main.state==='up')parts.push(t('hovedserveren svarer'));
   if(res&&res.ready===true)parts.push(t('reserven kan tage over'));
@@ -155,6 +156,9 @@ EN = {
     'Der er ikke kommet en frisk melding fra skærmen endnu.': 'No fresh report has come from the screen yet.',
     'Apps og tjenester svarer ikke lige nu: {0}': 'Apps and services are not answering right now: {0}',
     'Se maskinen': 'See the machine',
+    'Serverdelen venter på en opdatering': 'The server part is waiting for an update',
+    'Alt kører videre imens, men nye funktioner virker først, når den er opdateret.': 'Everything keeps running meanwhile, but new features only work once it is updated.',
+    'Gå til Opdateringer': 'Go to Updates',
     'Skærmen er slukket': 'The screen is off',
     'Skærmen er tændt': 'The screen is on',
     'Skærmsiden virker': 'The screen page works',

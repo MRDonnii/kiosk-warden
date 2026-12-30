@@ -224,6 +224,14 @@ class OverviewTests(unittest.TestCase):
                                              self.lamps([{**d, **screen} for d in (cases if isinstance(cases, list) else [cases])])):
                 self.assertEqual(got, colour, title)
 
+    def test_an_old_server_part_is_said_when_nothing_else_is_wrong(self):
+        fine, down = server_data("klar"), server_data("nede")
+        for data in (fine, down):
+            data["server"].update(jobs=[], services=[], user_services=[], apps=[], helper_old=True)
+            data["overview"] = {"health": "ON", "screen": "on"}
+        self.assertEqual([row[:2] for row in self.lamps([fine, down])],
+                         [["amber", "Serverdelen venter på en opdatering"], ["red", "Hovedserveren svarer ikke"]])
+
     def test_the_danger_stays_when_the_machine_stops_answering(self):
         away = {"server": {"ok": False, "error": "Docker svarer ikke"}, "overview": {"health": "ON", "screen": "on"}}
         got = self.lamps([server_data("fare"), away, server_data("holdt"), away, server_data("klar")])

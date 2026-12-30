@@ -173,11 +173,9 @@ function clock(){
 }
 clock();setInterval(clock,2000);
 
-/* ---------- the sentence ---------- */
+/* ---------- the sentence: always the way to the overview, which has the button for what is wrong ---------- */
 function status(state){
   var s=state.sentence,a=$('hmStatus');
-  var href=s[3].length?s[3][0].getAttribute('href'):'/overview';
-  a.setAttribute('href',href);
   a.classList.toggle('alarm',state.lamp==='red');
   KW.region(a,[state.kind,s[1],state.lamp],function(){return [KW.shape(state.kind),el('span',null,s[1]),KW.icon('chevron-right')]});
   a.title=s[2]||'';
@@ -186,9 +184,9 @@ function status(state){
 /* ---------- the apps ---------- */
 function hue(name){var n=0;for(var i=0;i<name.length;i++)n=(n*31+name.charCodeAt(i))>>>0;return n%6}
 function letter(name){return el('span',{class:'hm-letter c'+hue(name),'aria-hidden':'true'},name.charAt(0).toUpperCase())}
-/* An app's page: a port, an address or {port,path,https}; only http(s), and a port means this machine. */
+/* An app's page: a port, an address or {port,path,scheme}; only http(s), and a port means this machine. */
 function address(web,https,path){
-  if(web&&typeof web==='object'){https=web.https;path=web.path;web=web.port||web.url}
+  if(web&&typeof web==='object'){https=web.https||web.scheme==='https';path=web.path;web=web.port||web.url}
   if(typeof web==='string'&&/^https?:\/\/[^\s]+$/i.test(web))return web;
   if(typeof web==='string'&&/^\/(?!\/)[^\s]*$/.test(web))return web;
   var port=parseInt(web,10);

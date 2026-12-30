@@ -404,10 +404,16 @@ function load(key,url,done){
   });
 }
 function loadApps(){load('apps','/api/apps',function(r,e){
-  if(r){S.apps=list(r.apps);S.appsErr='';S.appsOld=false}
-  else{S.appsErr=e.message;S.appsOld=/^(Ukendt handling|Unknown action)/.test(e.raw||'')}
+  if(r){
+    S.apps=list(r.apps);S.appsErr='';
+    if(S.appsOld){S.appsOld=false;loadStore();loadFeatures()} /* the button was pressed meanwhile */
+  }
+  else{S.appsErr=e.message;S.appsOld=isOld(e)}
 })}
-function loadStore(){load('store','/api/apps/store',function(r,e){if(r){S.store=r;S.storeErr=''}else S.storeErr=e.message})}
+/* right after an update of Kiosk Warden the machine still has the server part from before: it lists the apps it knows, but
+   not the store and what came with it, until somebody presses the button under Updates */
+function isOld(e){return /^(Ukendt handling|Unknown action)/.test(e.raw||'')}
+function loadStore(){load('store','/api/apps/store',function(r,e){if(r){S.store=r;S.storeErr=''}else{S.storeErr=e.message;if(isOld(e))S.appsOld=true}})}
 function loadFeatures(){load('features','/api/apps/features',function(r){S.features=r?list(r.features):[]})}
 function loadRemoved(){load('removed','/api/apps/removed',function(r){if(r)S.removed=list(r.removed)})}
 
@@ -528,6 +534,11 @@ function trouble(){
     actions:[el('a',{class:'btn big',href:'/machine'},t('Gå til Ydelse'))]};
   return null;
 }
+function updateLink(){return el('a',{class:'btn big primary',href:'/updates'},t('Gå til Opdateringer'))}
+/* the same for what only the new server part can do */
+function waitsForUpdate(){
+  return S.appsOld?{kind:'warn',title:t('Serverdelen venter på en opdatering'),text:t('Butikken og nye apps virker først, når serverdelen er opdateret. De apps, du har, kører videre imens.'),actions:[updateLink()]}:null;
+}
 function needsStore(){return composeMissing()||(!!S.store&&!S.store.fetched)}
 
 /* the first visit: one button, then the steps */
@@ -588,7 +599,7 @@ function chips(all){
   Array.prototype.forEach.call(box.children,function(b){b.setAttribute('aria-pressed',String(b.dataset.cat===S.cat))});
 }
 function shop(){
-  var why=trouble(),front=$('stFront'),state=$('stState');
+  var why=trouble()||waitsForUpdate(),front=$('stFront'),state=$('stState');
   var first=!why&&needsStore(),waiting=!why&&!first&&(S.features===null||!S.store);
   front.hidden=!!why||first||waiting;
   state.hidden=!front.hidden;
@@ -1195,10 +1206,17 @@ $('apFind').addEventListener('input',function(){S.find=this.value.trim().toLower
 /* ---------- the sentence at the top ---------- */
 function moreButton(){return button(t('Hent flere apps'),'plus',function(){go('shop')},'primary')}
 function sentence(all){
+  var s=summary(all);
+  if(!S.appsOld||S.err||trouble())return s;
+  s.text=[s.text,t('Serverdelen venter på en opdatering. Butikken og nye apps virker først bagefter.')].filter(Boolean).join(' ');
+  s.actions=[updateLink()];
+  return s;
+}
+function summary(all){
   var why=trouble();
   if(why)return why;
   if(S.err)return {kind:'unk',title:t('Vi ved ikke, hvad der kører lige nu'),text:t('Det viste er det sidst kendte. {0}',S.err),actions:[retry()]};
-  if(S.apps===null)return S.appsErr?{kind:'unk',title:t('Vi ved ikke, hvad der kører'),text:S.appsErr,actions:[retry()]}:{kind:'',title:t('Henter apps…')};
+  if(S.apps===null&&!S.appsOld)return S.appsErr?{kind:'unk',title:t('Vi ved ikke, hvad der kører'),text:S.appsErr,actions:[retry()]}:{kind:'',title:t('Henter apps…')};
   if((S.d.docker||{}).installed===false)return {kind:'off',title:t('Ingen apps endnu'),text:t('Hent appbutikken først, så bliver Docker installeret.'),actions:[moreButton()]};
   var add=[moreButton()];
   var bad=all.filter(function(r){return r.state[0]==='bad'||r.state[0]==='warn'||(r.job&&r.job.state==='failed')});
@@ -1280,11 +1298,11 @@ function mine(){
 _OWN = r"""
 /* ---------- Egen app ---------- */
 function own(){
-  var why=trouble(),missing=!why&&composeMissing(),off=ok()&&S.d.allow_custom===false;
+  var why=trouble()||waitsForUpdate(),missing=!why&&composeMissing(),off=ok()&&S.d.allow_custom===false;
   var fj=newest('feature');
   KW.region($('owState'),[why&&[why.title,why.text],missing,off,S.asking,S.setupErr,fj&&[fj.state,fj.step]],function(){
     if(why)return el('div',{class:'banner info'},KW.shape(why.kind||'unk'),el('div',null,el('b',null,why.title),why.text?el('div',null,why.text):null),
-      el('a',{class:'btn',href:'#mine',onclick:function(e){e.preventDefault();go('mine')}},t('Se under Mine apps')));
+      S.appsOld?updateLink():el('a',{class:'btn',href:'#mine',onclick:function(e){e.preventDefault();go('mine')}},t('Se under Mine apps')));
     if(off)return el('div',{class:'banner info'},KW.shape('off'),el('div',null,t('Egne apps er slået fra på denne maskine.')));
     if(missing)return el('div',{class:'banner warn'},KW.shape('warn'),el('div',null,el('b',null,t('Pakken til apps mangler')),
       el('div',null,busyState(fj)?KW.say(fj.step):S.setupErr||t('Den skal installeres, før en compose-fil kan bruges.'))),
@@ -1497,6 +1515,11 @@ EN = {
     "Butikken er ikke hentet endnu. Tryk én gang, så bliver alt sat klar.": "The store has not been fetched yet. Press once and everything is made ready.",
     "Installér {0}": "Install {0}", "Se, hvor langt {0} er": "See how far {0} is", "Åbn {0}": "Open {0}", "Åbn": "Open", "Installeret": "Installed",
     "Hvorfor kan {0} ikke installeres?": "Why can {0} not be installed?", "Hvorfor ikke?": "Why not?", "Hent {0}": "Get {0}", "Hent": "Get", "Installerer…": "Installing…",
+    "Serverdelen venter på en opdatering": "The server part is waiting for an update", "Gå til Opdateringer": "Go to Updates",
+    "Butikken og nye apps virker først, når serverdelen er opdateret. De apps, du har, kører videre imens.":
+        "The store and new apps only work once the server part is updated. The apps you have keep running meanwhile.",
+    "Serverdelen venter på en opdatering. Butikken og nye apps virker først bagefter.":
+        "The server part is waiting for an update. The store and new apps only work after that.",
     "Kan ikke installeres her": "Cannot be installed here", "Butikken kunne ikke læses": "The store could not be read",
     "Søg blandt {0} apps": "Search {0} apps", "Henter butikken igen: {0}": "Fetching the store again: {0}",
     "Butikken kunne ikke hentes igen. {0}": "The store could not be fetched again. {0}", "Der er en nyere udgave af butikken.": "There is a newer version of the store.",

@@ -5,7 +5,7 @@
 
 The scene is changed from the page's own console, so one server shows every state:
   KW.post('/api/server/action', {do: 'demo', verb: 'scene', name: 'first'})
-Scenes: normal first nostore nodocker old installfail empty (English: --env FAKE_LANG=en). The answers have the shape of the real
+Scenes: normal first nostore nodocker old waiting installfail empty (English: --env FAKE_LANG=en). The answers have the shape of the real
 helper's (rootsrc/6x). STORE_DATA=<json list of {dir,title,tagline,category,version}> and STORE_ICONS=<folder of
 <id>.png|svg|webp> fill the store with the real release; without them a short built-in list is used. Nothing here is a real
 machine.
@@ -337,6 +337,8 @@ def helper(args, state, data=None):
         state.update(fake_machine.demo_state())
         state["demo_store"] = scene_state(args[2])
         reply = {"ok": True}
+    elif demo["scene"] == "waiting" and args[0] in ("store", "feature", "stack", "budget"):  # Warden is updated, the server part not yet
+        reply = {"ok": False, "error": "Ukendt handling"}
     elif args == ["store", "list"]:
         busy = next((j["id"] for j in demo["jobs"] if j["app"] == "store" and j["state"] == "running"), None)
         installed = {s["store_id"] for s in demo["stacks"]}
@@ -368,6 +370,8 @@ def helper(args, state, data=None):
                                               "ports": [s["port"]], "locked": False, "app": None, "autostart": True})
         if demo["scene"] == "old":  # machine.py sees an old helper by its version number
             listed["version"] = 0
+        if demo["scene"] == "waiting":
+            listed["version"] = 9
         if demo["scene"] == "nodocker":
             listed["docker"] = {"installed": False, "ok": False, "items": []}
         if demo["scene"] == "empty":

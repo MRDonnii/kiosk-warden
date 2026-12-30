@@ -51,6 +51,72 @@ class PageTest(unittest.TestCase):
                 self.assertEqual(done.returncode, 0, module.__name__ + ": " + done.stderr[:600])
 
 
+def part(code, start, end):
+    begin = code.index(start)
+    return code[begin:code.index(end, begin)]
+
+
+def in_node(script):
+    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+    if done.returncode:
+        raise AssertionError(done.stderr[:800])
+    return json.loads(done.stdout)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class OldServerPartTest(unittest.TestCase):
+    """Kiosk Warden is updated, and nobody has pressed the button for the server part yet: it refuses the new commands."""
+    ROWS = [{"id": "a", "name": "Anna", "on": True, "state": ["ok", "Kører"]}, {"id": "b", "name": "Bo", "on": False, "state": ["bad", "Fejl"]}]
+
+    def said(self, old, rows, apps="null", what="sentence(rows)"):
+        js = page_store.JS
+        script = ("var t=function(s){for(var i=1;i<arguments.length;i++)s=s.split('{'+(i-1)+'}').join(String(arguments[i]));return s},"
+                  "el=function(tag,props){return props.href||tag},button=function(s){return s},retry=function(){return 'igen'},go=function(){},"
+                  "composeMissing=function(){return true},"
+                  "S={d:{ok:true,docker:{installed:true,ok:true}},err:'',apps:%s,appsErr:'x',appsOld:false,storeErr:''},rows=%s,answers={};"
+                  "function load(key,url,done){done(null,{message:'Ukendt handling',raw:%s})}"
+                  % (apps, json.dumps(rows), json.dumps("Ukendt handling" if old else "Tiden er gået")))
+        script += part(js, "function loadApps(){", "function loadFeatures(){") + part(js, "function trouble(){", "/* the first visit")
+        script += part(js, "function moreButton(){", "function diskNote(){")
+        return in_node(script + f"loadStore();if({json.dumps(apps == 'null')})loadApps();process.stdout.write(JSON.stringify({what}))")
+
+    def test_my_apps_still_says_what_runs_and_points_to_the_update(self):
+        fine, bad = self.said(True, self.ROWS[:1]), self.said(True, self.ROWS)
+        self.assertEqual((fine["kind"], fine["title"], fine["actions"]), ("ok", "1 app kører", ["/updates"]))
+        self.assertEqual((bad["kind"], bad["title"], bad["actions"]), ("bad", "Bo kræver opmærksomhed", ["/updates"]))
+        for said in (fine, bad):
+            self.assertIn("Serverdelen venter på en opdatering", said["text"])
+
+    def test_the_store_points_to_the_update(self):
+        said = self.said(True, [], what="waitsForUpdate()")
+        self.assertEqual((said["title"], said["actions"]), ("Serverdelen venter på en opdatering", ["/updates"]))
+        for name in ("shop", "own"):
+            self.assertIn("var why=trouble()||waitsForUpdate()", part(page_store.JS, f"function {name}(){{", "\n}\n"), name)
+
+    def test_another_error_is_still_an_error(self):
+        said = self.said(False, self.ROWS)
+        self.assertEqual((said["kind"], said["title"]), ("unk", "Vi ved ikke, hvad der kører"))
+        self.assertIsNone(self.said(False, [], what="waitsForUpdate()"))
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class HomeTest(unittest.TestCase):
+    def test_an_https_app_opens_as_https_from_its_icon(self):
+        script = ("var location={protocol:'http:',hostname:'kiosk'};" + part(page_home.JS, "function address(", "/* The one list")
+                  + "process.stdout.write(JSON.stringify([address({port:9443,path:'/',scheme:'https'}),address({port:81,path:'/a',scheme:'http'}),"
+                    "address(82),address(9443,true,'/x'),address({port:0}),address({port:83,scheme:'javascript'})]))")
+        self.assertEqual(in_node(script), ["https://kiosk:9443/", "http://kiosk:81/a", "http://kiosk:82/", "https://kiosk:9443/x", None,
+                                           "http://kiosk:83/"])
+
+    def test_the_status_line_always_leads_to_the_overview(self):
+        self.assertIn('class="hm-status" id="hmStatus" href="/overview"', SERVER.render_page("/", dict(SERVER.DEFAULTS, UI_LANGUAGE="da")))
+        script = ("var a={href:'/overview',setAttribute:function(k,v){this[k]=v},classList:{toggle:function(){}}},$=function(){return a},"
+                  "KW={region:function(){}};" + part(page_home.JS, "function status(state){", "/* ---------- the apps")
+                  + "status({kind:'warn',lamp:'amber',sentence:['warn','x','y',[{getAttribute:function(){return '/reserve'}}]]});"
+                    "process.stdout.write(JSON.stringify(a.href))")
+        self.assertEqual(in_node(script), "/overview")
+
+
 class DanishTest(unittest.TestCase):
     def test_at_least_forty_apps_have_danish_words(self):
         self.assertGreaterEqual(len(page_store.DANISH), 40)

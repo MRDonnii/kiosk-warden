@@ -259,6 +259,7 @@ function drawTop(){
       el('h1',null,el('span',{class:'mark'},KW.shape(k)),' ',title),text?el('p',null,text):null),action?el('div',{class:'actions'},action):null)};
     if(!d&&!S.dErr)out.push(head('unk',t('Henter drevene…'),t('Hver disk bliver spurgt om sit helbred. Det kan tage nogle sekunder.')));
     else if(!d&&kind==='updating')out.push(head('act',t('Serverdelen opdaterer sig selv…'),t('Siden henter drevene, så snart den er færdig. Sker der ikke noget, så kør kommandoen i en terminal på maskinen.'),retry),commandLine());
+    else if(!d&&kind==='old'&&(S.server||{}).helper_old)out.push(head('warn',t('Serverdelen er for gammel til drevene'),t('Den opdateres med et tryk under Opdateringer. Alt andet kører videre imens.'),el('a',{class:'btn primary',href:'/updates'},t('Gå til Opdateringer'))));
     else if(!d&&kind==='old')out.push(head('warn',t('Serverdelen er for gammel til drevene'),t('Kør kommandoen i en terminal på maskinen, og prøv så igen.'),retry),commandLine());
     else if(!d&&kind==='missing')out.push(head('warn',say(S.dErr.error).replace(/\.$/,''),t('Kør kommandoen i en terminal på maskinen, og prøv så igen.'),retry),commandLine());
     else if(!d)out.push(head('unk',t('Drevene kan ikke læses lige nu'),say(S.dErr.error),retry));
@@ -927,6 +928,9 @@ EN.update({
     "Serverdelen opdaterer sig selv…": "The server part is updating itself…",
     "Siden henter drevene, så snart den er færdig. Sker der ikke noget, så kør kommandoen i en terminal på maskinen.":
         "The page fetches the drives as soon as it is done. If nothing happens, run the command in a terminal on the machine.",
+    "Den opdateres med et tryk under Opdateringer. Alt andet kører videre imens.":
+        "It is updated with one press under Updates. Everything else keeps running meanwhile.",
+    "Gå til Opdateringer": "Go to Updates",
     "Serverdelen er for gammel til drevene": "The server part is too old for the drives",
     "Kør kommandoen i en terminal på maskinen, og prøv så igen.": "Run the command in a terminal on the machine, then try again.",
     "Drevene kan ikke læses lige nu": "The drives cannot be read right now",

@@ -417,6 +417,7 @@ function drawTop(){
     var retry=btn(t('Prøv igen'),function(){S.opt=null;reload();loadOptions()},'','retry','refresh');
     if(!l&&!S.err)out.push(head('unk',t('Henter maskinerne…'),''));
     else if(!l&&kind==='updating')out.push(head('act',t('Serverdelen opdaterer sig selv…'),t('Det tager under et minut. Siden kommer frem af sig selv.')));
+    else if(!l&&kind==='old'&&(S.server||{}).helper_old)out.push(head('warn',t('Serverdelen er for gammel til virtuelle maskiner'),t('Den opdateres med et tryk under Opdateringer. Alt andet kører videre imens.'),el('a',{class:'btn primary',href:'/updates'},t('Gå til Opdateringer'))));
     else if(!l&&kind==='old')out.push(head('warn',t('Serverdelen er for gammel til virtuelle maskiner'),t('Kør kommandoen i en terminal på maskinen, og prøv så igen.'),retry),commandLine());
     else if(!l&&kind==='missing')out.push(head('warn',say(S.err.error).replace(/\.$/,''),t('Kør kommandoen i en terminal på maskinen, og prøv så igen.'),retry),commandLine());
     else if(!l)out.push(head('unk',t('Maskinerne kan ikke læses lige nu'),say(S.err.error),retry));
@@ -1298,6 +1299,9 @@ EN.update({
     "Prøv igen. Virker det ikke, så sluk maskinen, og tænd den igen.": "Try again. If that does not work, turn the machine off and on again.",
     "Reserven er i brug. Dine egne maskiner venter": "The standby is in use. Your own machines wait",
     "Reservens plads bliver aldrig lånt ud. Luk en anden maskine eller app, eller giv maskinen mindre hukommelse.": "The standby's share is never lent out. Close another machine or app, or give the machine less memory.",
+    "Den opdateres med et tryk under Opdateringer. Alt andet kører videre imens.":
+        "It is updated with one press under Updates. Everything else keeps running meanwhile.",
+    "Gå til Opdateringer": "Go to Updates",
     "SSH-nøgle (valgfri)": "SSH key (optional)", "Se drev": "See drives", "Serverdelen er for gammel til virtuelle maskiner": "The server part is too old for virtual machines",
     "Sidder i en maskine. Skub den ud først.": "It is in a machine. Eject it first.", "Skriv et navn med mindst to bogstaver eller tal.": "Write a name with at least two letters or digits.",
     "Skriv teksten": "Type the text", "Skriv til maskinen": "Type to the machine", "Skub ISO-filen ud": "Eject the ISO file",
