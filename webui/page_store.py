@@ -12,6 +12,7 @@ import json
 
 from ui_base import icon, verdict
 import page_apps
+import page_care
 
 SEARCH = [("/store", "Hent apps", "butik installér ny app katalog"),
           ("/store#mine", "Mine apps", "start stop genstart opdatér backup gendan fjern log docker container"),
@@ -171,7 +172,7 @@ def render(ctx):
         f'<label class="st-search" id="apSearch" hidden>{icon("search")}<span class="sr-only">Søg efter en app</span>'
         '<input type="search" id="apFind" autocomplete="off" placeholder="Søg efter en app…"></label></div>'
         '<ul class="rows" id="apRows" hidden></ul><p class="empty" id="apNone" hidden>Ingen apps passer.</p>'
-        '<div id="apMore"></div></section>'
+        '<div id="apCare"></div><div id="apMore"></div></section>'
         '<section id="stPane-own" role="tabpanel" aria-labelledby="stTab-own" hidden>'
         '<div id="owState"></div>'
         '<div class="two st-own" id="owForms"><form class="card ap-form" id="owCompose" novalidate>'
@@ -193,7 +194,7 @@ def render(ctx):
     )
 
 
-CSS = page_apps.CSS + r"""
+CSS = page_apps.CSS + page_care.CSS + r"""
 .st-tabs{margin-bottom:16px}
 .st-tabs button{white-space:nowrap}
 .st-count{font-style:normal;font-size:12px;min-width:20px;padding:0 6px;border-radius:10px;background:var(--sunk);color:var(--ink)}
@@ -343,7 +344,7 @@ label.btn:focus-within,#owFile:focus-visible+button{outline:3px solid var(--acce
 _CORE = r"""
 var $=function(id){return document.getElementById(id)};
 var S={tab:'shop',d:null,err:'',apps:null,appsErr:'',appsOld:false,store:null,storeErr:'',features:null,removed:[],stats:{},pending:{},
-  filter:'all',find:'',cat:'all',q:'',icons:{},was:null,wantOpen:null,wantEdit:null,watch:null,asking:false,setupErr:'',catalog:null};
+  filter:'all',find:'',cat:'all',q:'',icons:{},was:null,wantOpen:null,wantEdit:null,watch:null,asking:false,setupErr:'',catalog:null,care:null,careErr:''};
 var seen={};try{seen=JSON.parse(localStorage.getItem('kw-srv-seen')||'{}')||{}}catch(e){}
 var en=KW.lang==='en';
 
@@ -1013,7 +1014,8 @@ function removeDialog(a){
       return (moved?drop(moved):Promise.resolve()).then(function(){
         /* there may be no backups; that answer is not an error here */
         return drop(a.id+'-backup').catch(function(e){if(!/Ukendt mappe|Unknown folder/.test(e.raw||e.message))throw e});
-      }).then(function(){KW.toast(t('{0} er fjernet, og data er slettet.',a.name))});
+      }).then(function(){return act({do:'care',verb:'forget',name:a.id}).catch(function(){})})
+        .then(function(){KW.toast(t('{0} er fjernet, og data er slettet.',a.name))});
     }).catch(function(e){KW.toast(e.message,'bad')}).then(function(){delete S.pending[key];KW.store.refresh();loadApps();loadRemoved();render()});
   });
 }
@@ -1116,7 +1118,7 @@ function actions(r,off){
         {label:t('Opdatér'),icon:'download',off:busy,run:function(){stackUpdate(st)}},
         {label:t('Indstillinger'),icon:'settings',run:function(){openSettings(st.id)}},
         {label:t('Backup og gendan'),icon:'archive',off:busy,run:function(){stackBackups(st)}},
-        logItem('stack',st.id,r.name),
+        careItem(r),logItem('stack',st.id,r.name),
         {label:t('Fjern'),icon:'trash',red:true,off:busy,run:function(){removeDialog({kind:'stack',id:st.id,name:r.name,place:st.place})}}])];
   }
   if(r.kind==='service'){
@@ -1148,7 +1150,7 @@ function actions(r,off){
   items.push({label:t('Opdatér'),icon:'download',off:busy2,run:function(){appVerb(a,'update')}},
     {label:t('Redigér'),icon:'pencil',off:busy2,run:function(){openEdit(a)}},
     {label:t('Backup og gendan'),icon:'archive',off:busy2,run:function(){openBackups(a)}},
-    logItem('docker',(containerOf(a.id)||{}).name||a.id,label),
+    careItem(r),logItem('docker',(containerOf(a.id)||{}).name||a.id,label),
     {label:t('Fjern'),icon:'trash',red:true,off:busy2,run:function(){removeDialog({kind:'app',id:a.id,name:label})}});
   return [web(r.url,r.on),main,menu(label,items)];
 }
@@ -1176,14 +1178,14 @@ function usage(r){
 function useNodes(r){return usage(r).map(function(x){return el('b',null,x)})}
 function build(r){
   var off=!!S.pending[r.key];
-  return el('li',{class:'ap-row'},
+  return el('li',{class:'ap-row ca-row'},
     el('div',{class:'who'},pic(r.sid,r.name,r.icon),el('div',null,el('b',null,r.name),el('small',null,r.sub))),
-    el('span',{class:'state'},KW.shape(r.state[0]),el('span',null,t(r.state[1]),off?el('small',null,t('Arbejder…')):r.note?el('small',null,r.note):r.fresh?el('small',{class:'new'},t(r.fresh)):null)),
+    el('span',{class:'state'},KW.shape(r.state[0]),el('span',null,t(r.state[1]),off?el('small',null,t('Arbejder…')):r.note?el('small',null,r.note):r.fresh?el('small',{class:'new'},t(r.fresh)):null,careNote(r))),
     el('span',{class:'ap-use','data-use':r.key,title:t('Hukommelse og processor')},useNodes(r)),
     el('div',{class:'ap-acts'},actions(r,off)),
     r.job?KW.job(r.job,r.name,{dismiss:function(){dismiss(r.job)}}):null);
 }
-function rowSig(r){return JSON.stringify([r,!!S.pending[r.key],ok()&&S.d.main_down,!!dock().ok,!!(r.sid&&storeRow(r.sid))])}
+function rowSig(r){return JSON.stringify([r,careOf(r.id),!!S.pending[r.key],ok()&&S.d.main_down,!!dock().ok,!!(r.sid&&storeRow(r.sid))])}
 
 /* ---------- filters ---------- */
 var FILTERS=[['all','Alle',function(){return true}],['run','Kører',function(r){return !!r.on}],
@@ -1289,6 +1291,7 @@ function mine(){
   });
   $('apRows').hidden=!visible;
   $('apNone').hidden=!all.length||!!visible;
+  care();
   KW.region($('apMore'),[savedRows(),!!dock().ok,apps().map(function(a){return [a.id,a.state,a.name]}),every().map(function(a){return [a.id,a.state,a.running]}),Object.keys(S.pending)],more);
   var count=$('stMineCount'),n=all.length;
   count.hidden=!n;count.textContent=n;
@@ -1372,7 +1375,7 @@ function go(tab){
   setHash(tab==='mine'?'#mine':tab==='own'?'#egen':'');
   render();
   var main=$('main');if(main)main.scrollTop=0;
-  if(tab==='mine'){loadApps();loadRemoved();loadStats()}
+  if(tab==='mine'){loadApps();careLoad();loadRemoved();loadStats()}
 }
 function goMine(){S.filter='all';go('mine')}
 var tabs=Array.prototype.slice.call($('stTabs').children),NAMES=['shop','mine','own'];
@@ -1434,7 +1437,7 @@ function notifyJobs(){
   if(first)return;
   if(ended.feature){S.features=null;loadFeatures()}
   if(ended.store){loadStore();icons()}
-  if(ended.app){loadApps();loadStore();loadRemoved()}
+  if(ended.app){loadApps();careLoad();loadStore();loadRemoved()}
   else if(started)loadApps();
 }
 /* a new store has new pictures */
@@ -1461,6 +1464,7 @@ function tick(){
   clearTimeout(listTimer);
   if(document.hidden)return;
   loadApps();
+  if(S.tab==='mine')careLoad();
   listTimer=setTimeout(tick,12000);
 }
 document.addEventListener('visibilitychange',function(){if(document.hidden){clearTimeout(statTimer);clearTimeout(listTimer)}else{tick();loadStats()}});
@@ -1484,10 +1488,11 @@ def _data():
     return out + "var COMPOSE_BYTES=400000,STORE_ICON='/static/icon-butik.svg';\n"
 
 
-JS = _data() + _CORE + page_apps.JS + _SHOP + _SETUP + _MINE + _OWN + _BOOT
+JS = _data() + _CORE + page_apps.JS + _SHOP + _SETUP + _MINE + page_care.JS + _OWN + _BOOT
 
 EN = {
     **page_apps.EN,
+    **page_care.EN,
     "Butik": "Store", "Mine apps": "My apps", "Egen app": "Your own app", "Hent apps": "Get apps",
     "butik installér ny app katalog": "store install new app catalog",
     "start stop genstart opdatér backup gendan fjern log docker container": "start stop restart update backup restore remove log docker container",
