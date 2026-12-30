@@ -254,12 +254,13 @@ window.addEventListener('load',function(){
 });
 
 /* Search (Ctrl/Cmd+K): pages and settings, every typed word must match. */
-var find=document.getElementById('kwFind'),input=find.querySelector('input'),links=Array.prototype.slice.call(find.querySelectorAll('.find-list a')),none=find.querySelector('.find-none'),at=0;
-function shown(){return links.filter(function(a){return !a.hidden})}
+var find=document.getElementById('kwFind'),input=find.querySelector('input'),none=find.querySelector('.find-none'),at=0;
+function links(){return Array.prototype.slice.call(find.querySelectorAll('.find-list a'))}
+function shown(){return links().filter(function(a){return !a.hidden})}
 function mark(){shown().forEach(function(a,i){a.classList.toggle('on',i===at)});var on=shown()[at];if(on)on.scrollIntoView({block:'nearest'})}
 function filter(){
   var words=input.value.toLowerCase().split(/\s+/).filter(Boolean);
-  links.forEach(function(a){var hay=(a.textContent+' '+a.dataset.keywords).toLowerCase();a.hidden=!words.every(function(w){return hay.indexOf(w)>=0})});
+  links().forEach(function(a){var hay=(a.textContent+' '+a.dataset.keywords).toLowerCase();a.hidden=!words.every(function(w){return hay.indexOf(w)>=0})});
   none.hidden=shown().length>0;at=0;mark();
 }
 function open(){if(find.open)return;input.value='';filter();find.showModal();input.focus()}
@@ -270,7 +271,7 @@ input.addEventListener('input',filter);
 input.addEventListener('keydown',function(e){
   var list=shown();
   if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();at=(at+(e.key==='ArrowDown'?1:list.length-1))%(list.length||1);mark()}
-  else if(e.key==='Enter'&&list[at]){e.preventDefault();find.close();location.assign(list[at].getAttribute('href'))}
+  else if(e.key==='Enter'&&list[at]){e.preventDefault();list[at].click()}
 });
 document.addEventListener('keydown',function(e){
   if(!(e.ctrlKey||e.metaKey)||e.altKey||e.shiftKey)return;
