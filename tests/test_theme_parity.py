@@ -86,8 +86,8 @@ class ThemeIsOnlyVariablesTests(unittest.TestCase):
             for sky in ("sky1", "sky2"):
                 ratio = contrast(ink, scene[sky])
                 self.assertGreaterEqual(ratio, 4.5, f"{name}: text on {sky} is {ratio:.2f}")
-            for ground in ("sky1", "sky2", "sky3", "sea1", "sea2", "land1", "land2", "land3"):
-                card = over(scene["glass"], scene[ground])
+            for ground in ("sky1", "sky2", "sky3", "back", "lit", "mid", "near", "deep", "lamp-amber", "lamp-red"):
+                card = over(scene["glass"], scene.get(ground) or THEME.CONSTANTS[ground])
                 ratio = contrast(ink, card)
                 self.assertGreaterEqual(ratio, 4.5, f"{name}: text on a card over {ground} is {ratio:.2f}")
                 for mark in ("glass-ok", "glass-warn", "glass-bad"):

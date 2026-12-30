@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The one frame around every page: the page registry, the coast behind it, the dock, the window a
+"""The one frame around every page: the page registry, the picture behind it, the dock, the window a
 page lives in, search, account menu, warning bar and the static files. Every theme and every time of
 day gets exactly this HTML.
 
@@ -102,7 +102,7 @@ CSS = r"""
 .skip:focus{top:10px}
 body[data-page]{overflow:hidden}
 
-/* the window a page lives in; the coast stays behind it, the dock under it */
+/* the window a page lives in; the picture stays behind it, the dock under it */
 .kw-veil{position:fixed;inset:0;z-index:10;background:rgba(4,12,20,.3)}
 .kw-win{position:fixed;z-index:20;left:0;right:0;margin:0 auto;top:28px;bottom:106px;width:min(1120px,calc(100vw - 48px));display:flex;flex-direction:column;overflow:hidden;
  background:var(--bg);color:var(--ink);border-radius:22px;box-shadow:0 40px 90px rgba(0,8,18,.45),0 0 0 1px rgba(0,8,18,.16);view-transition-name:kw-win}
@@ -114,7 +114,7 @@ body[data-page]{overflow:hidden}
 .kw-main{flex:1;min-height:0;overflow:auto;padding:10px 28px 32px;overscroll-behavior:contain;scroll-padding-top:12px}
 .kw-main:focus,.kw-main:focus-visible{outline:0}
 
-/* search, light/dark and the account: top right on the coast, in the title bar of a window */
+/* search, light/dark and the account: top right on the picture, in the title bar of a window */
 .kw-tools{display:flex;align-items:center;gap:4px;flex:none}
 .kw-tools .iconbtn:hover{background:var(--sunk)}
 .kw-tools [data-mode-icon]{display:flex}
@@ -144,7 +144,7 @@ dialog.kw-dlg .find-h{align-items:center;padding:14px 14px 6px}
 .find-list a{display:flex;align-items:center;gap:12px;min-height:46px;padding:0 12px;border-radius:var(--r);color:var(--ink);text-decoration:none;font-weight:600}
 .find-list a:hover,.find-list a.on{background:var(--sunk)}
 
-/* login, first setup, offline: a small window on the coast */
+/* login, first setup, offline: a small window on the picture */
 .kw-bare{background:var(--sky1)}
 .kw-bare>main{position:relative;z-index:1}
 
@@ -208,8 +208,8 @@ function flag(key,kind,text){
   if(text){f.setAttribute('role','img');f.setAttribute('aria-label',text)}
 }
 
-/* The lighthouse shows the house on every page. The last answer is remembered for a few seconds, so
-   going from window to window does not make the lamp blink; an old answer is never shown. */
+/* The sheet of light shows the house on every page. The last answer is remembered for a few seconds, so
+   going from window to window does not make its colour blink; an old answer is never shown. */
 var scene=document.getElementById('kwScene'),pill=document.getElementById('kwHealth'),danger=document.getElementById('kwDanger');
 function lamp(colour){if(scene)scene.className='kw-scene lamp-'+colour}
 try{var kept=JSON.parse(sessionStorage.getItem('kw-lamp')||'null');if(kept&&Date.now()-kept.at<15000&&/^(warm|amber|red|dim)$/.test(kept.lamp))lamp(kept.lamp)}catch(e){}
@@ -300,12 +300,12 @@ EN = {
     "reserveserver hovedserver overtag": "standby server main server take over",
     "maskine tjenester disk lager usb temperatur grafer genstart sluk": "machine services disk storage usb temperature graphs restart shut down",
     "opsætning udseende tema baggrund mqtt opdatering adgangskode": "setup appearance theme background mqtt update password",
-    "tema mørkt lyst farver baggrund nattevagt søkort lyng kridt glød": "theme dark light colours background night watch chart heather chalk ember",
+    "tema mørkt lyst farver baggrund nattevagt papir lyng kridt glød": "theme dark light colours background night watch paper heather chalk ember",
     "konto login adgangskode kodeord bruger": "account login password user",
 }
 
 SEARCH_EXTRAS = [
-    ("/settings#udseende", "Udseende", "tema mørkt lyst farver baggrund nattevagt søkort lyng kridt glød"),
+    ("/settings#udseende", "Udseende", "tema mørkt lyst farver baggrund nattevagt papir lyng kridt glød"),
     ("/settings#adgang", "Skift administrator-login", "konto login adgangskode kodeord bruger"),
 ]
 

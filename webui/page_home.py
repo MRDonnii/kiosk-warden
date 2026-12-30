@@ -49,7 +49,7 @@ def render(ctx):
         '<aside class="hm-widgets" aria-label="Overblik">'
         '<a class="hm-w glass" href="/control"><span class="hm-mini" aria-hidden="true"><img id="hmShot" alt="" hidden></span>'
         '<span><b id="hmScreen">Skærm</b><span id="hmScreenSub">Henter…</span></span></a>'
-        '<a class="hm-w glass" href="/reserve" id="hmReserveBox"><span class="hm-mast lamp-dim" id="hmMast" aria-hidden="true"><i></i></span>'
+        '<a class="hm-w glass" href="/reserve" id="hmReserveBox"><span class="hm-pair lamp-dim" id="hmPair" aria-hidden="true"><i></i></span>'
         '<span><b id="hmReserve">Reserve</b><span id="hmReserveSub">Henter…</span></span></a>'
         '<a class="hm-w glass col" href="/machine" id="hmMemory" hidden><b>Hukommelse</b><span class="hm-bar" id="hmMemBar" aria-hidden="true"></span><span id="hmMemText"></span></a>'
         f'<a class="hm-w glass col" href="{disk}" id="hmDisk" hidden><b>Plads</b><span class="hm-bar" id="hmDiskBar" aria-hidden="true"></span><span id="hmDiskText"></span></a>'
@@ -118,11 +118,11 @@ body[data-page="home"] .kw-tools>.iconbtn:hover{background:var(--glass)}
 .hm-w.col{flex-direction:column;align-items:stretch;gap:8px}
 .hm-mini{flex:none;width:76px;height:48px;border-radius:7px;background:var(--screen-glass);border:3px solid #2a3740;overflow:hidden}
 .hm-mini img{display:block;width:100%;height:100%;object-fit:cover}
-.hm-mast{flex:none;position:relative;width:76px;height:48px;border-radius:7px;background:#0e2c42;overflow:hidden}
-.hm-mast::before{content:"";position:absolute;left:32px;bottom:0;width:12px;height:32px;background:repeating-linear-gradient(#fff 0 7px,#e0412f 7px 14px);clip-path:polygon(18% 0,82% 0,100% 100%,0 100%)}
-.hm-mast::after{content:"";position:absolute;left:38px;top:8px;width:60px;height:16px;background:linear-gradient(90deg,var(--lamp),transparent);clip-path:polygon(0 50%,100% 0,100% 100%)}
-.hm-mast i{position:absolute;left:33px;top:10px;width:10px;height:9px;border-radius:2px;background:var(--lamp)}
-.hm-mast.lamp-dim::after{display:none}
+/* the reserve: two sheets, one behind the other; the front one takes the colour of its state */
+.hm-pair{flex:none;position:relative;width:76px;height:48px;border-radius:7px;background:linear-gradient(160deg,#061a1a,#0f3a37);overflow:hidden}
+.hm-pair::before,.hm-pair i{content:"";position:absolute;width:34px;height:28px;clip-path:polygon(0 14%,100% 0,100% 86%,0 100%)}
+.hm-pair::before{left:30px;top:6px;background:linear-gradient(127deg,#5fb5a2 56%,#3f9484 56.5%)}
+.hm-pair i{left:14px;top:14px;background:linear-gradient(127deg,var(--lamp) 56%,color-mix(in srgb,var(--lamp) 76%,#7a3d10) 56.5%)}
 .hm-bar{display:flex;gap:2px;height:12px;border-radius:6px;overflow:hidden;background:rgba(127,145,160,.28)}
 .hm-bar i{flex-basis:0;min-width:3px}
 .hm-bar .sys{background:#8298a5}.hm-bar .app{background:#2f8fce}.hm-bar .vm{background:#8b6bd8}
@@ -135,8 +135,9 @@ body[data-page="home"] .kw-tools>.iconbtn:hover{background:var(--glass)}
  .hm-clock{font-size:88px;min-height:80px}
  .hm-status{font-size:14px}
  .hm-w{gap:10px;padding:12px}
- .hm-mini,.hm-mast{width:60px;height:40px}
- .hm-mast::before{left:24px;height:26px}.hm-mast::after{left:30px;top:6px}.hm-mast i{left:25px;top:8px}
+ .hm-mini,.hm-pair{width:60px;height:40px}
+ .hm-pair::before,.hm-pair i{width:28px;height:23px}
+ .hm-pair::before{left:23px;top:5px}.hm-pair i{left:10px;top:12px}
 }
 @media (max-width:959px){
  .hm{grid-template-columns:minmax(0,1fr) minmax(0,330px);padding:58px 24px 122px}
@@ -391,7 +392,7 @@ function reserve(state){
   else{title=t('Reserven: ukendt');sub=sv&&sv.updating?t('Serverdelen opdaterer sig selv'):t('Svarer ikke lige nu')}
   $('hmReserve').textContent=title;
   $('hmReserveSub').textContent=sub;
-  $('hmMast').className='hm-mast lamp-'+colour;
+  $('hmPair').className='hm-pair lamp-'+colour;
 }
 function bar(node,parts){
   KW.region(node,parts,function(){return parts.filter(function(p){return p[1]>0}).map(function(p){return el('i',{class:p[0],style:'flex-grow:'+p[1]})})});

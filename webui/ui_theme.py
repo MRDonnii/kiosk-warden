@@ -1,18 +1,18 @@
 """Themes and the scene: five colour sets for the windows (light and dark), the four times
-of day of the coast behind them, and the script that picks them.
+of day of the sheets of light behind them, and the script that picks them.
 
 This is the only file that may name the theme attributes, and every block here holds custom
 properties only. A test enforces both, so all looks share one DOM, one menu and one set of rules.
 """
 
-THEMES = (("nattevagt", "Nattevagt", "Fyrets egne farver"),
-          ("soekort", "Søkort", "Sandfarvet papir, havblå og magenta"),
+THEMES = (("nattevagt", "Nattevagt", "Blæk og blågrønt glas"),
+          ("soekort", "Papir", "Sandfarvet papir, blå og magenta"),
           ("lyng", "Lyng", "Dæmpet violet og blød"),
           ("kridt", "Kridt", "Sort og hvid, størst kontrast"),
           ("gloed", "Glød", "Varm sand, brun og orange"))
 # Light or dark windows. "day" follows the scene: light by day, dark in the evening and at night.
 MODES = (("day", "Følger dagen"), ("light", "Lyst"), ("dark", "Mørkt"), ("device", "Som enheden"))
-# The coast behind the windows. "auto" follows the clock.
+# The picture behind the windows. "auto" follows the clock.
 SCENES = (("auto", "Følger dagen"), ("morgen", "Morgen"), ("dag", "Dag"), ("aften", "Aften"), ("nat", "Nat"))
 DEFAULT_THEME, DEFAULT_MODE, DEFAULT_SCENE = "nattevagt", "day", "auto"
 
@@ -21,8 +21,8 @@ VARIABLES = ("bg", "panel", "sunk", "ink", "ink2", "line", "line2", "accent", "o
 
 # One line per palette, in the order of VARIABLES (without "scheme", which follows the mode).
 _PALETTES = {
-    ("nattevagt", "light"): "#f4f7f8 #ffffff #e6ecef #10222e #4a5b67 #d7dfe3 #9fb0ba #0f5c7e #ffffff #6a4cc0 #136e47 #805000 #b02818 #e0f2ea #fbefd5 #fae5e2",
-    ("nattevagt", "dark"): "#111d27 #1a2934 #243440 #eaf1f4 #a6b8c3 #2a3c49 #4a6172 #ffd27a #2b1e02 #a88df0 #63d39b #ffc261 #ff8a78 #17332a #352a14 #3c201d",
+    ("nattevagt", "light"): "#f4f7f6 #ffffff #e6eceb #10211f #485a58 #d7dfdd #9db0ac #0c6463 #ffffff #6a4cc0 #136e47 #805000 #b02818 #e0f2ea #fbefd5 #fae5e2",
+    ("nattevagt", "dark"): "#101a1b #182526 #223233 #eaf3f1 #a5bab8 #28393b #486263 #a5e3d8 #06231f #a88df0 #63d39b #ffc261 #ff8a78 #17332a #352a14 #3c201d",
     ("soekort", "light"): "#f3eed9 #fbf8ea #e9e2c5 #14233c #48566d #d6cca6 #a99f7b #9c1766 #ffffff #1f5f99 #19663f #7c4b00 #a81f17 #dfebd3 #f4e3b4 #f3d9cc",
     ("soekort", "dark"): "#0e1a33 #152444 #1c2f55 #f0edda #adb7cd #2a3e68 #50689a #ff85c8 #2d0a1e #6cc4f5 #66d49a #f2c14e #ff8a70 #143a3c #3a3122 #42242f",
     ("lyng", "light"): "#f4f0f7 #fefcff #eae3f0 #251a30 #5b4e68 #dcd2e5 #b0a0bf #6b3aa6 #ffffff #0b6f8c #1b6b50 #875100 #ad1f3c #e1efe9 #f8ebd6 #f8e0e6",
@@ -34,24 +34,29 @@ _PALETTES = {
 }
 
 
-# The coast, one line per time of day, in the order of SCENE_VARIABLES. "scene-ink" is text that
-# stands on the picture or on the frosted "glass" cards over it.
-SCENE_VARIABLES = ("sky1", "sky2", "sky3", "sea1", "sea2", "land1", "land2", "land3", "grass2", "grass3", "sun", "sun-y",
-                   "stars", "beam", "scene-ink", "tower", "stripe", "iron", "glass", "glass-line", "glass-ok", "glass-warn",
-                   "glass-bad")
+# The sheets of light, one line per time of day, in the order of SCENE_VARIABLES: the air behind
+# (sky1..3), the sheets (back, lit = the signal sheet when all is well, mid and near in front, deep
+# at their feet), the bright fold, the shadow it casts and how deep that shadow goes (depth). "scene-ink" is text that stands on the
+# picture or on the frosted "glass" cards over it.
+SCENE_VARIABLES = ("sky1", "sky2", "sky3", "back", "lit", "calm", "mid", "near", "deep", "shine", "cast", "depth", "scene-ink",
+                   "glass", "glass-line", "glass-ok", "glass-warn", "glass-bad")
 _SCENES = {
-    "morgen": "#8fb4cf #efcdb9 #ffe9c9 #c9b9b4 #5f8299 #cdb893 #a99a6c #6d7650 #7d7b4a #4c5838 #fff3d6 596px 0 0.25 #0f2536 "
-              "#f6f3ec #d8412e #26323b rgba(255,255,255,.66) rgba(255,255,255,.72) #0f6b43 #7a4b00 #a92516",
-    "dag": "#7dbfe0 #bfe1ec #eef4ea #4f9dbd #22637f #e3d2a4 #c4b179 #7f8b52 #8b9054 #566636 #fffbe8 560px 0 0 #0d2738 "
-           "#f6f3ec #d8412e #26323b rgba(255,255,255,.64) rgba(255,255,255,.72) #0f6b43 #7a4b00 #a92516",
-    "aften": "#1b2c55 #84456b #f58f5e #a85a63 #232c50 #5a4356 #3b2f42 #201d2e #2c2435 #141320 #ffd08a 632px 0.35 0.6 #ffffff "
-             "#e6d3cb #b0392f #26323b rgba(12,24,36,.6) rgba(255,255,255,.14) #7ee2ad #ffcd75 #ffab9c",
-    "nat": "#050c1d #0c2140 #234a66 #16374f #071422 #182a35 #101e28 #08121a #1c313c #12222c #e9eef2 566px 1 1 #ffffff "
-           "#a9b4bb #8e2f28 #111b22 rgba(12,24,36,.6) rgba(255,255,255,.14) #63d39b #ffc261 #ff8a78",
+    # sage mist and pale rose
+    "morgen": "#a9c7bb #cfdccb #f4ebdc #f3b5a6 #fff1d6 #e6ae45 #6fa392 #e58f80 #3f7568 #ffffff #6a3140 .5 #10261f "
+              "rgba(255,255,255,.62) rgba(255,255,255,.75) #0f6b43 #7a4b00 #a92516",
+    # chalk and cobalt
+    "dag": "#bcd8e6 #dce9ea #f7f3e6 #7fb6d8 #fff8e2 #eab03c #2a68b0 #5a9ad0 #174486 #ffffff #0f2f57 .7 #0c2233 "
+           "rgba(255,255,255,.64) rgba(255,255,255,.75) #0f6b43 #7a4b00 #a92516",
+    # aubergine and apricot
+    "aften": "#231229 #3f1d3c #74405a #b4627a #f4bfa0 #ffe2a0 #5c2a50 #8a3f60 #190b20 #ffdccb #0c0311 1 #ffffff "
+             "rgba(22,9,28,.56) rgba(255,255,255,.15) #7ee2ad #ffcd75 #ffab9c",
+    # ink green and jade
+    "nat": "#030e0e #06191a #0b2c2a #166055 #6cc9b0 #ffe2a0 #0d3a37 #11483f #020a0a #c4fbe9 #000403 1 #ffffff "
+           "rgba(4,19,19,.58) rgba(255,255,255,.13) #63d39b #ffc261 #ff8a78",
 }
-# The same in every look: the lamp's four states, the alarm, and the letter tiles of apps without a picture.
+# The same in every look: the four states of the house, the alarm, and the letter tiles of apps without a picture.
 CONSTANTS = {
-    "lamp-warm": "#ffe2a0", "lamp-amber": "#ff9d1f", "lamp-red": "#ff4a34", "lamp-dim": "#6c7882",
+    "lamp-warm": "#ffe6c4", "lamp-amber": "#ff9a0c", "lamp-red": "#ff2d20", "lamp-dim": "#82908f",
     "alarm": "#a92516", "on-alarm": "#ffffff", "tile-ink": "#ffffff", "tile0": "#1f6f8f", "tile1": "#6748bd",
     "tile2": "#9c3d2b", "tile3": "#2f6b45", "tile4": "#7a5410", "tile5": "#475569", "screen-glass": "#0b151d",
     "screen-ink": "#b4c6d1",
@@ -119,7 +124,7 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
 
 
 def picker():
-    """The "Udseende" choices: the coast, light or dark windows, and the windows' colours."""
+    """The "Udseende" choices: the picture, light or dark windows, and the windows' colours."""
     scenes = "".join(
         f'<button type="button" data-kw-scene="{name}" aria-pressed="false"><span class="scene-pv {name}"'
         f'{"" if name == "auto" else f" data-tid={chr(34)}{name}{chr(34)}"} aria-hidden="true"></span>{label}</button>'
@@ -136,12 +141,12 @@ def picker():
 
 
 EN = {
-    "Fyrets egne farver": "The lighthouse's own colours",
-    "Sandfarvet papir, havblå og magenta": "Sand paper, sea blue and magenta",
+    "Blæk og blågrønt glas": "Ink and blue-green glass",
+    "Sandfarvet papir, blå og magenta": "Sand paper, blue and magenta",
     "Dæmpet violet og blød": "Muted violet and soft",
     "Sort og hvid, størst kontrast": "Black and white, highest contrast",
     "Varm sand, brun og orange": "Warm sand, brown and orange",
-    "Søkort": "Sea chart", "Lyng": "Heather", "Kridt": "Chalk",
+    "Papir": "Paper", "Lyng": "Heather", "Kridt": "Chalk",
     "Lyst eller mørkt": "Light or dark", "Farvetema": "Colour theme",
     "Lyst": "Light", "Mørkt": "Dark", "Som enheden": "Like the device", "Følger dagen": "Follows the day",
     "Baggrund": "Background", "Vinduer": "Windows", "Vinduernes farver": "Window colours",

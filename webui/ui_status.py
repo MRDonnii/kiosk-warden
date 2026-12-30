@@ -1,5 +1,5 @@
-"""The one sentence about the house: what is wrong, or that nothing is. Home, Overblik, the lamp in
-the lighthouse and the pill in a window's title bar all say it from here.
+"""The one sentence about the house: what is wrong, or that nothing is. Home, Overblik, the tinted sheet
+behind the pages and the pill in a window's title bar all say it from here.
 
 KW.status.facts(data) reads what KW.store fetched; KW.status.sentence(facts) gives
 [kind, title, text, actions]; KW.status.lamp(data) gives {lamp, facts, sentence}."""
@@ -81,7 +81,7 @@ function sentence(f){
   return ['ok',title,text+'.',[]];
 }
 
-/* The lighthouse and the status line follow one set of rules.
+/* The tinted sheet and the status line follow one set of rules.
    red: the main server is down, two run at once, the reserve stopped with a restart, or it is held and nothing runs
    amber: it is coming back, its services are dead, or anything else that needs a look
    dim: we do not know. "Fine" is only said on a fresh answer. */

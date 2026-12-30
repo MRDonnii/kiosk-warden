@@ -257,8 +257,8 @@ select.field option{background:var(--panel);color:var(--ink)}
 /* the background, light/dark and colour choices (ui_theme.picker()): each preview wears its own variables */
 .scenes{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin:10px 0 22px}
 .scenes button{border:0;background:none;padding:0;font-weight:650;font-size:14px;min-width:0}
-.scene-pv{display:block;height:72px;border-radius:13px;margin-bottom:7px;background:linear-gradient(var(--sky1),var(--sky2) 50%,var(--sky3) 66%,var(--sea1) 67%,var(--sea2) 82%,var(--land3) 83%)}
-.scene-pv.auto{background:linear-gradient(100deg,#7dbfe0 0 32%,#f58f5e 33% 65%,#0c2140 66%)}
+.scene-pv{display:block;height:72px;border-radius:13px;margin-bottom:7px;background:linear-gradient(197deg,transparent 54%,var(--lit) 54.5%,transparent 88%),linear-gradient(140deg,transparent 46%,var(--back) 46.5%,var(--mid) 76%,var(--deep)),linear-gradient(var(--sky1),var(--sky3))}
+.scene-pv.auto{background:linear-gradient(107deg,#8dbcd8 0,#2f6db0 33%,#f4bfa0 33.5%,#5c2a50 66%,#166055 66.5%,#030e0e)}
 .scenes [aria-pressed="true"] .scene-pv{outline:3px solid var(--accent);outline-offset:3px}
 .scenes+h3+.tabs{margin:10px 0 22px}
 .themes{display:grid;grid-template-columns:repeat(auto-fill,minmax(128px,1fr));gap:10px;padding:10px 0}

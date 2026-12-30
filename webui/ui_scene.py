@@ -1,54 +1,121 @@
-"""The coast behind every page, and the square icons of the dock.
+"""The folded sheets of light behind every page, and the square icons of the dock.
 
-The scene is one fixed SVG (its colours come from ui_theme's variables, its lamp from the class on
-.kw-scene) plus two plain boxes for the glow and the turning beam, so only the beam ever moves and
-the browser can move it without repainting the picture."""
+The scene is one fixed, still SVG: a few very large sheets, each with a crisp fold on one side and a
+soft falloff on the other. Its colours come from ui_theme's variables, and one sheet (the second
+one, seen beside every window) takes its tint from the class on .kw-scene, which is how the house
+is doing. Nothing moves, so the browser paints it once."""
 
-import random
+# Each sheet has one fold: an almost straight line across a 1600 x 1000 field, from a start to an
+# end, bowed by "sag". "rest" closes the sheet around the corners it covers; "down" says whether the
+# sheet lies below the fold. The folds cross each other: parallel lines would read as hills.
+_SHEETS = {
+    "far": ((1340, -40), (-200, 1240), 42, "L1660 1240L1660 -40"),
+    "signal": ((-40, 462), (1640, 930), 34, "L1640 1500L-40 1500"),
+    "right": ((360, 1238), (1660, 344), 30, "L1660 1238"),
+    "left": ((-60, 756), (1100, 1203), -34, "L-60 1203"),
+}
+
+
+def _fold(name):
+    """The fold's start, control point and end. Folds begin and end outside the field."""
+    (x0, y0), (x1, y1), sag, _rest = _SHEETS[name]
+    return (x0, y0), ((x0 + x1) / 2, (y0 + y1) / 2 + sag), (x1, y1)
+
+
+def _on_fold(name, part):
+    start, bow, end = _fold(name)
+    return tuple(round((1 - part) ** 2 * a + 2 * part * (1 - part) * b + part ** 2 * c) for a, b, c in zip(start, bow, end))
+
+
+def _rest_of_fold(name, part):
+    """The fold from that part of it to its end, as a path piece."""
+    _start, bow, end = _fold(name)
+    ctrl = [round((1 - part) * b + part * c) for b, c in zip(bow, end)]
+    return f"Q{ctrl[0]} {ctrl[1]} {end[0]} {end[1]}"
+
+
+def _line(name):
+    (x0, y0), (bx, by), (x1, y1) = _fold(name)
+    return f"M{x0} {y0}Q{bx:.0f} {by:.0f} {x1} {y1}"
+
+
+def _across(name, ident, depth, stops, above=False):
+    """A gradient running square away from a fold, so its bands follow the edge: into the sheet, or
+    (above) out over what lies behind it."""
+    (x0, y0), (bx, by), (x1, y1) = _fold(name)
+    along_x, along_y = x1 - x0, y1 - y0
+    length = (along_x ** 2 + along_y ** 2) ** .5
+    normal = (-along_y / length, along_x / length)
+    if (normal[1] < 0) != above:
+        normal = (-normal[0], -normal[1])
+    mid_x, mid_y = (x0 + 2 * bx + x1) / 4, (y0 + 2 * by + y1) / 4
+    return _gradient(ident, (round(mid_x), round(mid_y), round(mid_x + normal[0] * depth), round(mid_y + normal[1] * depth)), stops)
+
+
+def _gradient(ident, ends, stops):
+    x1, y1, x2, y2 = ends
+    inner = "".join(f'<stop offset="{offset}" class="{cls}" stop-opacity="{opacity}"/>' for offset, cls, opacity in stops)
+    return f'<linearGradient id="{ident}" gradientUnits="userSpaceOnUse" x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}">{inner}</linearGradient>'
 
 
 def _draw():
-    rnd = random.Random(7)
-    stars = "".join(f'<circle cx="{rnd.randint(0, 1600)}" cy="{int(rnd.random() ** 1.4 * 560)}" r="{rnd.choice((1, 1, 1.5, 2))}" '
-                    f'opacity="{rnd.choice((".35", ".6", ".9"))}"/>' for _ in range(90))
+    def shadow(name, reach):
+        return _across(name, f"kwsh-{name}", reach, ((0, "cc", .42), (.3, "cc", .16), (1, "cc", 0)), above=True)
 
-    def grass(x0, x1, ground, count, high, cls):
-        blades = ""
-        for _ in range(count):
-            x, bend, tall = rnd.uniform(x0, x1), rnd.uniform(-16, 20), rnd.uniform(.5, 1) * high
-            blades += f"M{x:.0f} {ground(x) + 4:.0f}q{bend * .2:.0f} -{tall * .6:.0f} {bend:.0f} -{tall:.0f}"
-        return f'<path d="{blades}" class="{cls}"/>'
+    def sheet(name):
+        # the closed shape, filled twice: once for the shadow it casts, once for itself
+        rest = _SHEETS[name][3]
+        outer = _line(name) + rest + "z"
+        (x0, y0), _bow, (x1, y1) = _fold(name)
+        shade = f'<path class="shade" d="{_line(name)}L{x1} {y1 - 260}L{x0} {y0 - 260}z" fill="url(#kwsh-{name})"/>'
+        return shade, f'<path d="{outer}" fill="url(#kw-{name})"/>'
 
-    glints = "".join(f'<rect x="{1130 - width / 2 + rnd.randint(-26, 26):.0f}" y="{668 + row * 13}" width="{width}" height="3" rx="1.5"/>'
-                     for row, width in enumerate((150, 120, 170, 90, 140, 70, 110, 50, 80, 40)))
+    def rim(name, cls):
+        return f'<path class="{cls}" d="{_line(name)}" vector-effect="non-scaling-stroke"/>'
+
+    crease, foot = _on_fold("signal", .42), (95, 1500)
+    far_crease, far_foot = _on_fold("far", .15), (1470, 1040)
+    defs = (
+        _gradient("kwsky", (0, 0, 0, 1000), ((0, "s1", 1), (.5, "s2", 1), (1, "s3", 1)))
+        + _across("far", "kw-far", 640, ((0, "cb", .92), (.34, "cb", .5), (1, "cb", .14)))
+        + _across("signal", "kw-signal", 470, ((0, "cf", .92), (.16, "cf", .62), (.55, "cf", .26), (1, "cf", .08)))
+        + _across("signal", "kw-halo", 190, ((0, "cl", .5), (.3, "cl", .18), (1, "cl", 0)), above=True)
+        + _across("right", "kw-right", 420, ((0, "cn", .97), (.45, "cm", .92), (1, "cd", .96)))
+        + _across("left", "kw-left", 250, ((0, "cm", .97), (1, "cd", .98)))
+        + "".join(shadow(name, reach) for name, reach in (("far", 110), ("signal", 90), ("right", 120), ("left", 100)))
+        # past a crease the sheet turns away from the light: sharp at the crease, fading off
+        + _gradient("kwcrease", (crease[0], crease[1], crease[0] + 360, crease[1] + 108), ((0, "cc", .34), (1, "cc", 0)))
+        + _gradient("kwcrease2", (far_crease[0] + 60, far_crease[1] + 200, far_crease[0] + 400, far_crease[1] + 110), ((0, "cc", .26), (1, "cc", 0)))
+    )
+    far_shadow, far = sheet("far")
+    signal_shadow, signal = sheet("signal")
+    right_shadow, right = sheet("right")
+    left_shadow, left = sheet("left")
+    halo_top = _line("signal") + "L1640 640L-40 170z"
     return (
-        '<svg class="sc" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMax slice" focusable="false">'
-        '<defs><linearGradient id="kwsky" x1="0" y1="0" x2="0" y2="1"><stop class="s1"/><stop offset=".55" class="s2"/>'
-        '<stop offset="1" class="s3"/></linearGradient><linearGradient id="kwsea" x1="0" y1="0" x2="0" y2="1">'
-        '<stop class="v1"/><stop offset="1" class="v2"/></linearGradient></defs>'
-        '<rect width="1600" height="660" fill="url(#kwsky)"/>'
-        f'<g class="stars">{stars}</g><circle class="sun" cx="1130" cy="0" r="46"/>'
-        f'<rect y="655" width="1600" height="345" fill="url(#kwsea)"/><g class="glints">{glints}</g>'
-        '<path class="d1" d="M0 742C180 690 330 700 520 742S900 800 1130 770s330-46 470-34v264H0z"/>'
-        '<path d="M236 478h52l17 262h-86z" class="tw"/>'
-        '<path d="M232.6 530h58.8l3.5 54h-65.8zM225.7 638h72.6l3.5 54h-79.6z" class="rd"/>'
-        '<path d="M262 478h26l17 262h-43z" class="shade"/><rect x="226" y="468" width="72" height="11" rx="2" class="ir"/>'
-        '<rect x="241" y="426" width="42" height="42" class="lens"/>'
-        '<path d="M241 426v42M255 426v42M269 426v42M283 426v42" class="bars"/><path d="M234 427L262 402l28 25z" class="rd"/>'
-        '<rect x="260" y="390" width="4" height="13" class="ir"/><path d="M255 740v-24a7 7 0 0 1 14 0v24z" class="ir"/>'
-        '<rect x="258" y="600" width="8" height="13" rx="3" class="ir"/>'
-        '<path class="d2" d="M0 770c120-54 250-62 390-28s250 98 470 88 470-70 740-24v194H0z"/>'
-        + grass(20, 470, lambda x: 752 + abs(x - 250) * .09, 110, 34, "g2") +
-        '<path class="d3" d="M0 878c190-60 360-52 560-14s420 62 620 32 320-62 420-48v152H0z"/>'
-        + grass(0, 620, lambda x: 852 + abs(x - 330) * .05, 140, 46, "g3")
-        + grass(1180, 1600, lambda x: 868 - (x - 1180) * .045, 90, 42, "g3") +
-        "</svg>"
+        '<svg class="sc" viewBox="0 0 1600 1000" preserveAspectRatio="none" focusable="false">'
+        f"<defs>{defs}</defs>"
+        '<rect width="1600" height="1000" fill="url(#kwsky)"/>'
+        + far_shadow + far
+        + f'<path class="shade" fill="url(#kwcrease2)" d="M{far_crease[0]} {far_crease[1]}L1640 -40V1040H{far_foot[0]}z"/>'
+        + f'<path class="rim thin" d="M{far_crease[0]} {far_crease[1]}L{far_foot[0]} {far_foot[1]}" vector-effect="non-scaling-stroke"/>'
+        + rim("far", "rim")
+        + right_shadow + right + rim("right", "rim")
+        # the sheet that tells how the house is: its fold runs unbroken from side to side
+        + '<g class="house">' + signal_shadow
+        + f'<path class="halo" d="{halo_top}" fill="url(#kw-halo)"/>'
+        + f'<g class="signal">{signal}'
+        + f'<path class="shade" fill="url(#kwcrease)" d="M{crease[0]} {crease[1]}{_rest_of_fold("signal", .41)}V1500H{foot[0]}z"/></g>'
+        + f'<path class="rim thin" d="M{crease[0]} {crease[1]}L{foot[0]} {foot[1]}" vector-effect="non-scaling-stroke"/>'
+        + rim("signal", "lamp-line") + "</g>"
+        # one sheet in front
+        + left_shadow + left + rim("left", "rim")
+        + "</svg>"
     )
 
 
-# The lamp starts dim: until the page knows how the house is, the lighthouse does not say "fine".
-SCENE = ('<div class="kw-scene lamp-dim" id="kwScene" aria-hidden="true"><div class="kw-coast">' + _draw() +
-         '<i class="beam"></i><i class="glow"></i></div></div>')
+# The signal sheet starts dim: until the page knows how the house is, the picture does not say "fine".
+SCENE = '<div class="kw-scene lamp-dim" id="kwScene" aria-hidden="true">' + _draw() + "</div>"
 
 # ---------- the dock's square icons, served as /static/icon-<name>.svg ----------
 _GLYPHS = {
@@ -57,7 +124,10 @@ _GLYPHS = {
     "drev": ("#7d93a3", "#526878", '<rect x="10" y="10" width="28" height="28" rx="5" fill="#fff"/><circle cx="24" cy="22" r="8" fill="none" stroke="#526878" stroke-width="2.6"/><circle cx="24" cy="22" r="2.2" fill="#526878"/><circle cx="33" cy="33.5" r="1.8" fill="#38b27a"/>'),
     "maskiner": ("#8f74dd", "#6748bd", '<rect x="9" y="11" width="22" height="16" rx="3" fill="#cfc3f3"/><rect x="16" y="18" width="23" height="17" rx="3" fill="#fff"/><path d="M21 23l4 3.5-4 3.5M28 30h6" fill="none" stroke="#6748bd" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>'),
     "skaerm": ("#2fb39c", "#138572", '<rect x="8" y="11" width="32" height="21" rx="3" fill="#fff"/><rect x="11" y="14" width="26" height="15" rx="1.5" fill="#138572"/><path d="M13 27l6-6 4 4 5-7 7 9z" fill="#8fe0cf"/><path d="M18 38h12M24 32v6" stroke="#fff" stroke-width="3" stroke-linecap="round"/>'),
-    "reserve": ("#1c4560", "#0e2c42", '<path d="M20 18h8l2.5 21h-13z" fill="#fff"/><path d="M19.4 23h9.2l.6 5H18.8zM18.2 33h11.6l.6 5H17.6z" fill="#e0412f"/><path d="M19 12.5h10V18H19z" fill="#ffd36b"/><path d="M18 12.5L24 8l6 4.5z" fill="#e0412f"/><path d="M31 14l9-3v8zM17 14l-9-3v8z" fill="#ffd36b" opacity=".75"/>'),
+    # the lit sheet in front, its identical twin waiting behind it; one fold runs through each
+    "reserve": ("#1d5c58", "#0b2e30", '<path d="M21 13.5L41 7.5v20L21 33.5z" fill="#5fb5a2"/><path d="M41 7.5v20L30 30.8z" fill="#3f9484"/>'
+                '<path d="M21 17.5L30 14.8v16L21 33.5z" fill="#0b2e30" opacity=".28"/>'
+                '<path d="M7 21L28 14.7v21L7 42z" fill="#ffe9bd"/><path d="M28 14.7v21L16.5 39.15z" fill="#f3c777"/>'),
     "ydelse": ("#4b5563", "#2b333e", '<path d="M10 31a14 14 0 1 1 28 0" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round"/><path d="M24 31l7-9" stroke="#ff9b54" stroke-width="3.4" stroke-linecap="round"/><circle cx="24" cy="31" r="3.4" fill="#fff"/>'),
     "indstillinger": ("#a3abb3", "#737d87", '<path d="M21.2 8.5h5.6l.9 4.3 2.6 1.1 3.7-2.4 4 4-2.4 3.7 1.1 2.6 4.3.9v5.6l-4.3.9-1.1 2.6 2.4 3.7-4 4-3.7-2.4-2.6 1.1-.9 4.3h-5.6l-.9-4.3-2.6-1.1-3.7 2.4-4-4 2.4-3.7-1.1-2.6-4.3-.9v-5.6l4.3-.9 1.1-2.6-2.4-3.7 4-4 3.7 2.4 2.6-1.1z" fill="#fff"/><circle cx="24" cy="25.5" r="6" fill="#737d87"/>'),
     "apps": ("#e9a23b", "#c97a14", '<rect x="11" y="11" width="11.5" height="11.5" rx="3" fill="#fff"/><rect x="25.5" y="11" width="11.5" height="11.5" rx="3" fill="#fff"/><rect x="11" y="25.5" width="11.5" height="11.5" rx="3" fill="#fff"/><rect x="25.5" y="25.5" width="11.5" height="11.5" rx="5.75" fill="#fff" opacity=".65"/>'),
@@ -78,44 +148,27 @@ ICON_NAMES = tuple(_GLYPHS)
 # ---------- how the scene looks: part of app.css ----------
 CSS = r"""
 .kw-scene{position:fixed;inset:0;z-index:0;overflow:hidden;pointer-events:none;background:var(--sky1)}
-.kw-coast{position:absolute;inset:0;container-type:size}
-.kw-coast .sc{position:absolute;inset:0;width:100%;height:100%}
+.kw-scene .sc{display:block;width:100%;height:100%;height:100lvh}
 .sc .s1{stop-color:var(--sky1)}.sc .s2{stop-color:var(--sky2)}.sc .s3{stop-color:var(--sky3)}
-.sc .v1{stop-color:var(--sea1)}.sc .v2{stop-color:var(--sea2)}
-.sc .stars{fill:#fff;opacity:var(--stars)}
-.sc .sun{fill:var(--sun);transform:translateY(var(--sun-y))}
-.sc .glints{fill:var(--sun);opacity:.35}
-.sc .d1{fill:var(--land1)}.sc .d2{fill:var(--land2)}.sc .d3{fill:var(--land3)}
-.sc .g2,.sc .g3{fill:none;stroke-width:2;stroke-linecap:round}.sc .g2{stroke:var(--grass2)}.sc .g3{stroke:var(--grass3);stroke-width:2.6}
-.sc .tw{fill:var(--tower)}.sc .rd{fill:var(--stripe)}.sc .ir{fill:var(--iron)}.sc .shade{fill:#000;opacity:.13}
-.sc .lens{fill:var(--lamp)}.sc .bars{stroke:var(--iron);stroke-width:2.5;fill:none}
-.lamp-warm{--lamp:var(--lamp-warm);--beam-now:var(--beam)}
-.lamp-amber{--lamp:var(--lamp-amber);--beam-now:max(var(--beam),.55)}
-.lamp-red{--lamp:var(--lamp-red);--beam-now:1}
-.lamp-dim{--lamp:var(--lamp-dim);--beam-now:0}
-/* one unit of the drawing, so the glow and the beam sit on the lamp at any size (the picture is "slice", bottom centre) */
-.kw-coast>i{display:none}
-@supports (width:1cqw){
- .kw-coast>i{--u:max(.0625cqw,.1cqh);display:block;position:absolute;left:calc(50cqw - 538 * var(--u));top:calc(100cqh - 554 * var(--u));width:0;height:0}
- .kw-coast>i::before,.kw-coast>i::after{content:"";position:absolute}
- .kw-coast>.glow::before{left:calc(-150 * var(--u));top:calc(-150 * var(--u));width:calc(300 * var(--u));height:calc(300 * var(--u));border-radius:50%;
-  background:radial-gradient(closest-side,var(--lamp),transparent);opacity:calc(.12 + var(--beam-now) * .5)}
- .lamp-dim .kw-coast>.glow::before{opacity:.1}
- .kw-coast>.beam{opacity:var(--beam-now);animation:kw-beam 11s cubic-bezier(.45,0,.55,1) infinite;will-change:transform}
- .kw-coast>.beam::before{left:0;top:calc(-146 * var(--u));width:calc(1238 * var(--u));height:calc(300 * var(--u));
-  clip-path:polygon(0 48.7%,100% 0,100% 100%);background:linear-gradient(90deg,var(--lamp),transparent 70%);opacity:.55}
- .kw-coast>.beam::after{right:0;top:calc(-136 * var(--u));width:calc(1162 * var(--u));height:calc(280 * var(--u));
-  clip-path:polygon(100% 48.6%,0 0,0 100%);background:linear-gradient(270deg,var(--lamp),transparent 70%);opacity:.42}
-}
-@keyframes kw-beam{0%,100%{transform:scaleX(1)}22%{transform:scaleX(.12)}50%{transform:scaleX(-1)}78%{transform:scaleX(.12)}}
-/* only the home screen lets the light turn: a window covers it, and a hidden tab needs nothing */
-body:not([data-page="home"]) .kw-coast>.beam,.kw-hidden .kw-coast>.beam{animation-play-state:paused}
-body:not([data-page="home"]) .kw-coast>.beam{will-change:auto}
-/* upright screens: the lighthouse moves to the right, under the clock and clear of it */
+.sc .cb{stop-color:var(--back)}.sc .cm{stop-color:var(--mid)}.sc .cn{stop-color:var(--near)}.sc .cd{stop-color:var(--deep)}
+.sc .cf{stop-color:var(--face)}.sc .cl{stop-color:var(--lamp)}.sc .cc{stop-color:var(--cast)}.sc .cs{stop-color:var(--shine)}
+.sc .halo{opacity:var(--halo)}
+.sc .shade{opacity:var(--depth)}
+.sc .signal{opacity:var(--sig)}
+.sc .rim,.sc .lamp-line{fill:none;stroke:var(--shine);stroke-width:1.25;stroke-opacity:.62}
+.sc .rim.thin{stroke-opacity:.26}
+.sc .lamp-line{stroke:var(--lamp);stroke-width:var(--line-width);stroke-opacity:1}
+/* how the house is doing: the colour of one sheet and its fold */
+.lamp-warm{--lamp:var(--lamp-warm);--face:var(--lit);--sig:.8;--halo:.35;--line-width:2}
+.lamp-amber{--lamp:var(--lamp-amber);--face:var(--lamp-amber);--sig:1;--halo:.85;--line-width:4}
+.lamp-red{--lamp:var(--lamp-red);--face:var(--lamp-red);--sig:1;--halo:1;--line-width:5}
+.lamp-dim{--lamp:var(--lamp-dim);--face:var(--lamp-dim);--sig:.4;--halo:0;--line-width:1.5}
+/* on pale paper the calm fold needs a deeper honey than the small marks do */
+.kw-scene.lamp-warm{--lamp:var(--calm)}
+/* upright screens: the picture keeps its own proportions and shows its middle, so the folds stay calm slopes.
+   The status sheet moves up into the open air between the clock and the apps. */
 @media (max-aspect-ratio:1/1){
- .kw-scene{--box:58lvh;background:var(--land3)}
- .kw-coast{inset:auto;top:0;height:var(--box);width:calc(1.6 * var(--box));left:calc(76vw - 1.337 * var(--box));transform:scaleX(-1)}
+ .kw-scene .sc{width:112lvh;margin-left:-26lvh}
+ .sc .house{transform:translateY(-215px)}
 }
-/* a tablet on its side: the screen and standby cards stand to the right, so the lighthouse stays on the left */
-@media (max-aspect-ratio:1/1) and (min-width:700px){.kw-scene{--box:74lvh}.kw-coast{left:calc(21vw - .262 * var(--box));transform:none}}
 """
