@@ -9,9 +9,18 @@ CSS = r"""
 .ha-form fieldset{border:0;margin:0;padding:0;display:grid;gap:10px}
 .ha-yaml{margin:0;padding:14px;background:var(--sunk);border:1px solid var(--line);border-radius:var(--r);font:13px/1.5 var(--mono);max-height:340px;overflow:auto;white-space:pre}
 .ha-note{margin:0 0 10px;color:var(--ink2)}
+.ha-tr-list{display:grid;gap:8px;margin:12px 0}
+.ha-tr-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 12px;background:var(--sunk);border:1px solid var(--line);border-radius:var(--r)}
+.ha-tr-row .ip{font:600 14px/1.3 var(--mono);min-width:130px}
+.ha-tr-row select{flex:1;min-width:170px}
+.ha-tr-add{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.ha-tr-add input{flex:1;min-width:170px}
+.ha-tr-devs{display:grid;gap:6px;margin-top:10px;max-height:280px;overflow:auto}
+.ha-tr-dev{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 12px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r)}
+.ha-tr-dev small{display:block;color:var(--ink2);font:12px/1.3 var(--mono)}
 """
 
-SEARCH = [("/homeassistant", "Home Assistant", "server apps maskiner drev reserve styring dashboard kort")]
+SEARCH = [("/homeassistant", "Home Assistant", "server apps maskiner drev reserve styring dashboard kort betroede enheder trusted devices login uden kode")]
 
 JS = r"""
 ;(function(){
@@ -39,6 +48,102 @@ if(form){
 }
 var copy=document.getElementById('haCopy');
 if(copy)copy.addEventListener('click',function(){KW.copy(document.getElementById('haYaml').textContent)});
+
+var trBox=document.getElementById('haTrusted');
+if(trBox){
+  var el=KW.el,state={entries:[],users:[],allow_bypass_login:true,devices:[]};
+  var listEl=document.getElementById('haTrList'),bypassEl=document.getElementById('haTrBypass'),
+      ipEl=document.getElementById('haTrIp'),userEl=document.getElementById('haTrUser'),
+      addBtn=document.getElementById('haTrAdd'),saveBtn=document.getElementById('haTrSave'),
+      scanBtn=document.getElementById('haTrScan'),filterEl=document.getElementById('haTrFilter'),
+      devsEl=document.getElementById('haTrDevs'),restartEl=document.getElementById('haTrRestart');
+
+  function fillUsers(sel,chosen){
+    sel.innerHTML='';
+    sel.appendChild(el('option',{value:''},t('Vælg bruger ved login')));
+    state.users.forEach(function(u){
+      var o=el('option',{value:u.id},u.name);
+      if(u.id===chosen)o.selected=true;
+      sel.appendChild(o);
+    });
+    if(chosen&&!state.users.some(function(u){return u.id===chosen})){
+      var o=el('option',{value:chosen,selected:true},chosen);
+      sel.appendChild(o);
+    }
+  }
+  function renderEntries(){
+    listEl.innerHTML='';
+    if(!state.entries.length){
+      listEl.appendChild(el('p',{class:'ha-note'},t('Ingen betroede enheder endnu.')));
+      return;
+    }
+    state.entries.forEach(function(row,idx){
+      var sel=el('select',{class:'field','aria-label':t('Bruger')});
+      fillUsers(sel,row.user_id||'');
+      sel.addEventListener('change',function(){row.user_id=sel.value});
+      var rm=el('button',{type:'button',class:'btn',onclick:function(){state.entries.splice(idx,1);renderEntries();renderDevices()}},t('Fjern'));
+      listEl.appendChild(el('div',{class:'ha-tr-row'},el('span',{class:'ip'},row.address),sel,rm));
+    });
+  }
+  function hasIp(ip){return state.entries.some(function(e){return e.address===ip})}
+  function addAddress(ip,uid){
+    ip=String(ip||'').trim();
+    if(!ip)return;
+    if(hasIp(ip)){KW.toast(t('Enheden er allerede på listen'));return}
+    state.entries.push({address:ip,user_id:uid||userEl.value||''});
+    renderEntries();renderDevices();
+  }
+  function renderDevices(){
+    devsEl.innerHTML='';
+    if(!state.devices.length)return;
+    var q=String(filterEl.value||'').trim().toLowerCase();
+    var shown=state.devices.filter(function(d){
+      if(!q)return true;
+      return (d.name||'').toLowerCase().indexOf(q)>=0||d.ip.indexOf(q)>=0||(d.mac||'').indexOf(q)>=0;
+    });
+    if(!shown.length){devsEl.appendChild(el('p',{class:'ha-note'},t('Ingen enheder matcher søgningen.')));return}
+    shown.forEach(function(d){
+      var added=hasIp(d.ip);
+      var btn=el('button',{type:'button',class:'btn'+(added?'':' primary'),disabled:added,onclick:function(){addAddress(d.ip)}},added?t('Tilføjet'):t('Tilføj'));
+      devsEl.appendChild(el('div',{class:'ha-tr-dev'},
+        el('div',null,el('b',null,d.name||d.ip),el('small',null,[d.ip,d.mac].filter(Boolean).join(' · '))),btn));
+    });
+  }
+  KW.get('/api/hass/trusted').then(function(r){
+    if(!r||!r.ok||!r.available){trBox.hidden=true;return}
+    state.entries=Array.isArray(r.entries)?r.entries:[];
+    state.users=Array.isArray(r.users)?r.users:[];
+    state.allow_bypass_login=r.allow_bypass_login!==false;
+    bypassEl.checked=state.allow_bypass_login;
+    var kioskUser=state.users.filter(function(u){return u.name.toLowerCase()==='kiosk'})[0];
+    fillUsers(userEl,kioskUser?kioskUser.id:'');
+    renderEntries();
+    trBox.hidden=false;
+  }).catch(function(){trBox.hidden=true});
+
+  addBtn.addEventListener('click',function(){
+    addAddress(ipEl.value,userEl.value);
+    ipEl.value='';
+  });
+  scanBtn.addEventListener('click',function(){
+    scanBtn.disabled=true;
+    KW.get('/api/hass/trusted/devices').then(function(r){
+      state.devices=(r&&r.ok&&Array.isArray(r.devices))?r.devices:[];
+      filterEl.hidden=!state.devices.length;
+      renderDevices();
+      if(!state.devices.length)KW.toast(t('Ingen enheder fundet på netværket'));
+    }).catch(function(){KW.toast(t('Det lykkedes ikke.'),'bad')}).then(function(){scanBtn.disabled=false});
+  });
+  filterEl.addEventListener('input',renderDevices);
+  saveBtn.addEventListener('click',function(){
+    saveBtn.disabled=true;
+    KW.post('/api/server/action',{do:'hass',verb:'trusted_save',entries:state.entries,allow_bypass_login:bypassEl.checked}).then(function(r){
+      if(!r||r.ok===false)throw new Error(t((r&&r.error)||'Det lykkedes ikke.'));
+      restartEl.hidden=false;
+      KW.toast(t('Gemt i Home Assistant'));
+    }).catch(function(err){KW.toast(err.message||t('Det lykkedes ikke.'),'bad')}).then(function(){saveBtn.disabled=false});
+  });
+}
 })();
 """
 
@@ -84,6 +189,23 @@ def render(ctx):
              f'<fieldset>{show}</fieldset><p class="hint">{memory}</p></section>'
              f'<section class="sec"><div class="sec-h"><h2>Styring</h2></div>{warn}<fieldset>{control}</fieldset></section>'
              f'<div class="actions"><button class="btn primary" type="submit">{icon("device-floppy")}<span>Gem</span></button></div></form>')
+    body += (f'<section class="sec" id="haTrusted" hidden><div class="sec-h"><h2>Betroede enheder (login uden kode)</h2></div>'
+             '<p class="ha-note">Vælg hvilke enheder på netværket der må logge direkte på Home Assistant uden adgangskode.</p>'
+             '<div class="ha-tr-list" id="haTrList"></div>'
+             '<div class="ha-tr-add">'
+             '<input class="field" id="haTrIp" placeholder="IP-adresse (f.eks. 192.168.1.50)">'
+             '<select class="field" id="haTrUser" aria-label="Bruger"></select>'
+             f'<button class="btn" type="button" id="haTrAdd">{icon("plus")}<span>Tilføj</span></button>'
+             f'<button class="btn" type="button" id="haTrScan">{icon("search")}<span>Find enheder på netværket</span></button>'
+             '</div>'
+             '<input class="field" id="haTrFilter" placeholder="Søg efter enhed, navn eller IP…" hidden>'
+             '<div class="ha-tr-devs" id="haTrDevs"></div>'
+             '<label class="chk" style="margin-top:12px"><input type="checkbox" id="haTrBypass" checked><span><b>Log direkte ind uden brugervalg</b>'
+             '<small>Gælder enheder, der har én fast bruger valgt (allow_bypass_login).</small></span></label>'
+             '<div class="banner info" id="haTrRestart" hidden style="margin-top:12px">' + icon("info-circle") +
+             '<div>Gemt i configuration.yaml. Genstart Home Assistant, for at ændringerne træder i kraft.</div></div>'
+             f'<div class="actions"><button class="btn primary" type="button" id="haTrSave">{icon("device-floppy")}<span>Gem betroede enheder</span></button></div>'
+             '</section>')
     entities = status.get("entities") if status["alive"] and chosen["enabled"] else None
     yaml = model.card(ctx.conf, entities or [])
     lead = ("Kortet har de ting, der sendes lige nu." if entities else
@@ -133,4 +255,23 @@ EN = {
     "Tillad styring": "Allow control", "Det lykkedes ikke.": "That did not work.",
     "Alle, der kan bruge din Home Assistant eller sende til din MQTT-server, kan så starte, stoppe og genstarte apps og virtuelle maskiner.":
         "Everyone who can use your Home Assistant or send to your MQTT server can then start, stop and restart apps and virtual machines.",
+    "Betroede enheder (login uden kode)": "Trusted devices (login without password)",
+    "Vælg hvilke enheder på netværket der må logge direkte på Home Assistant uden adgangskode.":
+        "Choose which devices on the network may sign in to Home Assistant without a password.",
+    "IP-adresse (f.eks. 192.168.1.50)": "IP address (e.g. 192.168.1.50)",
+    "Bruger": "User", "Tilføj": "Add", "Tilføjet": "Added", "Fjern": "Remove",
+    "Find enheder på netværket": "Find devices on the network",
+    "Søg efter enhed, navn eller IP…": "Search by device, name or IP…",
+    "Log direkte ind uden brugervalg": "Sign in directly without choosing a user",
+    "Gælder enheder, der har én fast bruger valgt (allow_bypass_login).":
+        "Applies to devices with one user selected (allow_bypass_login).",
+    "Gemt i configuration.yaml. Genstart Home Assistant, for at ændringerne træder i kraft.":
+        "Saved to configuration.yaml. Restart Home Assistant for the changes to take effect.",
+    "Gem betroede enheder": "Save trusted devices",
+    "Vælg bruger ved login": "Choose user at login",
+    "Ingen betroede enheder endnu.": "No trusted devices yet.",
+    "Enheden er allerede på listen": "Device is already on the list",
+    "Ingen enheder matcher søgningen.": "No devices match the search.",
+    "Ingen enheder fundet på netværket": "No devices found on the network",
+    "Gemt i Home Assistant": "Saved in Home Assistant",
 }

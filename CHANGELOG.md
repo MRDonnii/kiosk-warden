@@ -1,5 +1,9 @@
 # Changelog
 
+## v3.2.5 — 2026-12-31
+
+- **Trusted devices for Home Assistant.** Manage Home Assistant `trusted_networks` (passwordless login) directly under Settings → Home Assistant, including discovering LAN devices by name/IP/MAC, choosing which Home Assistant user each device logs in as, and saving safely to `configuration.yaml` with automatic backup.
+
 ## v3.2.4 — 2026-12-30
 
 - **Built-in icons for common homelab apps and services.** AdGuard Home, Rclone-Cockpit, Glances, AI CLI Hub, Zigbee2MQTT, Zigbee standby, Mosquitto, Home Assistant and local services now get clean built-in SVG icons on Home and under My apps, and active services with a web port appear on Home alongside Docker apps.

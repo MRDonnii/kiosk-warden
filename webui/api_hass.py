@@ -4,6 +4,7 @@ import subprocess
 import time
 
 import hass_model as model
+import hass_trusted as trusted
 import machine
 
 
@@ -62,8 +63,30 @@ def save(req):
     return {"ok": True}, 200
 
 
-GET = {"/api/hass/status": get_status}
-ACTIONS = {("hass", "save"): save}
+def get_trusted(_query):
+    return trusted.read_trusted(), 200
+
+
+def get_trusted_devices(_query):
+    return {"ok": True, "devices": trusted.discover_devices()}, 200
+
+
+def save_trusted(req):
+    entries = req.get("entries")
+    allow_bypass = req.get("allow_bypass_login", True)
+    reply = trusted.save_trusted(entries, allow_bypass)
+    return reply, (200 if reply.get("ok") else 400)
+
+
+GET = {
+    "/api/hass/status": get_status,
+    "/api/hass/trusted": get_trusted,
+    "/api/hass/trusted/devices": get_trusted_devices,
+}
+ACTIONS = {
+    ("hass", "save"): save,
+    ("hass", "trusted_save"): save_trusted,
+}
 
 EN = {
     BAD: "The request could not be read.",
